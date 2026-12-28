@@ -185,3 +185,38 @@ fn checks_nested_pattern_coverage_and_binding_scopes() {
             .contains("must start with '.'")
     );
 }
+
+#[test]
+fn guards_do_not_prove_coverage() {
+    rejects(
+        "func f(x: Bool) { switch x { case true where true: case false: } }",
+        "missing true",
+    );
+    rejects(
+        "func f(x: Bool) { switch x { case true: case true where false: case false: } }",
+        "unreachable",
+    );
+    rejects("func f(x: Int32) { switch x { case 3: } }", "missing _");
+    rejects(
+        "func f(x: Int32) { switch x { case null: default: } }",
+        "literal pattern",
+    );
+    rejects(
+        "func f(x: String) { switch x { case \"a\": case \"a\": default: } }",
+        "unreachable",
+    );
+    rejects(
+        "func f(x: Bool) { switch x { case _ where 1: default: } }",
+        "expected Bool",
+    );
+    rejects(
+        "async func g() -> Bool { return true } async func f(x: Bool) { switch x { case _ where await g(): default: } }",
+        "synchronous",
+    );
+    rejects(
+        "enum A { case x(Int32), y } func f(a: A) { if case .x(v) = a {} else { let z = v } }",
+        "unknown value",
+    );
+    let source = "func f(b: Bool?) { switch b { case true: case false: case null: } }";
+    meta_sema::analyze(parse(0, source, "js").unwrap(), "js").unwrap();
+}

@@ -6,7 +6,28 @@ impl Checker<'_> {
     fn pattern(&mut self, id: Id<ast::Pattern>, ty: Ty) -> Result<Pattern> {
         use ast::PatternKind as P;
         let pat = &self.tree.patterns[id];
+        if let TyKind::Optional(inner) = self.module.kind(ty)
+            && !matches!(pat.kind, P::Any | P::Bind(_) | P::Null)
+        {
+            let child = self.pattern(id, inner)?;
+            let fields = self.pool.borrow_mut().patterns.list([child]);
+            return Ok(Pattern {
+                ty,
+                kind: PatternKind::Test(Test::Present, fields),
+            });
+        }
+        let literal = |test| PatternKind::Test(test, Default::default());
         let kind = match &pat.kind {
+            P::Bool(b) if ty == Ty::BOOL => literal(Test::Bool(*b)),
+            P::Int(n) if ty == Ty::I32 => literal(Test::Int(*n)),
+            P::Text(s) if ty == Ty::TEXT => literal(Test::Text(self.tree.strings[*s].clone())),
+            P::Null if matches!(self.module.kind(ty), TyKind::Optional(_)) => literal(Test::Null),
+            P::Bool(_) | P::Int(_) | P::Text(_) | P::Null => {
+                return Err(pat.span.error(format!(
+                    "literal pattern does not match {}",
+                    self.module.describe(ty)
+                )));
+            }
             P::Any => PatternKind::Any,
             P::Bind(name) => {
                 self.bind(name, ty, false)?;
@@ -61,7 +82,12 @@ impl Checker<'_> {
         Ok(Pattern { ty, kind })
     }
 
-    pub(super) fn switch(&mut self, value: &ast::ExprId, arms: &[ast::Arm]) -> Result<Stmt> {
+    pub(super) fn switch(
+        &mut self,
+        value: &ast::ExprId,
+        arms: &[ast::Arm],
+        if_case: bool,
+    ) -> Result<Stmt> {
         let value = self.expr(value, None)?;
         let mut checked = Vec::new();
         let mut covered = Vec::new();
@@ -79,14 +105,30 @@ impl Checker<'_> {
             )
             .is_none()
             {
+                if if_case && self.tree.statements[arm.body].is_empty() {
+                    break;
+                }
                 return Err(arm.span.error("unreachable case"));
             }
-            covered.push(pattern);
+            let guard = if let Some(id) = arm.guard {
+                let guard = self.expected(&id, &Ty::BOOL)?;
+                if self.pool.borrow().suspends(&guard) {
+                    return Err(guard.span.error("a where guard must be synchronous"));
+                }
+                Some(self.alloc(guard))
+            } else {
+                covered.push(pattern);
+                None
+            };
             let body = self.block(&self.tree.statements[arm.body])?;
             for name in self.bindings.drain(saved..) {
                 self.locals.remove(&name);
             }
-            checked.push(Arm { pattern, body });
+            checked.push(Arm {
+                pattern,
+                guard,
+                body,
+            });
         }
         self.switch_depth -= 1;
         if let Some(witness) =

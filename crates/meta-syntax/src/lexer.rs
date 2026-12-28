@@ -38,7 +38,7 @@ tokens! {
     Async => "async", Await => "await",
     Weak => "weak", Let => "let", Var => "var", This => "this", Super => "super", Return => "return",
     If => "if", Else => "else", While => "while", For => "for", In => "in",
-    Switch => "switch", Case => "case", Default => "default",
+    Switch => "switch", Case => "case", Default => "default", Where => "where",
     Break => "break", Continue => "continue", True => "true", False => "false", Null => "null",
     LParen => "(", RParen => ")", LBrace => "{", RBrace => "}", LBracket => "[", RBracket => "]",
     Comma => ",", Dot => ".", Ellipsis => "...", Colon => ":", Semi => ";", At => "@", Question => "?",

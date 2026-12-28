@@ -70,6 +70,8 @@ impl<'a> Matrix<'a> {
             vec![head.clone()]
         } else {
             let all = match self.module.kind(ty) {
+                TyKind::Bool => vec![Test::Bool(false), Test::Bool(true)],
+                TyKind::Optional(_) => vec![Test::Null, Test::Present],
                 TyKind::Named(n, _) if self.module.types[n].kind == Kind::Enum => {
                     (0..self.module.types[n].cases.len())
                         .map(Test::Case)
@@ -98,8 +100,11 @@ impl<'a> Matrix<'a> {
             all
         };
         for head in heads {
-            let Test::Case(index) = head;
-            let mut next = self.module.payload_types(ty, index);
+            let mut next = match head {
+                Test::Case(index) => self.module.payload_types(ty, index),
+                Test::Present => vec![self.module.tcx.required(ty)],
+                _ => Vec::new(),
+            };
             let arity = next.len();
             next.extend_from_slice(rest);
             let branch = rows
@@ -117,7 +122,19 @@ impl<'a> Matrix<'a> {
     }
 
     fn describe(&self, ty: Ty, head: &Test, fields: &[String]) -> String {
-        let Test::Case(index) = head;
+        let index = match head {
+            Test::Case(index) => index,
+            Test::Bool(v) => return v.to_string(),
+            Test::Int(v) => return v.to_string(),
+            Test::Text(s) => return format!("{s:?}"),
+            Test::Null => return "null".into(),
+            Test::Present => {
+                return fields
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| "a non-null value".into());
+            }
+        };
         let name = &self.module.types[self.module.name(ty)].cases[*index]
             .name
             .text;

@@ -267,13 +267,34 @@ impl<'a> Generator<'a> {
         w.close();
     }
 
-    fn pattern(&self, pool: &ExprPool, pattern: &Pattern, bindings: &mut Vec<String>) -> String {
+    fn pattern(
+        &self,
+        pool: &ExprPool,
+        pattern: &Pattern,
+        bindings: &mut Vec<String>,
+        tests: &mut Vec<String>,
+    ) -> String {
         match &pattern.kind {
             PatternKind::Any => "_".into(),
             PatternKind::Bind(id) => {
                 let name = ident(&id.name(self.module));
                 bindings.push(name.clone());
                 format!("let {name}")
+            }
+            PatternKind::Test(Test::Present, children) => {
+                format!(
+                    ".some({})",
+                    self.pattern(pool, &pool.patterns[*children][0], bindings, tests)
+                )
+            }
+            PatternKind::Test(Test::Null, _) => "nil".into(),
+            PatternKind::Test(Test::Int(n), _) => n.to_string(),
+            PatternKind::Test(Test::Bool(b), _) => b.to_string(),
+            PatternKind::Test(Test::Text(s), _) => {
+                // Swift String patterns normalize Unicode. Meta compares exact scalars.
+                let temp = format!("__metaString{}", tests.len());
+                tests.push(format!("{temp}.utf8.elementsEqual({}.utf8)", quote(s)));
+                format!("let {temp}")
             }
             PatternKind::Test(Test::Case(index), children) => {
                 let data = &self.module.types[self.module.name(pattern.ty)];
@@ -287,7 +308,7 @@ impl<'a> Generator<'a> {
                         .map(|(p, field)| {
                             labeled(
                                 field.label.as_deref().unwrap_or("_"),
-                                self.pattern(pool, p, bindings),
+                                self.pattern(pool, p, bindings, tests),
                             )
                         })
                         .collect::<Vec<_>>()
@@ -306,8 +327,18 @@ impl<'a> Generator<'a> {
         ));
         for arm in arms {
             let mut bindings = Vec::new();
-            let pattern = self.pattern(pool, &pool.patterns[arm.pattern], &mut bindings);
-            w.line(format!("case {pattern}:"));
+            let mut tests = Vec::new();
+            let pattern =
+                self.pattern(pool, &pool.patterns[arm.pattern], &mut bindings, &mut tests);
+            if let Some(guard) = arm.guard {
+                tests.push(format!("({})", self.operand(pool, &pool.nodes[guard])));
+            }
+            let guard = if tests.is_empty() {
+                String::new()
+            } else {
+                format!(" where {}", tests.join(" && "))
+            };
+            w.line(format!("case {pattern}{guard}:"));
             w.indent();
             // Bindings may only be used by the guard or disappear after inlining.
             for name in bindings {

@@ -194,6 +194,7 @@ pub enum StmtKind {
     While(ExprId, Block),
     For(Ident, ExprId, Block),
     Switch(ExprId, Vec<Arm>),
+    IfCase(ExprId, Vec<Arm>),
     Break,
     Continue,
 }
@@ -202,6 +203,7 @@ pub enum StmtKind {
 pub struct Arm {
     pub span: Span,
     pub pattern: Id<Pattern>,
+    pub guard: Option<ExprId>,
     pub body: Block,
 }
 
@@ -215,6 +217,10 @@ pub struct Pattern {
 pub enum PatternKind {
     Any,
     Bind(Ident),
+    Bool(bool),
+    Int(i32),
+    Text(Id<String>),
+    Null,
     Case(Ident, Option<Vec<(Option<Ident>, Id<Pattern>)>>),
 }
 

@@ -429,7 +429,8 @@ impl<'a> Checker<'a> {
                     );
                     Stmt::While(self.alloc(condition), body)
                 }
-                S::Switch(value, arms) => self.switch(value, arms)?,
+                S::Switch(value, arms) => self.switch(value, arms, false)?,
+                S::IfCase(value, arms) => self.switch(value, arms, true)?,
                 S::Break if self.loop_depth > 0 && self.switch_depth == 0 => Stmt::Break,
                 S::Continue if self.loop_depth > 0 => Stmt::Continue,
                 _ => return Err(span.error("invalid loop control statement")),

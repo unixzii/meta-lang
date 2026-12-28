@@ -487,7 +487,14 @@ impl Parser<'_> {
             }
             K::If => {
                 self.pos += 1;
-                let binding = if self.eat(K::Let) {
+                let pattern = if self.eat(K::Case) {
+                    let pattern = self.pattern(false)?;
+                    self.expect(K::Assign)?;
+                    Some(pattern)
+                } else {
+                    None
+                };
+                let binding = if pattern.is_none() && self.eat(K::Let) {
                     Some(self.binding_name()?)
                 } else {
                     None
@@ -508,11 +515,35 @@ impl Parser<'_> {
                 } else {
                     self.block()?
                 };
-                StmtKind::If {
-                    binding,
-                    condition,
-                    yes,
-                    no,
+                if let Some(pattern) = pattern {
+                    let fallback = self.tree.patterns.alloc(Pattern {
+                        span: start,
+                        kind: PatternKind::Any,
+                    });
+                    StmtKind::IfCase(
+                        condition,
+                        vec![
+                            Arm {
+                                span: start,
+                                pattern,
+                                guard: None,
+                                body: yes,
+                            },
+                            Arm {
+                                span: start,
+                                pattern: fallback,
+                                guard: None,
+                                body: no,
+                            },
+                        ],
+                    )
+                } else {
+                    StmtKind::If {
+                        binding,
+                        condition,
+                        yes,
+                        no,
+                    }
                 }
             }
             K::While => {
@@ -533,6 +564,11 @@ impl Parser<'_> {
                 while !self.eat(K::RBrace) {
                     let span = self.current().span;
                     let pattern = self.arm_pattern()?;
+                    let guard = if self.eat(K::Where) {
+                        Some(self.expr()?)
+                    } else {
+                        None
+                    };
                     self.expect(K::Colon)?;
                     let body = self.nested(|p| {
                         let mark = p.pending_stmts.len();
@@ -545,6 +581,7 @@ impl Parser<'_> {
                     arms.push(Arm {
                         span,
                         pattern,
+                        guard,
                         body,
                     });
                 }
@@ -613,6 +650,28 @@ impl Parser<'_> {
                 None
             };
             PatternKind::Case(name, fields)
+        } else if self.eat(K::Null) {
+            PatternKind::Null
+        } else if self.eat(K::True) || self.eat(K::False) {
+            PatternKind::Bool(self.tokens[self.pos - 1].kind == K::True)
+        } else if self.eat(K::String) {
+            let token = self.tokens[self.pos - 1];
+            PatternKind::Text(
+                self.tree
+                    .strings
+                    .alloc(std::mem::take(&mut self.literals[token.literal as usize])),
+            )
+        } else if self.at(K::Integer) || self.at(K::Minus) {
+            let negative = self.eat(K::Minus);
+            self.expect(K::Integer)?;
+            let digits = self.text(self.tokens[self.pos - 1]);
+            let number = digits
+                .parse::<i64>()
+                .ok()
+                .and_then(|n| i32::try_from(if negative { -n } else { n }).ok());
+            PatternKind::Int(
+                number.ok_or_else(|| span.error("integer pattern outside Int32 range"))?,
+            )
         } else if self.at(K::Ident) {
             let name = self.ident()?;
             if &self.symbols[name.symbol] == "_" {

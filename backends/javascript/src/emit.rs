@@ -200,6 +200,14 @@ impl<'a> Generator<'a> {
             PatternKind::Bind(id) => {
                 bindings.push(format!("const {} = {value};", local(&id.name(self.module))))
             }
+            PatternKind::Test(Test::Present, children) => {
+                tests.push(format!("{value} !== null"));
+                self.pattern(pool, &pool.patterns[*children][0], value, tests, bindings);
+            }
+            PatternKind::Test(Test::Null, _) => tests.push(format!("{value} === null")),
+            PatternKind::Test(Test::Bool(b), _) => tests.push(format!("{value} === {b}")),
+            PatternKind::Test(Test::Int(n), _) => tests.push(format!("{value} === {n}")),
+            PatternKind::Test(Test::Text(s), _) => tests.push(format!("{value} === {}", quote(s))),
             PatternKind::Test(Test::Case(index), children) => {
                 let data = &self.module.types[self.module.name(pattern.ty)];
                 let case = &data.cases[*index];
@@ -246,9 +254,18 @@ impl<'a> Generator<'a> {
             for binding in bindings {
                 w.line(binding);
             }
+            if let Some(guard) = arm.guard {
+                w.open_fmt(format_args!(
+                    "if ({})",
+                    self.operand(pool, &pool.nodes[guard])
+                ));
+            }
             self.block(pool, &arm.body, w);
             if !matches!(arm.body.last(), Some(Stmt::Return(_) | Stmt::Continue)) {
                 w.line_fmt(format_args!("break {done};"));
+            }
+            if arm.guard.is_some() {
+                w.close();
             }
             w.close();
         }

@@ -302,6 +302,7 @@ pub enum Stmt {
 #[derive(Clone, Debug)]
 pub struct Arm {
     pub pattern: Id<Pattern>,
+    pub guard: Option<ExprId>,
     pub body: Block,
 }
 
@@ -321,6 +322,11 @@ pub enum PatternKind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Test {
     Case(usize),
+    Bool(bool),
+    Int(i32),
+    Text(String),
+    Null,
+    Present,
 }
 
 #[derive(Clone, Debug)]

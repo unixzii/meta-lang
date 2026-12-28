@@ -102,6 +102,9 @@ impl Expander {
                         let pattern =
                             self.pattern(src, &src.patterns[arm.pattern], &Context::default());
                         arm.pattern = self.dest.patterns.alloc(pattern);
+                        if let Some(guard) = &mut arm.guard {
+                            self.root(src, guard, None)?;
+                        }
                         self.block(src, &mut arm.body)?;
                     }
                 }
