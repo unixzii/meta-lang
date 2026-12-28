@@ -683,3 +683,36 @@ fn overloads_keep_external_bindings_and_initializer_labels() {
     assert!(js.contains("super.readText(value)"), "{js}");
     assert!(js.contains(".readNumber(1)"), "{js}");
 }
+
+#[test]
+fn imported_overloads_keep_distinct_bindings_and_bodies() {
+    let p = Project::new(
+        r#"
+        import "Extra.meta"
+        @native("number", module: "./host.mjs")
+        external func read(value: Int32) -> Int32
+        func add(value: Int32) -> Int32 { return read(value) + 5 }
+        export func run() -> Int32 { return add(1) + add("s") }
+    "#,
+    );
+    p.file(
+        "Extra.meta",
+        r#"
+        @native("text", module: "./host.mjs")
+        external func read(value: String) -> Int32
+        func add(value: String) -> Int32 { return read(value) + 7 }
+    "#,
+    );
+    let js = p.compile("js").unwrap();
+    for name in ["number", "text"] {
+        let prefix = format!("import {{ {name} as ");
+        let alias = js
+            .split_once(&prefix)
+            .unwrap()
+            .1
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert_eq!(js.matches(&format!("{alias}(value)")).count(), 1, "{js}");
+    }
+}

@@ -176,7 +176,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         let type_params: Vec<_> = item
             .generics
             .iter()
-            .map(|p| module.tcx.param(def, p.name.symbol))
+            .map(|p| module.tcx.param(def, 0, p.name.symbol))
             .collect();
         module.types.insert(
             name.text.clone(),
@@ -446,7 +446,13 @@ fn signature(
     let own_params: Vec<_> = item
         .generics
         .iter()
-        .map(|p| module.tcx.param(DefId(item.name.symbol), p.name.symbol))
+        .map(|p| {
+            module.tcx.param(
+                DefId(item.name.symbol),
+                module.functions.overloads(&name.text).len(),
+                p.name.symbol,
+            )
+        })
         .collect();
     let type_params = owner.map_or(own_params.as_slice(), |t| &t.type_params);
     let mut params = Vec::with_capacity(decl.params.len());

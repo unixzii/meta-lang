@@ -24,13 +24,14 @@ impl TyId {
     }
 }
 
-/// Top-level names are unique within today's single module namespace.
+/// A nominal type or a top-level function group in the module namespace.
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct DefId(pub Symbol);
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct TypeParamId {
     pub owner: DefId,
+    pub overload: usize,
     pub name: Symbol,
 }
 
@@ -140,8 +141,12 @@ impl TypeContext {
         self.intern(Key::Named(def, TypeArgs::new(args.as_ref())))
     }
 
-    pub fn param(&self, owner: DefId, name: Symbol) -> Ty {
-        self.intern(Key::Param(TypeParamId { owner, name }))
+    pub fn param(&self, owner: DefId, overload: usize, name: Symbol) -> Ty {
+        self.intern(Key::Param(TypeParamId {
+            owner,
+            overload,
+            name,
+        }))
     }
 
     pub fn function(&self, params: &[Ty], result: Ty, is_async: bool) -> Ty {

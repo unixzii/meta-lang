@@ -65,27 +65,23 @@ impl Backend for JavaScript {
 
 fn header(module: &Module, declarations: bool) -> String {
     let mut imports = BTreeSet::new();
-    for (id, meta) in module
+    let types = module
         .types
         .iter()
-        .map(|(n, t)| (n.clone(), &t.meta))
-        .chain(
-            module
-                .functions
-                .values()
-                .filter(|_| !declarations)
-                .map(|f| {
-                    (
-                        if overloads::overloaded(module, f) {
-                            overloads::internal(f)
-                        } else {
-                            f.id.name.clone()
-                        },
-                        &f.meta,
-                    )
-                }),
-        )
-    {
+        .map(|(n, t)| (std::borrow::Cow::Borrowed(n.as_str()), &t.meta));
+    let functions = module
+        .functions
+        .values()
+        .filter(|f| !declarations && f.meta.external)
+        .map(|f| {
+            let name = if overloads::overloaded(module, f) {
+                std::borrow::Cow::Owned(overloads::internal(f))
+            } else {
+                std::borrow::Cow::Borrowed(f.id.name.as_str())
+            };
+            (name, &f.meta)
+        });
+    for (id, meta) in types.chain(functions) {
         if let Some(attr) = &meta.native
             && let Some(path) = option(attr, "module")
         {
@@ -251,10 +247,10 @@ impl Generator<'_> {
 
     fn method(&self, f: &Function) -> String {
         let original = original(self.module, f);
-        if original.meta.external {
+        let owner = &self.module.types[f.id.owner.as_ref().unwrap()];
+        if original.meta.external && (!f.overrides || !overloads::overloaded(self.module, f)) {
             return member(&original.meta, &original.id.name);
         }
-        let owner = &self.module.types[f.id.owner.as_ref().unwrap()];
         if owner.kind != Kind::Interface && overloads::overloaded(self.module, f) {
             return member(&f.meta, &overloads::internal(f));
         }

@@ -13,10 +13,40 @@ enum Rank {
     OptionalFloatLiteral,
 }
 
+// Keep operators and ordinary short calls allocation-free for rank storage.
+enum Ranks {
+    Short([Rank; 2]),
+    Long(Vec<Rank>),
+}
+
+impl Ranks {
+    fn new(arity: usize) -> Self {
+        if arity <= 2 {
+            Self::Short([Rank::Exact; 2])
+        } else {
+            Self::Long(vec![Rank::Exact; arity])
+        }
+    }
+
+    fn as_slice(&self) -> &[Rank] {
+        match self {
+            Self::Short(ranks) => ranks,
+            Self::Long(ranks) => ranks,
+        }
+    }
+
+    fn set(&mut self, i: usize, rank: Rank) {
+        match self {
+            Self::Short(ranks) => ranks[i] = rank,
+            Self::Long(ranks) => ranks[i] = rank,
+        }
+    }
+}
+
 struct Candidate<'a> {
     method: &'a Function,
     subst: Substitution,
-    ranks: Vec<Rank>,
+    ranks: Ranks,
 }
 
 impl Candidate<'_> {
@@ -34,12 +64,14 @@ impl Candidate<'_> {
         format!("{}({params})", self.method.id.name)
     }
 
-    // A better key conversion cannot compensate for a worse value conversion.
+    // One better conversion cannot compensate for a worse one elsewhere.
     fn beats(&self, other: &Self) -> bool {
-        if self.ranks == other.ranks {
+        let a = self.ranks.as_slice();
+        let b = other.ranks.as_slice();
+        if a == b {
             return self.method.type_params.is_empty() && !other.method.type_params.is_empty();
         }
-        self.ranks.iter().zip(&other.ranks).all(|(a, b)| a <= b)
+        a.iter().zip(b).all(|(a, b)| a <= b)
     }
 }
 
@@ -87,7 +119,7 @@ impl Checker<'_> {
             candidates.push(Candidate {
                 method,
                 subst: substitute_receiver(self.module, owner, &view),
-                ranks: vec![Rank::Exact; ids.len()],
+                ranks: Ranks::new(ids.len()),
             });
         }
         if candidates.is_empty() {
@@ -171,7 +203,7 @@ impl Checker<'_> {
             candidates.push(Candidate {
                 method,
                 subst,
-                ranks: vec![Rank::Exact; ids.len()],
+                ranks: Ranks::new(ids.len()),
             });
         }
         if candidates.is_empty() {
@@ -235,7 +267,7 @@ impl Checker<'_> {
                 // A contextual switch can lift every arm to T? during a trial.
                 // Prefer T when the same syntax also checks directly against T.
                 let required = self.module.tcx.required(param);
-                candidate.ranks[i] = if value.is_none()
+                let rank = if value.is_none()
                     && required != param
                     && conversions.get(&required) == Some(&Some(Rank::Exact))
                 {
@@ -243,6 +275,7 @@ impl Checker<'_> {
                 } else {
                     rank
                 };
+                candidate.ranks.set(i, rank);
                 true
             });
             values[i] = value;
@@ -268,7 +301,7 @@ impl Checker<'_> {
                 Some(value) if value.ty == param => value,
                 Some(value)
                     if !matches!(
-                        chosen.ranks[i],
+                        chosen.ranks.as_slice()[i],
                         Rank::FloatLiteral | Rank::OptionalFloatLiteral
                     ) =>
                 {

@@ -90,3 +90,43 @@ fn rejects_duplicate_or_ambiguous_inputs() {
     );
     rejects("func f(v: Int32) {} struct f {}", "duplicate or reserved");
 }
+
+#[test]
+fn generic_parameters_belong_to_their_own_declaration() {
+    let module = check(
+        r#"
+        func pick<T>(x: T, y: Int32) -> T { return x }
+        func pick<T>(x: T, y: String) -> T { return pick(x, 42) }
+        func demo() -> Bool { return pick(true, "other") }
+    "#,
+    )
+    .unwrap();
+    let group = module.functions.overloads("pick");
+    assert_ne!(group[0].type_params, group[1].type_params);
+}
+
+#[test]
+fn contextual_syntax_and_async_checks_follow_input_selection() {
+    let source = r#"
+        enum Status { case ready, busy }
+        func accept(value: Status) -> Bool { return true }
+        func accept(value: (Int32) -> Int32) -> Bool { return false }
+        func accept(value: Int32) -> Int32 { return value }
+        async func accept(value: String) -> String { return value }
+        async func use() -> String {
+            let first = accept(.ready)
+            let second = accept({ x in x + 1 })
+            let third = accept(42)
+            return await accept("hi")
+        }
+    "#;
+    check(source).unwrap();
+    rejects(
+        &format!("{source} func missing() {{ let x = accept(\"x\") }}"),
+        "requires await",
+    );
+    rejects(
+        &format!("{source} async func extra() {{ let x = await accept(42) }}"),
+        "synchronous call",
+    );
+}

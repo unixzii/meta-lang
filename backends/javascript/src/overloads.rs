@@ -98,6 +98,13 @@ impl Dispatch {
     pub fn new(module: &Module) -> Result<Self> {
         let mut plan = Self::default();
         for f in module.functions() {
+            if f.overrides {
+                let base = original(module, f);
+                plan.aliases.insert(
+                    f.id.clone(),
+                    native_name(&base.meta, &base.id.name).to_owned(),
+                );
+            }
             if let Some(name) = &f.meta.js_name {
                 if !identifier(name)
                     || reserved(name)
@@ -117,6 +124,13 @@ impl Dispatch {
                 plan.aliases.insert(f.id.clone(), name.clone());
             }
         }
+        let overloaded_methods = module
+            .types
+            .values()
+            .flat_map(|data| data.methods.groups())
+            .filter(|g| g.len() > 1)
+            .map(|g| g[0].id.name.as_str())
+            .collect::<BTreeSet<_>>();
         for data in module
             .types
             .values()
@@ -137,6 +151,9 @@ impl Dispatch {
                     // A private interface has no structural host callers. Give
                     // each requirement its own slot even if JS erases the types.
                     if !parent.meta.exported {
+                        if !overloaded_methods.contains(req.id.name.as_str()) {
+                            continue;
+                        }
                         let slot = format!(
                             "__metaWitness{}${}${}",
                             req.id.index, parent.name.text, req.id.name
@@ -219,6 +236,16 @@ impl Dispatch {
         let mut used = BTreeMap::new();
         for f in scope.values().filter(|f| self.exposed(f)) {
             let name = self.name(f);
+            if let Some(base) = owner.and_then(|ty| ty.base.as_ref())
+                && !f.overrides
+                && !f.is_init()
+                && module.types[base]
+                    .methods
+                    .values()
+                    .any(|parent| native_name(&parent.meta, &parent.id.name) == name)
+            {
+                return Err(f.name.span.error(format!("JavaScript member '{name}' would shadow an inherited method. Use @jsName(\"...\")")));
+            }
             if name != f.id.name
                 && (scope.contains_key(name)
                     || owner.map_or_else(
@@ -283,7 +310,7 @@ impl Generator<'_> {
                     w.line(format!(
                         "if ({}) return {receiver}{}(...__metaArgs);",
                         guard(self.module, f),
-                        internal(f)
+                        if member { self.method(f) } else { internal(f) }
                     ));
                 }
                 w.line(format!(
