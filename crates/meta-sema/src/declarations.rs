@@ -12,6 +12,7 @@ fn metadata(
     name: &Ident,
     target: &str,
     parent: Option<&Metadata>,
+    method_arity: Option<usize>,
 ) -> Result<Metadata> {
     check_spelling(&name.text, name.span)?;
     let external = item.external || parent.is_some_and(|m| m.external);
@@ -43,12 +44,40 @@ fn metadata(
             .error("external declarations already belong to the host"));
     }
     let mut native = None;
+    let mut operator = None;
     for attr in &item.attributes {
+        if attr.name.text == "operator" {
+            let Some(arity) = method_arity else {
+                return Err(attr
+                    .name
+                    .span
+                    .error("@operator requires an instance method"));
+            };
+            if operator.is_some() {
+                return Err(attr.name.span.error("duplicate @operator binding"));
+            }
+            if item.is_async {
+                return Err(attr.name.span.error("operator methods must be synchronous"));
+            }
+            if !attr.options.is_empty() {
+                return Err(attr
+                    .name
+                    .span
+                    .error("@operator accepts only an operator spelling"));
+            }
+            operator = Some(Operator::lookup(&attr.value.text, arity).ok_or_else(|| {
+                attr.value.span.error(format!(
+                    "unsupported operator '{}' with {arity} explicit parameter(s)",
+                    attr.value.text
+                ))
+            })?);
+            continue;
+        }
         if attr.name.text != "native" || !external {
             return Err(attr
                 .name
                 .span
-                .error("only @native on external declarations is supported"));
+                .error("expected @native on an external declaration or @operator on a method"));
         }
         if native.is_some() {
             return Err(attr.name.span.error("duplicate @native binding"));
@@ -73,6 +102,7 @@ fn metadata(
         access: item.access,
         open: item.open,
         native,
+        operator,
     })
 }
 
@@ -94,7 +124,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
             continue;
         }
         let name = item.name.spelling(&module.symbols);
-        let meta = metadata(&item.modifiers, &name, target, None)?;
+        let meta = metadata(&item.modifiers, &name, target, None, None)?;
         let kind = match &item.kind {
             ItemKind::Enum(values) => {
                 if values.is_empty() || meta.external {
@@ -140,6 +170,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                     .collect(),
                 fields: Vec::new(),
                 methods: BTreeMap::new(),
+                operators: BTreeMap::new(),
             },
         );
     }
@@ -209,6 +240,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         &field.name.spelling(&module.symbols),
                         target,
                         Some(&owner.meta),
+                        None,
                     )?;
                     if field.modifiers.is_async
                         || field.modifiers.inline
@@ -308,7 +340,13 @@ fn signature(
     target: &str,
 ) -> Result<Function> {
     let name = item.name.spelling(&module.symbols);
-    let meta = metadata(&item.modifiers, &name, target, owner.map(|t| &t.meta))?;
+    let meta = metadata(
+        &item.modifiers,
+        &name,
+        target,
+        owner.map(|t| &t.meta),
+        (owner.is_some() && !decl.initializer).then_some(decl.params.len()),
+    )?;
     let span = item.name.span;
     let generics = generic_params(&item.generics, module, None)?;
     if !generics.is_empty() && owner.is_some() {
@@ -369,6 +407,15 @@ fn signature(
         .map(|ty| resolve(module, type_params, ty))
         .transpose()?
         .unwrap_or(Ty::UNIT);
+    match meta.operator {
+        Some(Operator::IndexSet) if result != Ty::UNIT => {
+            return Err(span.error("operator '[]=' must return Unit"));
+        }
+        Some(op) if op != Operator::IndexSet && result == Ty::UNIT => {
+            return Err(span.error(format!("operator '{}' must return a value", op.spelling())));
+        }
+        _ => {}
+    }
     let mut bounds = BTreeMap::new();
     for (parameter, &id) in item.generics.iter().zip(&own_params) {
         let generic = &parameter.name.spelling(&module.symbols);

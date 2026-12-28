@@ -3,6 +3,7 @@ mod calls;
 mod check;
 mod declarations;
 mod interfaces;
+mod operators;
 mod types;
 
 use meta_ir::{Kind, Module, Ty, TyKind};
@@ -12,6 +13,7 @@ pub fn analyze(syntax: ast::Module, target: &str) -> Result<Module> {
     let ast::Module { items, symbols, .. } = syntax;
     let mut module = declarations::collect(&items, symbols, target)?;
     declarations::validate(&module)?;
+    operators::register(&mut module)?;
     check::bodies(&mut module, items)?;
     Ok(module)
 }

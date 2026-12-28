@@ -1,0 +1,59 @@
+//! Overloadable syntax. Operators resolve to ordinary calls before emission.
+use crate::{FunctionId, Ty};
+use std::rc::Rc;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Operator {
+    IndexGet,
+    IndexSet,
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Negate,
+}
+
+impl Operator {
+    pub fn spelling(self) -> &'static str {
+        match self {
+            Self::IndexGet => "[]",
+            Self::IndexSet => "[]=",
+            Self::Add => "+",
+            Self::Subtract | Self::Negate => "-",
+            Self::Multiply => "*",
+            Self::Divide => "/",
+            Self::Remainder => "%",
+        }
+    }
+
+    pub fn arity(self) -> usize {
+        match self {
+            Self::Negate => 0,
+            Self::IndexSet => 2,
+            _ => 1,
+        }
+    }
+
+    pub fn lookup(spelling: &str, arity: usize) -> Option<Self> {
+        [
+            Self::IndexGet,
+            Self::IndexSet,
+            Self::Add,
+            Self::Subtract,
+            Self::Multiply,
+            Self::Divide,
+            Self::Remainder,
+            Self::Negate,
+        ]
+        .into_iter()
+        .find(|op| op.spelling() == spelling && op.arity() == arity)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OperatorBinding {
+    /// The declaring type as seen from the type providing the operator.
+    pub receiver: Ty,
+    pub method: Rc<FunctionId>,
+}

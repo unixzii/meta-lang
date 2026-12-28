@@ -3,6 +3,7 @@
 //! A reference to a member records the *declaring* type. In particular, an
 //! inherited method keeps its native binding even when called on a subclass.
 mod inline;
+mod operator;
 mod ty;
 
 pub use inline::expand_inline;
@@ -10,6 +11,7 @@ use meta_syntax::Span;
 pub use meta_syntax::ast::{Access, Attribute, Binary, Spelling as Ident, Unary};
 use meta_syntax::{Arena, Id, ListId};
 pub use meta_syntax::{Interner, Symbol};
+pub use operator::*;
 use std::rc::Rc;
 pub use ty::*;
 
@@ -92,6 +94,7 @@ pub struct Metadata {
     pub open: bool,
     pub access: Access,
     pub native: Option<Attribute>,
+    pub operator: Option<Operator>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -118,6 +121,7 @@ pub struct Nominal {
     /// Declaration order is also the order of memberwise constructor arguments.
     pub fields: Vec<Field>,
     pub methods: BTreeMap<String, Function>,
+    pub operators: BTreeMap<Operator, Vec<OperatorBinding>>,
 }
 
 #[derive(Debug)]
