@@ -74,6 +74,8 @@ Host symbols are resolved by the host toolchain.
 - [Async functions and tasks](docs/language-tour.md#wait-for-a-score) shows how
   to start work and await its result. Swift async output requires Swift 6.2+
   and [caller isolation support](docs/bindings.md#async-bindings).
+- [Operator overloading](docs/language-tour.md#operator-overloading) shows how
+  to dispatch subscript reads, writes and arithmetic by operand type.
 - [Native bindings](docs/bindings.md) describes `#if`, `@native`, and construction.
 - [Compiler architecture](docs/architecture.md) explains the frontend, typed IR,
   standard library, and backend extension points.

@@ -820,8 +820,8 @@ Use `(await fetch()).name` to access a member of the result. An async
 function or closure can call synchronous functions normally. Closures
 inherit async from an expected function type. Without one, write
 `let load = async { id: String in await fetch(id) }`. A nested synchronous
-closure cannot suspend. Initializers, inline functions and implicit
-iteration or subscript calls must be synchronous.
+closure cannot suspend. Initializers, inline functions, operator methods
+and implicit iteration calls must be synchronous.
 
 A suspension lets other work run. Recheck mutable state after waiting.
 To let a page disappear during a request, capture the service separately
@@ -874,16 +874,74 @@ requires exporting `Problem`.
   to that minimum. `Float64` uses host double precision. Floating-point
   serialization and NaN payloads can differ between hosts.
 
+### Operator overloading
+
+Use `@operator` on a synchronous instance method. Each method has a distinct
+name and can still be called by name. Reads and writes are independent.
+A document can accept both keys and indices, and accept several types of
+values at the same key.
+
+```meta
+interface Document {
+    @operator("[]") func field(key: String) -> Document
+    @operator("[]") func element(index: Int32) -> Document
+    @operator("[]=") func putText(key: String, value: String)
+    @operator("[]=") func putInteger(key: String, value: Int32)
+    @operator("[]=") func replace(index: Int32, value: Document)
+}
+
+func update(doc: Document, item: Document) {
+    doc["items"][0] = item
+    let first = doc["items"][0]
+    first["name"] = "Meta"
+    first["count"] = 42
+}
+```
+
+Here `doc["items"][0] = item` calls `doc.field("items").replace(0, item)`.
+It never reads the old item. The receiver, key and assigned value are
+evaluated once each, in that order. `doc["0"]` and `doc[0]` call different
+methods even on JavaScript.
+
+| Spelling | Explicit parameters | Result |
+| --- | --- | --- |
+| `@operator("[]")` | Key or index | A value |
+| `@operator("[]=")` | Key or index, then assigned value | `Unit` |
+| `@operator("-")` for negation | None | A value |
+| `@operator("+")`, `"-"`, `"*"`, `"/"`, `"%"` | Right operand | A value |
+
+Binary operators use the left operand as the receiver. There is no search
+on the right operand. Precedence and built-in arithmetic are unchanged.
+For example, [Operators.meta](../tests/fixtures/Operators.meta) defines
+`v * 2` as scaling a vector and `v * w` as a dot product. It also implements
+a small document model. Comparison, equality, short-circuit operators and
+compound assignments have no overloads. Write `v = v + w` for an update.
+
+Meta chooses a method at compile time from the accessible bindings on the
+receiver's static type. Implementations and native overrides inherit the
+binding on the requirement or base method. Parameter types are specialized
+before matching. Labels, return types and declaration order never break ties.
+
+- An exact match wins over an upcast, which wins over optional promotion.
+  An integer literal that fits `Int32` prefers that type to `Float64`.
+  An `Int32` variable cannot implicitly become a `Float64`.
+- A setter must match both arguments. A candidate beats another only when it
+  is at least as good for both and better for one. If each wins on a
+  different argument, use an explicit type or call the method by name.
+- If syntax such as `.ok(value)` needs context, the compiler tries the
+  possible parameter types. Multiple equally good matches are an error.
+
 ### Collections and custom types
 
-Indexing and iteration also work on your own types. Implement the matching
-methods and make them accessible at the call site.
+To migrate a custom collection, add `@operator("[]")` to its reader and
+`@operator("[]=")` to its writer. The names `get` and `set` alone no longer
+enable subscripts. Existing calls to these methods by name still work.
+[Collections.meta](../stdlib/Collections.meta) declares readers on `List`
+and `Map`, and adds writers on `MutableList` and `MutableMap`. A read-only
+view sees changes through another reference but cannot write through `[]`.
 
-| Expression | What Meta calls |
-| --- | --- |
-| `object[key]` | `object.get(key)` |
-| `object[key] = value` | `object.set(key, value)` |
-| `for item in object { ... }` | `iterator()` once, then `hasNext() -> Bool` before each `next() -> T` |
+Iteration still calls `iterator()` once, then `hasNext() -> Bool` before
+each `next() -> T`.
 
 See [Interfaces.meta](../tests/fixtures/Interfaces.meta) for a generic
 type that supports all three operations without importing collections.
@@ -893,14 +951,16 @@ The compiler rejects cycles and ambiguous specializations.
 
 ### Current limits and host behavior
 
-- Meta has no overloads, method-specific type parameters, reflection or
-  cross-language exceptions.
+- Ordinary function and method names must be unique in their scope. Meta
+  has no method-specific type parameters, reflection or cross-language
+  exceptions.
 - Closure literals are unavailable in inline bodies and field initializers.
   You can pass a closure to an inline function and call inline functions
   inside a closure. Wrap a method or generic call in a closure when passing
   it as a value. Closures cannot call `super`.
-- An `inline` function must contain one return expression. Recursive and
-  virtual inlining and expansion that exposes private members are rejected.
+- An `inline` function must return one expression or forward one `Unit`
+  call, including a subscript write. Recursive and virtual inlining and
+  expansion that exposes private members are rejected.
   [Geometry.meta](../tests/fixtures/Geometry.meta) uses an inline helper with
   a native Swift type.
 - JavaScript erases interfaces and emits their TypeScript declarations.

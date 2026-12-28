@@ -74,10 +74,21 @@ invariant. Interface traversal substitutes arguments at every inheritance edge.
 Calls carry the declaring type, not just the receiver's static type. This
 allows a native override and a `super` call to share one binding.
 
-Subscripts use ordinary `get` and `set` lookup. Iteration resolves `iterator`,
-`hasNext`, and `next`, then creates a local iterator and a `while` loop. The
-front end has no knowledge of collection type names, factories, or methods
-beyond these general language conventions.
+After checking conformance, the front end builds each type's operator table
+from explicit `@operator` methods, specialized interface requirements and the
+native base. Entries retain the declaring receiver and method identity.
+The checker finds accessible candidates by operator and arity, substitutes
+receiver type arguments and compares conversions for each operand. Subscript
+assignment considers the key and value together. A tie is a diagnostic.
+
+The checker reuses independently inferred operands. Contextual trials use
+expression pool checkpoints so discarded calls and patterns cannot affect
+inlining or Swift isolation analysis. Only the selected method call reaches
+the backends. Operator syntax needs no host dispatch table or special IR node.
+
+Iteration resolves `iterator`, `hasNext` and `next`, then creates a local
+iterator and a `while` loop. The front end has no knowledge of collection
+type names or factories.
 
 ## Typed IR and expansion
 

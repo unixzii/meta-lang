@@ -38,6 +38,33 @@ Use `#if` in the bindings or library implementation wherever possible. Building
 one target cannot establish that other targets provide the same API. Test all
 promised targets.
 
+## Operator bindings
+
+Use `@operator` to select a method in Meta and `@native` to map that method
+to the host. Keep the operator annotation common to both targets.
+
+```meta
+@native("Backing")
+external class Storage {
+    @operator("[]=")
+    #if swift
+    @native("writeSlot(at:value:)")
+    #elseif js
+    @native("writeSlot")
+    #endif
+    func store(index: Int32, value: Int32)
+}
+
+func fill(storage: Storage) {
+    storage[0] = 42
+}
+```
+
+Swift calls `storage.writeSlot(at: 0, value: 42)`. JavaScript calls
+`storage.writeSlot(0, 42)`. The same mapping applies to a direct call to
+`store`. Exported Meta types expose their named methods to host clients.
+The compiler generates no JavaScript proxy or Swift operator declaration.
+
 ## Swift
 
 | Binding | Effect |
