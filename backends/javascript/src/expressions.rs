@@ -1,14 +1,14 @@
 use super::*;
 
 impl Generator<'_> {
-    pub fn args(&mut self, args: &[Expr]) -> String {
+    pub fn args(&mut self, pool: &ExprPool, args: &[Expr]) -> String {
         args.iter()
-            .map(|a| self.expr(a))
+            .map(|a| self.expr(pool, a))
             .collect::<Vec<_>>()
             .join(", ")
     }
 
-    pub fn expr(&mut self, expr: &Expr) -> String {
+    pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
             Node::Int(n) => n.to_string(),
             Node::Float(n) => format!("{n:?}"),
@@ -18,15 +18,21 @@ impl Generator<'_> {
             Node::Null => "null".into(),
             Node::This => "this".into(),
             Node::Super => "super".into(),
-            Node::Case(n) => format!("{}.{n}", self.module.name(expr.ty)),
-            Node::Coerce(value) => self.expr(value),
+            Node::Case(n) => format!("{}.{}", self.module.name(expr.ty), &self.module.symbols[*n]),
+            Node::Coerce(value) => self.expr(pool, &pool.nodes[*value]),
             Node::Field {
                 receiver,
                 owner,
                 name,
             } => {
-                let field = self.module.types[owner].field(name).unwrap();
-                format!("{}.{}", self.expr(receiver), member(&field.meta, name))
+                let field = self.module.types[&self.module.symbols[*owner]]
+                    .field(&self.module.symbols[*name])
+                    .unwrap();
+                format!(
+                    "{}.{}",
+                    self.expr(pool, &pool.nodes[*receiver]),
+                    member(&field.meta, &self.module.symbols[*name])
+                )
             }
             Node::Call {
                 target,
@@ -34,8 +40,8 @@ impl Generator<'_> {
                 args,
                 ..
             } => {
-                let recv = receiver.as_ref().map(|r| self.expr(r));
-                let args = self.args(args);
+                let recv = receiver.as_ref().map(|r| self.expr(pool, &pool.nodes[*r]));
+                let args = self.args(pool, &pool.nodes[*args]);
                 match target {
                     Target::Construct => {
                         format!("new {}({args})", self.type_name(self.module.name(expr.ty)))
@@ -52,7 +58,7 @@ impl Generator<'_> {
                 }
             }
             Node::Unary(op, arg) => {
-                let inner = self.expr(arg);
+                let inner = self.expr(pool, &pool.nodes[*arg]);
                 match op {
                     Unary::Negate if expr.ty == Ty::I32 => format!("(-({inner}) | 0)"),
                     Unary::Negate => format!("(-({inner}))"),
@@ -60,14 +66,14 @@ impl Generator<'_> {
                 }
             }
             Node::Binary(op, lhs, rhs) => {
-                let l = self.expr(lhs);
-                let r = self.expr(rhs);
-                self.binary(*op, &lhs.ty, l, r)
+                let l = self.expr(pool, &pool.nodes[*lhs]);
+                let r = self.expr(pool, &pool.nodes[*rhs]);
+                self.binary(*op, &pool.nodes[*lhs].ty, l, r)
             }
             Node::Scope(bindings, body) => {
                 let args = bindings
                     .iter()
-                    .map(|(_, v)| self.expr(v))
+                    .map(|(_, v)| self.expr(pool, v))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let params = bindings
@@ -75,7 +81,10 @@ impl Generator<'_> {
                     .map(|(n, _)| n.name(self.module))
                     .collect::<Vec<_>>()
                     .join(", ");
-                format!("(({params}) => {})({args})", self.expr(body))
+                format!(
+                    "(({params}) => {})({args})",
+                    self.expr(pool, &pool.nodes[*body])
+                )
             }
         }
     }

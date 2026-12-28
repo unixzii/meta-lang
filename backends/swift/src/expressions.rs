@@ -1,15 +1,20 @@
 use super::*;
 
 impl Generator<'_> {
-    pub fn arguments(&mut self, args: &[Expr], labels: &[String]) -> String {
+    pub fn arguments(&mut self, pool: &ExprPool, args: &[Expr], labels: &[String]) -> String {
         args.iter()
             .enumerate()
-            .map(|(i, expr)| labeled(labels.get(i).map_or("_", String::as_str), self.expr(expr)))
+            .map(|(i, expr)| {
+                labeled(
+                    labels.get(i).map_or("_", String::as_str),
+                    self.expr(pool, expr),
+                )
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }
 
-    pub fn expr(&mut self, expr: &Expr) -> String {
+    pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
             Node::Int(n) => format!("Int32({n})"),
             Node::Float(n) => format!("Double({n:?})"),
@@ -22,29 +27,35 @@ impl Generator<'_> {
             Node::Local(n) => ident(&n.name(self.module)),
             Node::This => "self".into(),
             Node::Super => "super".into(),
-            Node::Case(name) => format!("{}.{}", self.ty(&expr.ty), ident(name)),
+            Node::Case(name) => format!(
+                "{}.{}",
+                self.ty(&expr.ty),
+                ident(&self.module.symbols[*name])
+            ),
             Node::Coerce(inner)
-                if matches!(self.module.kind(inner.ty), TyKind::Param(_))
+                if matches!(self.module.kind(pool.nodes[*inner].ty), TyKind::Param(_))
                     && matches!(self.module.kind(expr.ty), TyKind::Optional(_)) =>
             {
                 self.features.optional = true;
-                format!("__metaLift({})", self.expr(inner))
+                format!("__metaLift({})", self.expr(pool, &pool.nodes[*inner]))
             }
-            Node::Coerce(inner) => self.coerce(inner, &expr.ty),
+            Node::Coerce(inner) => self.coerce(pool, &pool.nodes[*inner], &expr.ty),
             Node::Field {
                 receiver,
                 owner,
                 name,
             } => {
-                let f = self.module.types[owner].field(name).unwrap();
-                let r = self.expr(receiver);
+                let f = self.module.types[&self.module.symbols[*owner]]
+                    .field(&self.module.symbols[*name])
+                    .unwrap();
+                let r = self.expr(pool, &pool.nodes[*receiver]);
                 let field = self.field(f, &r);
-                let parameters = &self.module.types[owner].generics;
+                let parameters = &self.module.types[&self.module.symbols[*owner]].generics;
                 if needs_flatten(
                     self.module,
                     &f.ty,
                     parameters,
-                    &self.module.args(receiver.ty),
+                    &self.module.args(pool.nodes[*receiver].ty),
                 ) {
                     format!("({field} ?? nil)")
                 } else {
@@ -57,14 +68,14 @@ impl Generator<'_> {
                 args,
                 types,
             } => match target {
-                Target::Construct => self.construct(&expr.ty, args),
+                Target::Construct => self.construct(pool, &expr.ty, &pool.nodes[*args]),
                 Target::Function(id) => {
                     let f = self.module.function(id);
                     let prefix = receiver
                         .as_ref()
-                        .map(|r| format!("{}.", self.expr(r)))
+                        .map(|r| format!("{}.", self.expr(pool, &pool.nodes[*r])))
                         .unwrap_or_default();
-                    let params = self.arguments(args, &self.labels(f));
+                    let params = self.arguments(pool, &pool.nodes[*args], &self.labels(f));
                     let call = format!("{prefix}{}({params})", self.function_name(f));
                     let generics = id
                         .owner
@@ -72,7 +83,7 @@ impl Generator<'_> {
                         .map_or(&f.generics, |n| &self.module.types[n].generics);
                     // Swift preserves Optional<Optional<T>> while Meta has one null.
                     // Supply the unflattened result context before discarding a layer.
-                    if needs_flatten(self.module, &f.result, generics, types) {
+                    if needs_flatten(self.module, &f.result, generics, &pool.types[*types]) {
                         format!("(({call} as Optional<{}>) ?? nil)", self.ty(&expr.ty))
                     } else if !f.generics.is_empty() && f.result != Ty::UNIT {
                         format!("({call} as {})", self.ty(&expr.ty))
@@ -81,12 +92,15 @@ impl Generator<'_> {
                     }
                 }
                 Target::Builtin(op) => {
-                    let r = receiver.as_ref().map(|r| self.expr(r)).unwrap_or_default();
-                    self.builtin(*op, r, args, &expr.ty)
+                    let r = receiver
+                        .as_ref()
+                        .map(|r| self.expr(pool, &pool.nodes[*r]))
+                        .unwrap_or_default();
+                    self.builtin(pool, *op, r, &pool.nodes[*args], &expr.ty)
                 }
             },
             Node::Unary(op, inner) => {
-                let inner = self.expr(inner);
+                let inner = self.expr(pool, &pool.nodes[*inner]);
                 match op {
                     Unary::Negate if expr.ty == Ty::I32 => format!("(Int32(0) &- {inner})"),
                     Unary::Negate => format!("(-{inner})"),
@@ -94,21 +108,26 @@ impl Generator<'_> {
                 }
             }
             Node::Binary(op @ (Binary::Eq | Binary::Ne), lhs, rhs)
-                if matches!(lhs.node, Node::Null) || matches!(rhs.node, Node::Null) =>
+                if matches!(pool.nodes[*lhs].node, Node::Null)
+                    || matches!(pool.nodes[*rhs].node, Node::Null) =>
             {
                 // A typed nil-to-optional comparison would require Wrapped:
                 // Equatable. Swift's nil literal pattern works for every T.
-                let value = if matches!(lhs.node, Node::Null) {
+                let value = if matches!(pool.nodes[*lhs].node, Node::Null) {
                     rhs
                 } else {
                     lhs
                 };
-                format!("({} {} nil)", self.expr(value), operator(*op))
+                format!(
+                    "({} {} nil)",
+                    self.expr(pool, &pool.nodes[*value]),
+                    operator(*op)
+                )
             }
             Node::Binary(op, lhs, rhs) => {
-                let l = self.expr(lhs);
-                let r = self.expr(rhs);
-                self.binary(*op, &lhs.ty, l, r)
+                let l = self.expr(pool, &pool.nodes[*lhs]);
+                let r = self.expr(pool, &pool.nodes[*rhs]);
+                self.binary(*op, &pool.nodes[*lhs].ty, l, r)
             }
             Node::Scope(bindings, body) => {
                 // A nonescaping closure keeps temporaries within lazy operands.
@@ -119,20 +138,20 @@ impl Generator<'_> {
                     .join(", ");
                 let args = bindings
                     .iter()
-                    .map(|(_, arg)| self.expr(arg))
+                    .map(|(_, arg)| self.expr(pool, arg))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
                     "({{ ({params}) -> {} in {} }})({args})",
                     self.ty(&expr.ty),
-                    self.expr(body)
+                    self.expr(pool, &pool.nodes[*body])
                 )
             }
         }
     }
 
-    fn coerce(&mut self, inner: &Expr, to: &Ty) -> String {
-        let value = self.expr(inner);
+    fn coerce(&mut self, pool: &ExprPool, inner: &Expr, to: &Ty) -> String {
+        let value = self.expr(pool, inner);
         if let (TyKind::Named(from, _), TyKind::Named(name, args)) = (
             self.module.kind(self.module.tcx.required(inner.ty)),
             self.module.kind(self.module.tcx.required(*to)),
@@ -167,7 +186,7 @@ impl Generator<'_> {
         }
     }
 
-    fn construct(&mut self, ty: &Ty, args: &[Expr]) -> String {
+    fn construct(&mut self, pool: &ExprPool, ty: &Ty, args: &[Expr]) -> String {
         let data = &self.module.types[self.module.name(*ty)];
         let labels = if let Some(f) = data.constructor() {
             self.labels(f)
@@ -178,7 +197,7 @@ impl Generator<'_> {
             .iter()
             .zip(labels)
             .map(|(arg, label)| {
-                let mut value = self.expr(arg);
+                let mut value = self.expr(pool, arg);
                 if let Some(field) = data.field(&label)
                     && let Some(attr) = &field.meta.native
                     && let Some(native) = option(attr, "as")
@@ -252,14 +271,25 @@ impl Generator<'_> {
         }
     }
 
-    fn builtin(&mut self, op: Builtin, r: String, args: &[Expr], ty: &Ty) -> String {
+    fn builtin(
+        &mut self,
+        pool: &ExprPool,
+        op: Builtin,
+        r: String,
+        args: &[Expr],
+        ty: &Ty,
+    ) -> String {
         use Builtin::*;
-        let values = self.arguments(args, &[]);
+        let values = self.arguments(pool, args, &[]);
         match op {
             Min => format!("Swift.min({values})"),
             Max => format!("Swift.max({values})"),
             ToFloat => format!("Double({values})"),
-            SameIdentity => format!("({} === {})", self.expr(&args[0]), self.expr(&args[1])),
+            SameIdentity => format!(
+                "({} === {})",
+                self.expr(pool, &args[0]),
+                self.expr(pool, &args[1])
+            ),
             IsEmpty => format!("{r}.isEmpty"),
             ScalarCount => format!("Int32({r}.unicodeScalars.count)"),
             Utf8Count => format!("Int32({r}.utf8.count)"),

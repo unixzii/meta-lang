@@ -229,3 +229,24 @@ fn initializer_and_inline_visibility_cannot_leak_private_state() {
             .contains("non-public member")
     );
 }
+
+#[test]
+fn nested_inline_calls_remap_template_and_caller_nodes() {
+    let p = Project::new(
+        r#"
+        struct Pair<T> { let first: T let second: T }
+        inline func swap<T>(pair: Pair<T>) -> Pair<T> {
+            return Pair(first: pair.second, second: pair.first)
+        }
+        inline func head<T>(pair: Pair<T>) -> T { return swap(pair).first }
+        func make(x: Int32) -> Pair<Int32> { return Pair(first: x, second: x + 1) }
+        export func run(x: Int32) -> Int32 { return head(make(x + 2)) }
+        "#,
+    );
+    for target in ["js", "swift"] {
+        let source = p.compile(target).unwrap();
+        assert!(!source.contains("swap(") && !source.contains("head("));
+        assert_eq!(source.matches("make(").count(), 2, "{source}");
+        assert!(source.contains(".second"));
+    }
+}

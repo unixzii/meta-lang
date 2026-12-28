@@ -16,13 +16,17 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
             ItemKind::Function(decl) => {
                 let mut ctx = Checker::new(module, &item.tree, None, Some(&module.functions[name]));
                 let body = ctx.function(decl)?;
-                module.functions.get_mut(name).unwrap().body = body;
+                let pool = ctx.pool.into_inner();
+                let f = module.functions.get_mut(name).unwrap();
+                f.body = body;
+                f.pool = pool;
             }
             ItemKind::Nominal(decl) => {
                 let data = &module.types[name];
                 if data.kind == Kind::Interface {
                     continue;
                 }
+                let mut initializers = ExprPool::default();
                 let mut fields = Vec::new();
                 let mut super_args = None;
                 let mut init_offset = 0;
@@ -80,6 +84,7 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
                         ctx.simple([expr])?;
                         fields.push(ctx.expected(expr, &field.ty)?);
                     }
+                    initializers = ctx.pool.into_inner();
                 }
                 let mut methods = Vec::new();
                 for method in &decl.methods {
@@ -99,14 +104,16 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
                     } else {
                         ctx.function(f)?
                     };
-                    methods.push((key, body));
+                    methods.push((key, body, ctx.pool.into_inner()));
                 }
                 let data = module.types.get_mut(name).unwrap();
+                data.initializers = initializers;
                 for (field, initial) in data.fields.iter_mut().zip(fields) {
                     field.initial = Some(initial);
                 }
-                for (key, body) in methods {
+                for (key, body, pool) in methods {
                     let f = data.methods.get_mut(key).unwrap();
+                    f.pool = pool;
                     f.body = body;
                     if f.is_init() {
                         f.super_args = super_args.take();
@@ -120,6 +127,7 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
 }
 
 pub(crate) struct Checker<'a> {
+    pub pool: std::cell::RefCell<ExprPool>,
     pub tree: &'a ast::Tree,
     pub module: &'a Module,
     pub owner: Option<&'a Nominal>,
@@ -150,6 +158,7 @@ impl<'a> Checker<'a> {
             .or_else(|| function.map(|f| f.type_params.as_slice()))
             .unwrap_or_default();
         Self {
+            pool: Default::default(),
             module,
             tree,
             owner,
@@ -161,6 +170,10 @@ impl<'a> Checker<'a> {
             loop_depth: 0,
             switch_depth: 0,
         }
+    }
+
+    pub fn alloc(&self, expr: Expr) -> ExprId {
+        self.pool.borrow_mut().nodes.alloc(expr)
     }
 
     fn function(&mut self, decl: &ast::Function) -> Result<Block> {
@@ -262,7 +275,7 @@ impl<'a> Checker<'a> {
                         name: LocalId::User(name.symbol),
                         mutable: *mutable,
                         ty: value.ty,
-                        value,
+                        value: self.alloc(value),
                     }
                 }
                 S::Assign { target, op, value } => self.assignment(target, *op, value)?,
@@ -271,13 +284,13 @@ impl<'a> Checker<'a> {
                     if !matches!(value.node, Node::Call { .. }) {
                         return Err(span.error("expected a call or assignment"));
                     }
-                    Stmt::Expr(value)
+                    Stmt::Expr(self.alloc(value))
                 }
                 S::Return(value) => {
                     let expected = &self.function.unwrap().result;
                     match value {
                         Some(expr) if *expected != Ty::UNIT => {
-                            Stmt::Return(Some(self.expected(expr, expected)?))
+                            Stmt::Return(Some(self.alloc(self.expected(expr, expected)?)))
                         }
                         None if *expected == Ty::UNIT => Stmt::Return(None),
                         _ => {
@@ -311,7 +324,7 @@ impl<'a> Checker<'a> {
                         binding: binding
                             .as_ref()
                             .map(|n| self.module.symbols[n.symbol].to_owned()),
-                        condition,
+                        condition: self.alloc(condition),
                         yes: self.scoped(&self.tree.statements[*yes], local)?,
                         no: self.scoped(&self.tree.statements[*no], None)?,
                     }
@@ -321,7 +334,7 @@ impl<'a> Checker<'a> {
                     self.loop_depth += 1;
                     let body = self.scoped(&self.tree.statements[*body], None)?;
                     self.loop_depth -= 1;
-                    Stmt::While(condition, body)
+                    Stmt::While(self.alloc(condition), body)
                 }
                 S::For(name, collection, body) => {
                     let collection = self.expr(collection, None)?;
@@ -345,7 +358,7 @@ impl<'a> Checker<'a> {
                         name: temp,
                         mutable: false,
                         ty: iterator.ty,
-                        value: iterator,
+                        value: self.alloc(iterator),
                     });
                     self.loop_depth += 1;
                     let mut body =
@@ -357,10 +370,10 @@ impl<'a> Checker<'a> {
                             name: LocalId::User(name.symbol),
                             mutable: false,
                             ty: next.ty,
-                            value: next,
+                            value: self.alloc(next),
                         },
                     );
-                    Stmt::While(condition, body)
+                    Stmt::While(self.alloc(condition), body)
                 }
                 S::Switch(value, arms) => self.switch(value, arms)?,
                 S::Break if self.loop_depth > 0 && self.switch_depth == 0 => Stmt::Break,
@@ -423,7 +436,7 @@ impl<'a> Checker<'a> {
                 pending.into_iter().collect::<Vec<_>>().join(", ")
             )));
         }
-        Ok(Stmt::Switch(value, checked))
+        Ok(Stmt::Switch(self.alloc(value), checked))
     }
 
     fn assignment(
@@ -449,12 +462,12 @@ impl<'a> Checker<'a> {
                     value: *value,
                 },
             ];
-            return Ok(Stmt::Expr(self.method(
+            return Ok(Stmt::Expr(self.alloc(self.method(
                 receiver,
                 "set",
                 &args,
                 self.tree.exprs[*target].span,
-            )?));
+            )?)));
         }
         let target = self.expr(target, None)?;
         let mutable = match &target.node {
@@ -464,12 +477,20 @@ impl<'a> Checker<'a> {
                 name,
                 receiver,
             } => {
-                if op.is_some() && !matches!(receiver.node, Node::This | Node::Local(_)) {
+                if op.is_some()
+                    && !matches!(
+                        self.pool.borrow().nodes[*receiver].node,
+                        Node::This | Node::Local(_)
+                    )
+                {
                     return Err(target
                         .span
                         .error("compound assignment requires a stable receiver"));
                 }
-                self.module.types[owner].field(name).unwrap().mutable
+                self.module.types[&self.module.symbols[*owner]]
+                    .field(&self.module.symbols[*name])
+                    .unwrap()
+                    .mutable
             }
             _ => false,
         };
@@ -482,7 +503,10 @@ impl<'a> Checker<'a> {
         } else {
             value
         };
-        Ok(Stmt::Assign { target, value })
+        Ok(Stmt::Assign {
+            target: self.alloc(target),
+            value: self.alloc(value),
+        })
     }
 
     pub fn expected(&self, expr: &ast::ExprId, expected: &Ty) -> Result<Expr> {
@@ -509,7 +533,7 @@ impl<'a> Checker<'a> {
             return Ok(Expr {
                 span: actual.span,
                 ty: *expected,
-                node: Node::Coerce(Box::new(actual)),
+                node: Node::Coerce(self.alloc(actual)),
             });
         }
         Err(actual.span.error(format!(
@@ -575,7 +599,7 @@ impl<'a> Checker<'a> {
                 ) {
                     return Err(span.error("invalid unary operand"));
                 }
-                (inner.ty, Node::Unary(*op, Box::new(inner)))
+                (inner.ty, Node::Unary(*op, self.alloc(inner)))
             }
             E::Binary(op, lhs, rhs) => {
                 let numeric_hint = hint.filter(|t| {
@@ -685,7 +709,7 @@ impl<'a> Checker<'a> {
         Ok(Expr {
             span,
             ty,
-            node: Node::Binary(op, Box::new(a), Box::new(b)),
+            node: Node::Binary(op, self.alloc(a), self.alloc(b)),
         })
     }
 

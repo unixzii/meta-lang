@@ -7,26 +7,32 @@ use meta_syntax::{
 
 use crate::{check::Checker, reference, types};
 
-fn invoke(
-    span: Span,
-    ty: Ty,
-    target: Target,
-    receiver: Option<Expr>,
-    args: Vec<Expr>,
-    types: Vec<Ty>,
-) -> Expr {
-    Expr {
-        span,
-        ty,
-        node: Node::Call {
-            target,
-            receiver: receiver.map(Box::new),
-            args,
-            types,
-        },
+impl Checker<'_> {
+    fn invoke(
+        &self,
+        span: Span,
+        ty: Ty,
+        target: Target,
+        receiver: Option<Expr>,
+        args: Vec<Expr>,
+        types: Vec<Ty>,
+    ) -> Expr {
+        let mut pool = self.pool.borrow_mut();
+        if let Target::Function(id) = &target {
+            pool.needs_inline |= self.module.function(id).inline;
+        }
+        Expr {
+            span,
+            ty,
+            node: Node::Call {
+                target,
+                receiver: receiver.map(|r| pool.nodes.alloc(r)),
+                args: pool.nodes.list(args),
+                types: pool.types.list(types),
+            },
+        }
     }
 }
-
 fn arity(span: Span, expected: usize, actual: usize) -> Result<()> {
     if actual == expected {
         Ok(())
@@ -82,7 +88,7 @@ impl Checker<'_> {
             return Ok(Expr {
                 span,
                 ty: data.ty,
-                node: Node::Case(name.to_owned()),
+                node: Node::Case(field.symbol),
             });
         }
         let receiver = if self.initializing && matches!(self.tree.exprs[*obj].kind, E::This) {
@@ -106,14 +112,14 @@ impl Checker<'_> {
             f.ty,
             &substitute_receiver(self.module, owner, &instantiated),
         );
-        let owner = owner.name.text.clone();
+        let owner = self.module.symbols.lookup(&owner.name.text).unwrap();
         Ok(Expr {
             span,
             ty,
             node: Node::Field {
-                receiver: Box::new(receiver),
+                receiver: self.alloc(receiver),
                 owner,
-                name: name.to_owned(),
+                name: field.symbol,
             },
         })
     }
@@ -193,7 +199,7 @@ impl Checker<'_> {
                         }
                     }
                     let types = f.type_params.iter().map(|n| subst[n]).collect();
-                    Ok(invoke(
+                    Ok(self.invoke(
                         span,
                         self.module.tcx.substitute(f.result, &subst),
                         Target::Function(f.id.clone()),
@@ -260,7 +266,7 @@ impl Checker<'_> {
         let subst = substitute_receiver(self.module, owner, &instantiated);
         let args = self.arguments(args, &f.params, &subst, span)?;
         let types = owner.type_params.iter().map(|n| subst[n]).collect();
-        Ok(invoke(
+        Ok(self.invoke(
             span,
             self.module.tcx.substitute(f.result, &subst),
             Target::Function(f.id.clone()),
@@ -317,7 +323,7 @@ impl Checker<'_> {
             );
         }
         let (subst, args) = self.specialize(&data.type_params, types, params, args, span, seed)?;
-        Ok(invoke(
+        Ok(self.invoke(
             span,
             self.module.tcx.substitute(data.ty, &subst),
             Target::Construct,
@@ -474,7 +480,7 @@ impl Checker<'_> {
             }
             _ => return Err(span.error(format!("unknown function or type '{name}'"))),
         };
-        Ok(invoke(span, ty, Target::Builtin(op), None, args, vec![]))
+        Ok(self.invoke(span, ty, Target::Builtin(op), None, args, vec![]))
     }
 
     pub fn builtin_method(
@@ -509,7 +515,7 @@ impl Checker<'_> {
             .zip(params)
             .map(|(a, ty)| self.expected(&a.value, &ty))
             .collect::<Result<_>>()?;
-        Ok(invoke(
+        Ok(self.invoke(
             span,
             result,
             Target::Builtin(op),

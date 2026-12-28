@@ -135,6 +135,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         module.types.insert(
             name.text.clone(),
             Nominal {
+                initializers: ExprPool::default(),
                 ty: module.tcx.named(def, type_params.as_slice()),
                 type_params,
                 name: name.clone(),
@@ -373,7 +374,8 @@ fn signature(
     };
     Ok(Function {
         name: item.name.spelling(&module.symbols),
-        id,
+        id: id.into(),
+        pool: ExprPool::default(),
         meta,
         generics,
         type_params: own_params,

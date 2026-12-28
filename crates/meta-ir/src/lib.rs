@@ -8,7 +8,9 @@ mod ty;
 pub use inline::expand_inline;
 use meta_syntax::Span;
 pub use meta_syntax::ast::{Access, Attribute, Binary, Spelling as Ident, Unary};
+use meta_syntax::{Arena, Id, ListId};
 pub use meta_syntax::{Interner, Symbol};
+use std::rc::Rc;
 pub use ty::*;
 
 use std::collections::BTreeMap;
@@ -87,6 +89,8 @@ pub enum Kind {
 
 #[derive(Debug)]
 pub struct Nominal {
+    /// Shared by field and super initializers, which only admit pure expressions.
+    pub initializers: ExprPool,
     pub ty: Ty,
     pub name: Ident,
     pub generics: Vec<String>,
@@ -137,7 +141,8 @@ pub const INIT: &str = "<init>";
 
 #[derive(Debug)]
 pub struct Function {
-    pub id: FunctionId,
+    pub id: Rc<FunctionId>,
+    pub pool: ExprPool,
     pub name: Ident,
     pub meta: Metadata,
     pub generics: Vec<String>,
@@ -180,6 +185,17 @@ impl LocalId {
     }
 }
 
+pub type ExprId = Id<Expr>;
+
+/// Each function owns its own pool. A rewriting pass builds a fresh pool
+/// only for affected bodies, then drops the entire previous generation.
+#[derive(Default, Clone, Debug)]
+pub struct ExprPool {
+    pub nodes: Arena<Expr>,
+    pub types: Arena<Ty>,
+    pub needs_inline: bool,
+}
+
 pub type Block = Vec<Stmt>;
 
 #[derive(Clone, Debug)]
@@ -188,22 +204,22 @@ pub enum Stmt {
         name: LocalId,
         mutable: bool,
         ty: Ty,
-        value: Expr,
+        value: ExprId,
     },
     Assign {
-        target: Expr,
-        value: Expr,
+        target: ExprId,
+        value: ExprId,
     },
-    Expr(Expr),
-    Return(Option<Expr>),
+    Expr(ExprId),
+    Return(Option<ExprId>),
     If {
         binding: Option<String>,
-        condition: Expr,
+        condition: ExprId,
         yes: Block,
         no: Block,
     },
-    While(Expr, Block),
-    Switch(Expr, Vec<Arm>),
+    While(ExprId, Block),
+    Switch(ExprId, Vec<Arm>),
     Break,
     Continue,
 }
@@ -232,29 +248,29 @@ pub enum Node {
     Local(LocalId),
     This,
     Super,
-    Case(String),
+    Case(Symbol),
     Field {
-        receiver: Box<Expr>,
-        owner: String,
-        name: String,
+        receiver: ExprId,
+        owner: Symbol,
+        name: Symbol,
     },
     Call {
         target: Target,
-        receiver: Option<Box<Expr>>,
-        args: Vec<Expr>,
+        receiver: Option<ExprId>,
+        args: ListId<Expr>,
         /// Concrete arguments of generic functions, in declaration order.
-        types: Vec<Ty>,
+        types: ListId<Ty>,
     },
-    Unary(Unary, Box<Expr>),
-    Binary(Binary, Box<Expr>, Box<Expr>),
-    Coerce(Box<Expr>),
+    Unary(Unary, ExprId),
+    Binary(Binary, ExprId, ExprId),
+    Coerce(ExprId),
     /// Evaluate bindings once, in order, only when the surrounding expression runs.
-    Scope(Vec<(LocalId, Expr)>, Box<Expr>),
+    Scope(Vec<(LocalId, Expr)>, ExprId),
 }
 
 #[derive(Clone, Debug)]
 pub enum Target {
-    Function(FunctionId),
+    Function(Rc<FunctionId>),
     Construct,
     Builtin(Builtin),
 }

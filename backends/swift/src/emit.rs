@@ -157,7 +157,7 @@ impl Generator<'_> {
             let value = field
                 .initial
                 .as_ref()
-                .map(|v| self.expr(v))
+                .map(|v| self.expr(&data.initializers, v))
                 .unwrap_or_else(|| name.clone());
             w.line(format!("self.{name} = {value}"));
         }
@@ -165,10 +165,10 @@ impl Generator<'_> {
             if let (Some(args), Some(base)) = (&f.super_args, parent) {
                 w.line(format!(
                     "super.init({})",
-                    self.arguments(args, &self.labels(base))
+                    self.arguments(&data.initializers, args, &self.labels(base))
                 ));
             }
-            self.block(&f.body, w);
+            self.block(&f.pool, &f.body, w);
         }
         w.close();
     }
@@ -220,11 +220,11 @@ impl Generator<'_> {
 
     fn function(&mut self, f: &Function, w: &mut Writer) {
         w.open(self.signature(f, false));
-        self.block(&f.body, w);
+        self.block(&f.pool, &f.body, w);
         w.close();
     }
 
-    fn block(&mut self, body: &Block, w: &mut Writer) {
+    fn block(&mut self, pool: &ExprPool, body: &Block, w: &mut Writer) {
         for stmt in body {
             match stmt {
                 Stmt::Local {
@@ -238,18 +238,26 @@ impl Generator<'_> {
                         "{keyword} {}: {} = {}",
                         ident(&name.name(self.module)),
                         self.ty(ty),
-                        self.expr(value)
+                        self.expr(pool, &pool.nodes[*value])
                     ));
                 }
-                Stmt::Assign { target, value } => {
-                    w.line(format!("{} = {}", self.expr(target), self.expr(value)))
-                }
+                Stmt::Assign { target, value } => w.line(format!(
+                    "{} = {}",
+                    self.expr(pool, &pool.nodes[*target]),
+                    self.expr(pool, &pool.nodes[*value])
+                )),
                 Stmt::Expr(expr) => {
-                    let discard = if expr.ty != Ty::UNIT { "_ = " } else { "" };
-                    w.line(format!("{discard}{}", self.expr(expr)));
+                    let discard = if pool.nodes[*expr].ty != Ty::UNIT {
+                        "_ = "
+                    } else {
+                        ""
+                    };
+                    w.line(format!("{discard}{}", self.expr(pool, &pool.nodes[*expr])));
                 }
                 Stmt::Return(None) => w.line("return"),
-                Stmt::Return(Some(expr)) => w.line(format!("return {}", self.expr(expr))),
+                Stmt::Return(Some(expr)) => {
+                    w.line(format!("return {}", self.expr(pool, &pool.nodes[*expr])))
+                }
                 Stmt::If {
                     binding,
                     condition,
@@ -260,21 +268,27 @@ impl Generator<'_> {
                         .as_ref()
                         .map(|n| format!("let {} = ", ident(n)))
                         .unwrap_or_default();
-                    w.open(format!("if {prefix}{}", self.expr(condition)));
-                    self.block(yes, w);
+                    w.open(format!(
+                        "if {prefix}{}",
+                        self.expr(pool, &pool.nodes[*condition])
+                    ));
+                    self.block(pool, yes, w);
                     if !no.is_empty() {
                         w.branch("else");
-                        self.block(no, w);
+                        self.block(pool, no, w);
                     }
                     w.close();
                 }
                 Stmt::While(condition, block) => {
-                    w.open(format!("while {}", self.expr(condition)));
-                    self.block(block, w);
+                    w.open(format!(
+                        "while {}",
+                        self.expr(pool, &pool.nodes[*condition])
+                    ));
+                    self.block(pool, block, w);
                     w.close();
                 }
                 Stmt::Switch(value, arms) => {
-                    w.open(format!("switch {}", self.expr(value)));
+                    w.open(format!("switch {}", self.expr(pool, &pool.nodes[*value])));
                     for arm in arms {
                         let bind = arm
                             .binding
@@ -291,7 +305,7 @@ impl Generator<'_> {
                         if arm.body.is_empty() {
                             w.line("break");
                         }
-                        self.block(&arm.body, w);
+                        self.block(pool, &arm.body, w);
                         w.dedent();
                     }
                     w.close();
