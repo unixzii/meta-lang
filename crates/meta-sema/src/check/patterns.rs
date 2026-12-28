@@ -31,6 +31,12 @@ impl Checker<'_> {
             P::Any => PatternKind::Any,
             P::Bind(name) => {
                 self.bind(name, ty, false)?;
+                // A caller may have a local with the same spelling as a binding
+                // introduced by an inline switch expression.
+                if self.function.is_some_and(|f| f.inline) {
+                    self.locals.get_mut(&name.symbol).unwrap().id =
+                        LocalId::Pattern(name.span.file, name.span.start);
+                }
                 PatternKind::Bind(self.locals[&name.symbol].id)
             }
             P::Case(name, fields) => {
@@ -89,9 +95,74 @@ impl Checker<'_> {
         if_case: bool,
     ) -> Result<Stmt> {
         let value = self.expr(value, None)?;
+        self.switch_depth += 1;
+        let implicit_else = if_case && self.tree.statements[arms[1].body].is_empty();
+        let checked = self.arms(&value, arms, implicit_else, |ctx, block| {
+            ctx.block(&ctx.tree.statements[block])
+        })?;
+        self.switch_depth -= 1;
+        Ok(Stmt::Switch(self.alloc(value), checked))
+    }
+
+    pub(super) fn switch_expr(
+        &self,
+        id: ast::ExprId,
+        arms: &[ast::Arm<ast::ExprId>],
+        span: Span,
+        hint: Option<&Ty>,
+    ) -> Result<Expr> {
+        let subject = self.expr(&id, None)?;
+        // An expression needs a writable lexical scope while retaining the
+        // enclosing function's expression IDs, captures and async context.
+        let mut child = Checker {
+            module: self.module,
+            tree: self.tree,
+            owner: self.owner,
+            generics: self.generics,
+            function: self.function,
+            locals: self.locals.clone(),
+            receiver: self.receiver,
+            result: self.result,
+            in_closure: self.in_closure,
+            is_async: self.is_async,
+            initializing: self.initializing,
+            loop_depth: self.loop_depth,
+            switch_depth: self.switch_depth,
+            bindings: Vec::new(),
+            pool: self.pool.take().into(),
+        };
+        let mut result = hint.copied();
+        let checked = child.arms(&subject, arms, false, |ctx, id| {
+            let value = match result {
+                Some(ty) => ctx.expected(&id, &ty)?,
+                None => ctx.expr(&id, None)?,
+            };
+            if value.ty == Ty::UNIT {
+                return Err(value
+                    .span
+                    .error("switch expression requires a value in each arm"));
+            }
+            result = Some(value.ty);
+            Ok(ctx.alloc(value))
+        });
+        self.pool.replace(child.pool.into_inner());
+        let checked = checked?;
+        Ok(Expr {
+            span,
+            ty: result.expect("an exhaustive switch has at least one arm"),
+            node: Node::Switch(self.alloc(subject), checked.into_boxed_slice()),
+        })
+    }
+
+    fn arms<B: Copy, R>(
+        &mut self,
+        value: &Expr,
+        arms: &[ast::Arm<B>],
+        implicit_else: bool,
+        mut body: impl FnMut(&mut Self, B) -> Result<R>,
+    ) -> Result<Vec<Arm<R>>> {
         let mut checked = Vec::new();
         let mut covered = Vec::new();
-        self.switch_depth += 1;
         for arm in arms {
             let saved = self.bindings.len();
             let pat = self.pattern(arm.pattern, value.ty)?;
@@ -105,7 +176,7 @@ impl Checker<'_> {
             )
             .is_none()
             {
-                if if_case && self.tree.statements[arm.body].is_empty() {
+                if implicit_else && !checked.is_empty() {
                     break;
                 }
                 return Err(arm.span.error("unreachable case"));
@@ -120,7 +191,7 @@ impl Checker<'_> {
                 covered.push(pattern);
                 None
             };
-            let body = self.block(&self.tree.statements[arm.body])?;
+            let body = body(self, arm.body)?;
             for name in self.bindings.drain(saved..) {
                 self.locals.remove(&name);
             }
@@ -130,7 +201,6 @@ impl Checker<'_> {
                 body,
             });
         }
-        self.switch_depth -= 1;
         if let Some(witness) =
             coverage::missing(self.module, &self.pool.borrow(), value.ty, &covered, None)
         {
@@ -138,6 +208,6 @@ impl Checker<'_> {
                 .span
                 .error(format!("non-exhaustive switch, missing {witness}")));
         }
-        Ok(Stmt::Switch(self.alloc(value), checked))
+        Ok(checked)
     }
 }

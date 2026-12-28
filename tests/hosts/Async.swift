@@ -24,6 +24,9 @@ private func checkCalls(isolation: isolated any Actor) async {
     let callback = onClick(source)
     guard case .ok(42) = await callback().value() else { fatalError("Callback failed") }
     precondition(source.requests == 3)
+    let retried = await retry(source, true)
+    let immediate = await retry(source, false)
+    precondition(retried == 42 && immediate == 42 && source.requests == 5)
     let missing = await optionalScore(nil)
     let present = await optionalScore { 5 }
     precondition(missing == 0 && present == 5)

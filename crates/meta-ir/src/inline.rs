@@ -149,6 +149,15 @@ impl Expander {
         let mut expr = input.clone();
         expr.ty = self.tcx.substitute(expr.ty, &ctx.types);
         match &mut expr.node {
+            Node::Switch(value, arms) => {
+                *value = self.child(src, *value, ctx)?;
+                for arm in arms {
+                    let pattern = self.pattern(src, &src.patterns[arm.pattern], ctx);
+                    arm.pattern = self.dest.patterns.alloc(pattern);
+                    arm.guard = arm.guard.map(|g| self.child(src, g, ctx)).transpose()?;
+                    arm.body = self.child(src, arm.body, ctx)?;
+                }
+            }
             Node::Closure(closure) => {
                 for capture in &mut closure.captures {
                     capture.value = self.child(src, capture.value, ctx)?;
@@ -222,7 +231,8 @@ impl Expander {
                                 LocalId::User(_)
                                 | LocalId::Temp(_)
                                 | LocalId::Capture(_)
-                                | LocalId::Iterator(_),
+                                | LocalId::Iterator(_)
+                                | LocalId::Pattern(..),
                             )
                             | Node::This
                             | Node::Int(_)
@@ -298,6 +308,13 @@ fn promote(pool: &mut ExprPool, value: &mut Expr, block: &mut Block) {
 
 fn reads(pool: &ExprPool, expr: &Expr, name: &LocalId) -> bool {
     match &expr.node {
+        Node::Switch(value, arms) => {
+            let used = |id| reads(pool, &pool.nodes[id], name);
+            used(*value)
+                || arms
+                    .iter()
+                    .any(|arm| arm.guard.is_some_and(used) || used(arm.body))
+        }
         Node::Closure(c) => c
             .captures
             .iter()

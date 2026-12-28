@@ -220,3 +220,24 @@ fn guards_do_not_prove_coverage() {
     let source = "func f(b: Bool?) { switch b { case true: case false: case null: } }";
     meta_sema::analyze(parse(0, source, "js").unwrap(), "js").unwrap();
 }
+
+#[test]
+fn checks_switch_expression_results() {
+    rejects(
+        "func f(x: Bool) { let y = switch x { case true: 1 case false: false } }",
+        "expected Int32",
+    );
+    rejects(
+        "func f(x: Bool) -> Int32 { return switch x { case false: 1 } }",
+        "missing true",
+    );
+    rejects(
+        "func g() {} func f() { let y = switch true { default: g() } }",
+        "requires a value",
+    );
+    let source = "enum Value<T> { case none, item(T) }
+        func f(x: Bool) -> Value<Int32> {
+            return switch x { case true: .item(42) case false: .none }
+        }";
+    meta_sema::analyze(parse(0, source, "js").unwrap(), "js").unwrap();
+}

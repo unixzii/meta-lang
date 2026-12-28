@@ -575,6 +575,7 @@ impl<'a> Checker<'a> {
         let expr = &self.tree.exprs[*expr];
         let span = expr.span;
         let (ty, node) = match &expr.kind {
+            E::Switch(value, arms) => return self.switch_expr(*value, arms, span, hint),
             E::Closure(id) => {
                 let hint = hint.map(|ty| self.module.tcx.required(*ty));
                 let signature = match hint.map(|ty| self.module.kind(ty)) {

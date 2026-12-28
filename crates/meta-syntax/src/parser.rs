@@ -557,34 +557,14 @@ impl Parser<'_> {
                 StmtKind::For(name, self.condition()?, self.block()?)
             }
             K::Switch => {
-                self.pos += 1;
-                let expr = self.condition()?;
-                self.expect(K::LBrace)?;
-                let mut arms = Vec::new();
-                while !self.eat(K::RBrace) {
-                    let span = self.current().span;
-                    let pattern = self.arm_pattern()?;
-                    let guard = if self.eat(K::Where) {
-                        Some(self.expr()?)
-                    } else {
-                        None
-                    };
-                    self.expect(K::Colon)?;
-                    let body = self.nested(|p| {
-                        let mark = p.pending_stmts.len();
-                        while !matches!(p.current().kind, K::Case | K::Default | K::RBrace) {
-                            let stmt = p.statement()?;
-                            p.pending_stmts.push(stmt);
-                        }
-                        Ok(p.tree.statements.list(p.pending_stmts.drain(mark..)))
-                    })?;
-                    arms.push(Arm {
-                        span,
-                        pattern,
-                        guard,
-                        body,
-                    });
-                }
+                let (expr, arms) = self.switch(|p| {
+                    let mark = p.pending_stmts.len();
+                    while !matches!(p.current().kind, K::Case | K::Default | K::RBrace) {
+                        let stmt = p.statement()?;
+                        p.pending_stmts.push(stmt);
+                    }
+                    Ok(p.tree.statements.list(p.pending_stmts.drain(mark..)))
+                })?;
                 StmtKind::Switch(expr, arms)
             }
             K::Break => {
@@ -623,6 +603,32 @@ impl Parser<'_> {
             span: start.through(self.end()),
             kind,
         })
+    }
+
+    fn switch<B>(&mut self, body: fn(&mut Self) -> Result<B>) -> Result<(ExprId, Vec<Arm<B>>)> {
+        self.expect(K::Switch)?;
+        let subject = self.condition()?;
+        self.expect(K::LBrace)?;
+        let mut arms = Vec::new();
+        while !self.eat(K::RBrace) {
+            let span = self.current().span;
+            let pattern = self.arm_pattern()?;
+            let guard = if self.eat(K::Where) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.expect(K::Colon)?;
+            let body = self.nested(body)?;
+            self.eat(K::Semi);
+            arms.push(Arm {
+                span,
+                pattern,
+                guard,
+                body,
+            });
+        }
+        Ok((subject, arms))
     }
 
     fn arm_pattern(&mut self) -> Result<crate::Id<Pattern>> {
@@ -870,6 +876,14 @@ impl Parser<'_> {
                     },
                     min_bp,
                 );
+            }
+            K::Switch => {
+                let (value, arms) = self.switch(Self::expr)?;
+                let expr = Expr {
+                    span: start.through(self.end()),
+                    kind: ExprKind::Switch(value, arms.into_boxed_slice()),
+                };
+                return self.postfix(expr, min_bp);
             }
             K::Await => {
                 self.pos += 1;

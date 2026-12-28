@@ -218,6 +218,7 @@ pub enum LocalId {
     Mutable(Symbol),
     Capture(u32),
     Iterator(u32),
+    Pattern(u32, u32),
     Temp(usize),
 }
 
@@ -226,6 +227,7 @@ impl LocalId {
         match self {
             Self::User(s) | Self::Mutable(s) => (&module.symbols[s]).into(),
             Self::Capture(n) => format!("__metaCapture{n}").into(),
+            Self::Pattern(file, pos) => format!("__metaPattern{file}_{pos}").into(),
             Self::Iterator(n) => format!("__metaIterator{n}").into(),
             Self::Temp(n) => format!("__meta{n}").into(),
         }
@@ -250,6 +252,7 @@ impl ExprPool {
     pub fn suspends(&self, expr: &Expr) -> bool {
         let child = |id| self.suspends(&self.nodes[id]);
         match &expr.node {
+            Node::Switch(value, arms) => child(*value) || arms.iter().any(|arm| child(arm.body)),
             Node::Call {
                 awaited,
                 receiver,
@@ -300,10 +303,10 @@ pub enum Stmt {
 }
 
 #[derive(Clone, Debug)]
-pub struct Arm {
+pub struct Arm<B = Block> {
     pub pattern: Id<Pattern>,
     pub guard: Option<ExprId>,
-    pub body: Block,
+    pub body: B,
 }
 
 #[derive(Clone, Debug)]
@@ -355,6 +358,7 @@ pub struct Capture {
 
 #[derive(Clone, Debug)]
 pub enum Node {
+    Switch(ExprId, Box<[Arm<ExprId>]>),
     Closure(Box<Closure>),
     FunctionRef(Rc<FunctionId>),
     WeakRead(LocalId),

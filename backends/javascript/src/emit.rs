@@ -226,7 +226,14 @@ impl<'a> Generator<'a> {
         }
     }
 
-    pub(super) fn switch(&mut self, pool: &ExprPool, value: ExprId, arms: &[Arm], w: &mut Writer) {
+    pub(super) fn switch<B>(
+        &mut self,
+        pool: &ExprPool,
+        value: ExprId,
+        arms: &[Arm<B>],
+        w: &mut Writer,
+        emit: impl Fn(&mut Self, &B, &mut Writer) -> bool,
+    ) {
         // A labeled block leaves continue targeting the enclosing loop.
         let tmp = self.temp();
         let done = self.temp();
@@ -260,8 +267,7 @@ impl<'a> Generator<'a> {
                     self.operand(pool, &pool.nodes[guard])
                 ));
             }
-            self.block(pool, &arm.body, w);
-            if !matches!(arm.body.last(), Some(Stmt::Return(_) | Stmt::Continue)) {
+            if emit(self, &arm.body, w) {
                 w.line_fmt(format_args!("break {done};"));
             }
             if arm.guard.is_some() {
@@ -331,7 +337,15 @@ impl<'a> Generator<'a> {
                     self.block(pool, body, w);
                     w.close();
                 }
-                Stmt::Switch(value, arms) => self.switch(pool, *value, arms, w),
+                Stmt::Switch(value, arms) => {
+                    self.switch(pool, *value, arms, w, |generator, block, w| {
+                        generator.block(pool, block, w);
+                        !matches!(
+                            block.last(),
+                            Some(Stmt::Return(_) | Stmt::Continue | Stmt::Break)
+                        )
+                    })
+                }
                 Stmt::Break => w.line("break;"),
                 Stmt::Continue => w.line("continue;"),
             }

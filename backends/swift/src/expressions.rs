@@ -36,6 +36,25 @@ impl<'a> Generator<'a> {
 
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
+            Node::Switch(value, arms) => {
+                let mut w = Writer::new(4);
+                w.indent();
+                self.switch(pool, *value, arms, &mut w, |generator, id, w| {
+                    w.line_fmt(format_args!(
+                        "return {}",
+                        generator.operand(pool, &pool.nodes[*id])
+                    ));
+                });
+                w.dedent();
+                let body = w.finish();
+                let ty = self.ty(&expr.ty);
+                if pool.suspends(expr) {
+                    self.features.async_switch = true;
+                    format!("(await __metaSwitch({{ () async -> {ty} in\n{body}}}))")
+                } else {
+                    format!("({{ () -> {ty} in\n{body}}})()")
+                }
+            }
             Node::Closure(c) => self.closure(pool, c, expr.ty),
             Node::FunctionRef(id) => {
                 let f = self.module.function(id);

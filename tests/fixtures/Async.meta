@@ -55,6 +55,16 @@ export async func consume(source: NativeSource) -> Int32 {
     }
 }
 
+export async func retry(source: NativeSource, offline: Bool) -> Int32 {
+    let value = switch await lookup(source, offline) {
+        case .ok(number): number
+        case .err(.offline): await source.fetch()
+    }
+    source.checkContext()
+    if case .ok(extra) = await lookup(source, true) { return value + extra }
+    return value
+}
+
 export async func optionalScore(load: (async () -> Int32?)?) -> Int32 {
     let task: Task<Int32?> = launch {
         if let load { return await load() }

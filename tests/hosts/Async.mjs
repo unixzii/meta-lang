@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Counter, Page, Source, consume, forward, launch, lookup, onClick, optionalScore, read, schedule, shared } from "./Async.mjs";
+import { Counter, Page, Source, consume, forward, launch, lookup, onClick, optionalScore, read, retry, schedule, shared } from "./Async.mjs";
 
 const source = new Source();
 const task = forward(source);
@@ -15,6 +15,9 @@ assert.equal(source.requests, 2);
 const click = onClick(source);
 assert.deepEqual(await click().value(), { tag: "ok", value: 42 });
 assert.equal(source.requests, 3);
+assert.equal(await retry(source, true), 42);
+assert.equal(await retry(source, false), 42);
+assert.equal(source.requests, 5);
 assert.equal(await optionalScore(null), 0);
 assert.equal(await optionalScore(async () => 5), 5);
 

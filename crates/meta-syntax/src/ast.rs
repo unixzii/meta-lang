@@ -200,11 +200,11 @@ pub enum StmtKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct Arm {
+pub struct Arm<B = Block> {
     pub span: Span,
     pub pattern: Id<Pattern>,
     pub guard: Option<ExprId>,
-    pub body: Block,
+    pub body: B,
 }
 
 #[derive(Debug, Clone)]
@@ -254,6 +254,7 @@ pub struct Closure {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
+    Switch(ExprId, Box<[Arm<ExprId>]>),
     Await(ExprId),
     Closure(Id<Closure>),
     Integer(f64),

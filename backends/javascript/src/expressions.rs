@@ -22,6 +22,24 @@ impl<'a> Generator<'a> {
 
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
+            Node::Switch(value, arms) => {
+                let mut w = Writer::new(2);
+                w.indent();
+                self.switch(pool, *value, arms, &mut w, |generator, id, w| {
+                    w.line_fmt(format_args!(
+                        "return {};",
+                        generator.operand(pool, &pool.nodes[*id])
+                    ));
+                    false
+                });
+                w.dedent();
+                let body = w.finish();
+                if pool.suspends(expr) {
+                    format!("(await (async () => {{\n{body}}})())")
+                } else {
+                    format!("(() => {{\n{body}}})()")
+                }
+            }
             Node::Closure(c) => self.closure(pool, c, expr.ty),
             Node::WeakRead(id) => format!("({}?.deref() ?? null)", id.name(self.module)),
             Node::FunctionRef(id) => symbol(&self.module.function(id).meta, &id.name),

@@ -92,6 +92,10 @@ impl Backend for Swift {
             w.line("#endif");
             w.blank();
         }
+        if generator.features.async_switch {
+            w.line(include_str!("runtime/AsyncSwitch.swift"));
+            w.blank();
+        }
         if generator.features.async_coalesce {
             w.line(include_str!("runtime/AsyncCoalesce.swift"));
             w.blank();
@@ -134,6 +138,7 @@ impl Backend for Swift {
 struct Features {
     upcasts: BTreeSet<String>,
     optional: bool,
+    async_switch: bool,
     async_coalesce: bool,
     async_types: bool,
     arithmetic: bool,

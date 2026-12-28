@@ -320,7 +320,14 @@ impl<'a> Generator<'a> {
         }
     }
 
-    pub(super) fn switch(&mut self, pool: &ExprPool, value: ExprId, arms: &[Arm], w: &mut Writer) {
+    pub(super) fn switch<B>(
+        &mut self,
+        pool: &ExprPool,
+        value: ExprId,
+        arms: &[Arm<B>],
+        w: &mut Writer,
+        emit: impl Fn(&mut Self, &B, &mut Writer),
+    ) {
         w.open_fmt(format_args!(
             "switch {}",
             self.operand(pool, &pool.nodes[value])
@@ -344,10 +351,7 @@ impl<'a> Generator<'a> {
             for name in bindings {
                 w.line(format!("_ = {name}"));
             }
-            if arm.body.is_empty() {
-                w.line("break");
-            }
-            self.block(pool, &arm.body, w);
+            emit(self, &arm.body, w);
             w.dedent();
         }
         w.close();
@@ -420,7 +424,14 @@ impl<'a> Generator<'a> {
                     self.block(pool, block, w);
                     w.close();
                 }
-                Stmt::Switch(value, arms) => self.switch(pool, *value, arms, w),
+                Stmt::Switch(value, arms) => {
+                    self.switch(pool, *value, arms, w, |generator, block, w| {
+                        if block.is_empty() {
+                            w.line("break");
+                        }
+                        generator.block(pool, block, w);
+                    })
+                }
                 Stmt::Break => w.line("break"),
                 Stmt::Continue => w.line("continue"),
             }
