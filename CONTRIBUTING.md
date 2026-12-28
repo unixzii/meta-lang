@@ -60,3 +60,8 @@ warm release compilations per backend, including loading and teardown. It
 excludes input generation, output writes, and host compilation. Compare the
 output fingerprints as well as the timings. Keep the machine, toolchain, and
 workloads fixed when comparing revisions.
+
+The `direct` and `operator` cases use the same document bindings. Each function
+reads two nested subscripts, writes a field and adds an integer. The harness
+checks that operator syntax produces the same output fingerprint as calling
+the selected methods by name on each backend.

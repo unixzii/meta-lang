@@ -15,7 +15,62 @@ impl Drop for Project {
     }
 }
 
-fn project(generic: bool) -> Project {
+#[derive(Clone, Copy)]
+enum Case {
+    Control,
+    Generic,
+    Direct,
+    Operator,
+}
+
+fn project(case: Case) -> Project {
+    let numbers = "x: Int32, y: Int32";
+    let document = "doc: Doc, i: Int32";
+    let pair = "struct Pair<T> { let first: T let second: T }\ninline func pick<T>(p: Pair<T>) -> T { return p.first }\n";
+    let bindings = r#"@native("HostDoc")
+external class Doc {
+    @operator("[]") func field(key: String) -> Doc
+    @operator("[]") func at(i: Int32) -> Doc
+    @operator("[]=") func text(key: String, value: String)
+    @operator("[]=") func count(key: String, value: Int32)
+    @operator("[]=") func replace(i: Int32, value: Doc)
+    @operator("+") func plus(n: Int32) -> Int32
+    @operator("+") func merge(other: Doc) -> Doc
+}
+"#;
+    let (params, declarations, body) = match case {
+        Case::Control => (
+            numbers,
+            "",
+            "let a = x + y
+    var b = a * 2
+    if b > 100 { b = b - a }
+    return b",
+        ),
+        Case::Generic => (
+            numbers,
+            pair,
+            "let pair = Pair(first: x, second: y)
+    let nested = Pair(first: pair, second: pair)
+    let result = pick(nested)
+    return result.first + result.second",
+        ),
+        Case::Direct => (
+            document,
+            bindings,
+            r#"let child = doc.field("items").at(i)
+    child.count("count", i)
+    return child.plus(i)"#,
+        ),
+        Case::Operator => (
+            document,
+            bindings,
+            r#"let child = doc["items"][i]
+    child["count"] = i
+    return child + i"#,
+        ),
+    };
+
     let nonce = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -28,33 +83,16 @@ fn project(generic: bool) -> Project {
         writeln!(entry, "import \"Part{file}.meta\"").unwrap();
         let mut source = String::new();
         for i in file * 100..(file + 1) * 100 {
-            let body = if generic {
-                "let pair = Pair(first: x, second: y)
-    let nested = Pair(first: pair, second: pair)
-    let result = pick(nested)
-    return result.first + result.second"
-            } else {
-                "let a = x + y
-    var b = a * 2
-    if b > 100 { b = b - a }
-    return b"
-            };
-            writeln!(
-                source,
-                "func calc{i}(x: Int32, y: Int32) -> Int32 {{\n    {body}\n}}"
-            )
-            .unwrap();
+            writeln!(source, "func calc{i}({params}) -> Int32 {{\n    {body}\n}}").unwrap();
         }
         fs::write(project.0.join(format!("Part{file}.meta")), source).unwrap();
     }
-    if generic {
-        entry.push_str("struct Pair<T> { let first: T let second: T }\ninline func pick<T>(p: Pair<T>) -> T { return p.first }\n");
-    }
+    entry.push_str(declarations);
     fs::write(project.0.join("Main.meta"), entry).unwrap();
     project
 }
 
-fn measure(path: &Path, backend: &dyn meta_backend::Backend, case: &str) {
+fn measure(path: &Path, backend: &dyn meta_backend::Backend, case: &str) -> u64 {
     let compile = || metac::compile(path, "Bench", backend).unwrap();
     // Stable across processes and toolchains. A change in output deserves review.
     let fingerprint = compile()
@@ -76,6 +114,7 @@ fn measure(path: &Path, backend: &dyn meta_backend::Backend, case: &str) {
         samples[4],
         samples[0]
     );
+    fingerprint
 }
 
 fn main() {
@@ -93,10 +132,23 @@ fn main() {
         size_of::<ir::Stmt>()
     );
 
-    for (case, generic) in [("control", false), ("generic", true)] {
-        let project = project(generic);
+    let mut direct = std::collections::BTreeMap::new();
+    for (name, case) in [
+        ("control", Case::Control),
+        ("generic", Case::Generic),
+        ("direct", Case::Direct),
+        ("operator", Case::Operator),
+    ] {
+        let project = project(case);
         for backend in metac::backends() {
-            measure(&project.0.join("Main.meta"), backend.as_ref(), case);
+            let fingerprint = measure(&project.0.join("Main.meta"), backend.as_ref(), name);
+            match case {
+                Case::Direct => {
+                    direct.insert(backend.name().to_owned(), fingerprint);
+                }
+                Case::Operator => assert_eq!(fingerprint, direct[backend.name()]),
+                _ => {}
+            }
         }
     }
 }
