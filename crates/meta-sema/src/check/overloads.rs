@@ -126,10 +126,21 @@ impl Checker<'_> {
                 )));
             }
             candidates.retain_mut(|candidate| {
-                let Some(rank) = conversions[&candidate.parameter(self.module, i)] else {
+                let param = candidate.parameter(self.module, i);
+                let Some(rank) = conversions[&param] else {
                     return false;
                 };
-                candidate.ranks[i] = rank;
+                // A contextual switch can lift every arm to T? during a trial.
+                // Prefer T when the same syntax also checks directly against T.
+                let required = self.module.tcx.required(param);
+                candidate.ranks[i] = if value.is_none()
+                    && required != param
+                    && conversions.get(&required) == Some(&Some(Rank::Exact))
+                {
+                    Rank::Optional
+                } else {
+                    rank
+                };
                 true
             });
             values[i] = value;

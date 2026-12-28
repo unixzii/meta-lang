@@ -1,10 +1,11 @@
-// This fixture deliberately has no library imports. Indexed access,
-// iteration and generic inference are conventions for arbitrary user types.
+// Custom operators and iteration work without importing Collections.
 export interface Access<K, V> {
+    @operator("[]")
     func get(key: K) -> V
 }
 
 export interface Slot<V, K>: Access<K, V> {
+    @operator("[]=")
     func set(key: K, value: V)
 }
 

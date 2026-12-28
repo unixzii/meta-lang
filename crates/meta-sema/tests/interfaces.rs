@@ -69,7 +69,7 @@ fn rejects_invalid_requirements_and_substitutions() {
 }
 
 #[test]
-fn indexing_and_iteration_use_ordinary_methods() {
+fn explicit_indexing_and_conventional_iteration_use_ordinary_methods() {
     check(
         r#"
         interface Cursor<T> {
@@ -78,8 +78,8 @@ fn indexing_and_iteration_use_ordinary_methods() {
         }
         interface Shelf<T> {
             func iterator() -> Cursor<T>
-            func get(slot: String) -> T
-            func set(slot: String, item: T)
+            @operator("[]") func get(slot: String) -> T
+            @operator("[]=") func set(slot: String, item: T)
         }
         func rotate<T>(items: Shelf<T>) {
             for item in items { items["a"] = items["b"] }
@@ -116,7 +116,7 @@ fn generic_function_bounds_are_checked_at_definition_and_call() {
 fn distinct_generic_arguments_cannot_be_conflated() {
     check(
         r#"
-        interface Reader<K, V> { func get(key: K) -> V }
+        interface Reader<K, V> { @operator("[]") func get(key: K) -> V }
         interface Item<V, K>: Reader<K, V> {}
         func read<K, V>(access: Reader<K, V>, key: K) -> V { return access[key] }
         func use(item: Item<Int32, String>) { let n = read(item, "count"); let result = n + 1 }

@@ -232,3 +232,83 @@ fn specialization_can_make_distinct_declarations_ambiguous() {
         "ambiguous operator",
     );
 }
+
+#[test]
+fn subscripts_require_a_binding_even_if_get_and_set_exist() {
+    let source = "interface Store { func get(i: Int32) -> Bool func set(i: Int32, v: Bool) }";
+    check(&format!(
+        "{source} func f(s: Store) {{ s.set(0, s.get(1)) }}"
+    ))
+    .unwrap();
+    rejects(
+        &format!("{source} func f(s: Store) {{ let v = s[0] }}"),
+        "no operator '[]'",
+    );
+    rejects(
+        &format!("{source} func f(s: Store) {{ s[0] = true }}"),
+        "no operator '[]='",
+    );
+}
+
+#[test]
+fn setters_consider_both_operands_without_preferring_the_first() {
+    let source = r#"
+        interface Store {
+            @operator("[]=") func number(key: String, n: Int32)
+            @operator("[]=") func text(key: String, value: String)
+            @operator("[]=") func indexed(i: Int32, value: String)
+            @operator("[]=") func optionalKey(k: Int32?, b: Bool)
+            @operator("[]=") func optionalValue(k: Int32, b: Bool?)
+        }
+    "#;
+    check(&format!(
+        r#"{source} func f(s: Store) {{
+        s["count"] = 3
+        s["name"] = "test"
+        s[0] = "item"
+        s[null] = true
+        s[0] = null
+    }}"#
+    ))
+    .unwrap();
+    rejects(
+        &format!("{source} func f(s: Store) {{ s[0] = true }}"),
+        "ambiguous operator '[]='",
+    );
+    rejects(
+        &format!("{source} func f(s: Store) {{ s[0] = 1 }}"),
+        "no matching operator",
+    );
+    rejects(
+        &format!("{source} func f(s: Store) {{ let x = s[0] }}"),
+        "no operator '[]'",
+    );
+}
+
+#[test]
+fn resolves_contextual_arguments_and_respects_member_visibility() {
+    let source = r#"
+        enum Flag { case yes, no }
+        class Doc {
+            @operator("[]") private func read(key: String) -> Bool { return true }
+            @operator("[]=") func setFlag(key: String, flag: Flag) {}
+            @operator("[]=") func setHandler(key: String, op: (Bool) -> Bool) {}
+            @operator("[]=") func setResult(key: String, value: Flag?) {}
+            func demo() {
+                this["flag"] = .yes
+                this["handler"] = { x in !x }
+                this["flag"] = null
+                this["flag"] = switch this["flag"] { case true: .no case false: .yes }
+            }
+        }
+    "#;
+    check(source).unwrap();
+    rejects(
+        &format!(r#"{source} func f(d: Doc) {{ let ok = d["flag"] }}"#),
+        "not accessible",
+    );
+    rejects(
+        &format!(r#"{source} func f(d: Doc) {{ d["n"] += 1 }}"#),
+        "compound subscript",
+    );
+}

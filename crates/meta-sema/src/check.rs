@@ -481,22 +481,13 @@ impl<'a> Checker<'a> {
                     .error("compound subscript assignment is unsupported"));
             }
             let receiver = self.expr(obj, None)?;
-            let args = [
-                ast::Argument {
-                    label: None,
-                    value: *idx,
-                },
-                ast::Argument {
-                    label: None,
-                    value: *value,
-                },
-            ];
-            return Ok(Stmt::Expr(self.alloc(self.implicit_method(
+            let call = self.operator_call(
                 receiver,
-                "set",
-                &args,
+                Operator::IndexSet,
+                &[*idx, *value],
                 self.tree.exprs[*target].span,
-            )?)));
+            )?;
+            return Ok(Stmt::Expr(self.alloc(call)));
         }
         let target = self.expr(target, None)?;
         let mutable = match &target.node {
@@ -725,11 +716,7 @@ impl<'a> Checker<'a> {
             }
             E::Index(obj, index) => {
                 let receiver = self.expr(obj, None)?;
-                let arg = ast::Argument {
-                    label: None,
-                    value: *index,
-                };
-                return self.implicit_method(receiver, "get", &[arg], span);
+                return self.operator_call(receiver, Operator::IndexGet, &[*index], span);
             }
         };
         Ok(Expr { span, ty, node })

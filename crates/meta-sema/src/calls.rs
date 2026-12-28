@@ -434,7 +434,7 @@ impl Checker<'_> {
         ))
     }
 
-    /// Subscripts and iteration have no syntax for a suspension point.
+    /// Iteration has no syntax for a suspension point.
     pub fn implicit_method(
         &self,
         receiver: Expr,

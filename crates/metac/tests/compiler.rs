@@ -127,11 +127,7 @@ fn a_read_only_view_blocks_mutators_by_normal_lookup() {
     );
     let p =
         Project::new("import Collections\nfunc change(x: Map<String, Bool>) { x[\"a\"] = true }");
-    assert!(
-        p.compile("js")
-            .unwrap_err()
-            .contains("unknown method 'set'")
-    );
+    assert!(p.compile("js").unwrap_err().contains("no operator '[]='"));
 }
 
 #[test]
@@ -443,7 +439,7 @@ fn await_is_explicit_and_local_to_the_enclosing_callable() {
             "await requires an async call",
         ),
         (
-            "class C { async func get(n: Int32) -> Int32 { return n } } func f(c: C) { let x = c[0] }",
+            r#"class C { @operator("[]") async func get(n: Int32) -> Int32 { return n } } func f(c: C) { let x = c[0] }"#,
             "must be synchronous",
         ),
         (

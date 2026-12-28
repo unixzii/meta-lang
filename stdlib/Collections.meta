@@ -9,6 +9,7 @@ export interface List<T> {
     let size: Int32
     let isEmpty: Bool
 
+    @operator("[]")
     func get(index: Int32) -> T
     func getOrNull(index: Int32) -> T?
     func iterator() -> Iterator<T>
@@ -17,6 +18,7 @@ export interface List<T> {
 }
 
 export interface MutableList<T>: List<T> {
+    @operator("[]=")
     func set(index: Int32, value: T)
     func add(value: T)
     func insert(index: Int32, value: T)
@@ -35,6 +37,7 @@ export interface Map<K, V> {
     let entries: List<MapEntry<K, V>>
 
     func containsKey(key: K) -> Bool
+    @operator("[]")
     func get(key: K) -> V?
     func iterator() -> Iterator<MapEntry<K, V>>
     func snapshot() -> Map<K, V>
@@ -42,6 +45,7 @@ export interface Map<K, V> {
 }
 
 export interface MutableMap<K, V>: Map<K, V> {
+    @operator("[]=")
     func set(key: K, value: V)
     func put(key: K, value: V)
     func remove(key: K)
@@ -54,7 +58,9 @@ export interface MutableMap<K, V>: Map<K, V> {
 external class ElementBuffer<T> {
     init()
     let size: Int32
+    @operator("[]")
     func get(index: Int32) -> T
+    @operator("[]=")
     func set(index: Int32, value: T)
     func insert(index: Int32, value: T)
     func removeAt(index: Int32) -> T
