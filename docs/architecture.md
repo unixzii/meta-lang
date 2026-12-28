@@ -96,6 +96,20 @@ in the IR. The inline pass remaps capture initializers in the caller and
 expands calls inside each closure in its own pool. Mutable local arguments
 are evaluated once because callbacks can change them during an inline call.
 
+Async is part of the canonical signature. Every resolved call records
+whether it suspends, including indirect calls. The checker requires a
+matching explicit `await`. After inline expansion, the Swift emitter checks
+lazy operands for suspension, visiting capture initializers but skipping
+deferred closure bodies. Conditional expressions and an async fallback
+helper keep the right side lazy without using synchronous autoclosures.
+
+[Concurrency.meta](../stdlib/Concurrency.meta) defines the task interface
+and launch binding. The JS companion schedules the body once and retains
+its promise. Swift separates the native completion task from its result
+storage to support actor-local non-Sendable values. Swift binding metadata
+seeds a reverse call graph for synchronous actor forwarding. Async calls
+already inherit caller isolation and stop this propagation.
+
 The compiler generates all outputs in memory before the driver writes them.
 Ordered maps and sets keep declaration and import order stable. The CLI
 leaves identical files alone, and replaces each changed file via a sibling

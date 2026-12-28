@@ -717,6 +717,66 @@ methods take positional arguments. To use the game in an existing project,
 add `Words.swift` to your target and call the exported API from your own
 entry point.
 
+## Wait for a score
+
+For this standalone example, save the following as `Scores.meta`. Import
+`Concurrency` to start independent tasks. Plain `async` functions and
+`await` work without this import.
+
+```meta
+import Concurrency
+
+export async func combined(
+    first: String,
+    second: String,
+    score: async (String) -> Int32
+) -> Int32 {
+    let a = launch { await score(first) }
+    let b: Task<Int32> = launch { await score(second) }
+    return await a.value() + await b.value()
+}
+```
+
+Generate the JS module and pass an async function from the host.
+
+```js
+import { combined } from "./generated/Scores.mjs";
+console.log(await combined("sun", "moon", async word => Array.from(word).length)); // 7
+```
+
+Both operations are scheduled before the first wait. `launch` returns a
+handle immediately. Its body runs once, outside the current synchronous
+call stack. Dropping the handle lets the work continue. Any number of
+waiters can call `await task.value()` and observe the same result, including
+the same object for reference results. Use `Task<Unit>` when the operation
+has no result. There is no cancellation API.
+
+Every async call requires its own `await`, even in a return expression.
+Use `(await fetch()).name` to access a member of the result. An async
+function or closure can call synchronous functions normally. Closures
+inherit async from an expected function type. Without one, write
+`let load = async { id: String in await fetch(id) }`. A nested synchronous
+closure cannot suspend. Initializers, inline functions and implicit
+iteration or subscript calls must be synchronous.
+
+A suspension lets other work run. Recheck mutable state after waiting.
+To let a page disappear during a request, capture the service separately
+and unwrap the weak receiver after the wait.
+
+```meta
+launch { [weak this, service = this.service] in
+    let result = await service.load()
+    if let this {
+        this.render(result)
+    }
+}
+```
+
+Use `Result<T, E>` for recoverable failures. For a complete example with
+native overrides, weak captures and error handling, see
+[Async.meta](../tests/fixtures/Async.meta). See [async bindings](bindings.md#async-bindings)
+for Swift compiler flags and the host's scheduling responsibilities.
+
 ## Split the game into files
 
 Move `Problem`, `checkPlay` and `message` into a sibling file called
@@ -769,8 +829,8 @@ The compiler rejects cycles and ambiguous specializations.
 
 ### Current limits and host behavior
 
-- Meta has no overloads, method-specific type parameters, async functions,
-  reflection or cross-language exceptions.
+- Meta has no overloads, method-specific type parameters, reflection or
+  cross-language exceptions.
 - Closure literals are unavailable in inline bodies and field initializers.
   You can pass a closure to an inline function and call inline functions
   inside a closure. Wrap a method or generic call in a closure when passing

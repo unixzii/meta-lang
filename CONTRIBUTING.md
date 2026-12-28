@@ -8,7 +8,9 @@ with a regression test that explains the observable behavior.
 
 - Rust 1.88 or newer with rustfmt and Clippy.
 - Node.js 22 or newer and TypeScript for the JavaScript host suite.
-- A Swift 6 toolchain on macOS with CoreGraphics for the complete Swift suite.
+- Swift 6.2 or newer on macOS with CoreGraphics for the complete Swift suite.
+  The async fixture enables strict Swift 6 checking and
+  `NonisolatedNonsendingByDefault` for all three modules.
 
 The compiler and the repository tools are Rust workspace members. Use Cargo
 from the repository root. Keep Cargo.lock in sync with workspace metadata.

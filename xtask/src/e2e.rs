@@ -7,6 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::{Result, cargo, execute, reference};
 
 const CASES: &[(&str, &str)] = &[
+    ("Async", "async 42 31 43 8"),
     ("Cells", "cells 42 9"),
     ("Interfaces", "interfaces 995"),
     ("Collections", "collections 32 9"),
@@ -172,13 +173,22 @@ fn check_geometry(out: &Path, target: &str) -> Result<()> {
     Ok(())
 }
 
+fn host_module(name: &str) -> Option<&'static str> {
+    match name {
+        "View" | "Closures" => Some("Host"),
+        "Async" => Some("AsyncHost"),
+        _ => None,
+    }
+}
+
 fn js(out: &Path, name: &str, args: &[String], tsc: Option<&Path>) -> Result<String> {
     let hosts = Path::new("tests/hosts");
     // Plain .d.ts consumers require an ESM package for native ESM imports.
     fs::write(out.join("package.json"), r#"{"type":"module"}"#)?;
-    if matches!(name, "View" | "Closures") {
-        for dep in ["Host.mjs", "Host.d.mts"] {
-            fs::copy(hosts.join(dep), out.join(dep))?;
+    if let Some(module) = host_module(name) {
+        for ext in ["mjs", "d.mts"] {
+            let dep = format!("{module}.{ext}");
+            fs::copy(hosts.join(&dep), out.join(&dep))?;
         }
     }
     let host = out.join(format!("Test{name}.mjs"));
@@ -207,6 +217,14 @@ fn swift(out: &Path, name: &str, args: &[String], optimized: bool) -> Result<Str
             .arg(out.parent().unwrap().join("cache"))
             .arg("-I")
             .arg(out);
+        if name == "Async" {
+            cmd.args([
+                "-swift-version",
+                "6",
+                "-enable-upcoming-feature",
+                "NonisolatedNonsendingByDefault",
+            ]);
+        }
         if optimized {
             cmd.arg("-O");
         }
@@ -233,14 +251,21 @@ fn swift(out: &Path, name: &str, args: &[String], optimized: bool) -> Result<Str
         objects.push(obj);
         Ok(())
     };
-    if matches!(name, "View" | "Closures") {
-        build("Host", Path::new("tests/hosts/Host.swift"))?;
+    if let Some(module) = host_module(name) {
+        build(
+            module,
+            &Path::new("tests/hosts").join(format!("{module}.swift")),
+        )?;
     }
     let source = out.join(format!("{name}.swift"));
     build(name, &source)?;
     let host = out.join(format!("Test{name}"));
+    let mut consumer = compiler();
+    if name == "Async" {
+        consumer.arg("-parse-as-library");
+    }
     execute(
-        compiler()
+        consumer
             .arg("-module-name")
             .arg(format!("Test{name}"))
             .arg(format!("tests/hosts/{name}.swift"))

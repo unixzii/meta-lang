@@ -67,6 +67,9 @@ Host symbols are resolved by the host toolchain.
 ## Project guide
 
 - [A tour of Meta](docs/language-tour.md) walks you through building a word game.
+- [Async functions and tasks](docs/language-tour.md#wait-for-a-score) shows how
+  to start work and await its result. Swift async output requires Swift 6.2+
+  and [caller isolation support](docs/bindings.md#async-bindings).
 - [Native bindings](docs/bindings.md) describes `#if`, `@native`, and construction.
 - [Compiler architecture](docs/architecture.md) explains the frontend, typed IR,
   standard library, and backend extension points.

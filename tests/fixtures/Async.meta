@@ -1,0 +1,112 @@
+import Collections
+import Concurrency
+
+#if swift
+@native("AsyncHost.NativeSource")
+#elseif js
+@native("NativeSource", module: "./AsyncHost.mjs")
+#endif
+external open class NativeSource {
+    init()
+    open async func fetch() -> Int32
+    func checkContext()
+}
+
+export class Source: NativeSource {
+    init(): super() {}
+
+    override async func fetch() -> Int32 {
+        this.checkContext()
+        let n = await super.fetch()
+        this.checkContext()
+        return n + 1
+    }
+}
+
+export enum Failure {
+    case offline
+}
+
+export async func lookup(source: NativeSource, offline: Bool) -> Result<Int32, Failure> {
+    if offline { return err(Failure.offline) }
+    return ok(await source.fetch())
+}
+
+export func start(source: NativeSource) -> Task<Result<Int32, Failure>> {
+    return launch { await lookup(source, false) }
+}
+
+export func forward(source: NativeSource) -> Task<Result<Int32, Failure>> {
+    return start(source)
+}
+
+// A synchronous host callback can start work after registration returns.
+export func onClick(source: NativeSource) -> () -> Task<Result<Int32, Failure>> {
+    return { forward(source) }
+}
+
+export async func consume(source: NativeSource) -> Int32 {
+    let pending = forward(source)
+    switch await pending.value() {
+        case ok(value):
+            source.checkContext()
+            return value
+        case err: return 0
+    }
+}
+
+export async func optionalScore(load: (async () -> Int32?)?) -> Int32 {
+    let task: Task<Int32?> = launch {
+        if let load { return await load() }
+        return null
+    }
+    return (await task.value()) ?? 0
+}
+
+export func shared() -> Task<MutableList<Int32>> {
+    return launch { mutableListOf(1) }
+}
+
+export func schedule(action: () -> Unit) {
+    launch { action() }
+}
+
+export class Page {
+    var value: Int32 = 0
+
+    func update(load: async () -> Int32) -> Task<Unit> {
+        return launch { [weak this] in
+            let n = await load()
+            if let this { this.value = n }
+        }
+    }
+}
+
+export interface Reader {
+    async func next() -> Int32
+}
+export class Counter: Reader {
+    var count: Int32 = 0
+    async func next() -> Int32 {
+        this.count += 1
+        return this.count
+    }
+}
+
+inline func twice(n: Int32) -> Int32 {
+    return n + n
+}
+
+async func run<T>(body: async () -> T) -> T {
+    return await body()
+}
+
+export async func read(reader: Reader, cached: Int32?) -> Int32 {
+    let op = async { [reader] in await reader.next() }
+    let a = cached ?? twice(await op())
+    if a == 0 && await reader.next() > 0 { return 0 }
+    if a > 0 || await reader.next() == 0 {
+        return a * 10 + await run { await op() }
+    }
+    return 0
+}

@@ -167,3 +167,36 @@ fn nested_calls_keep_contiguous_argument_lists() {
     };
     assert_eq!(decl.tree.arguments[inner].len(), 2);
 }
+
+#[test]
+fn await_binds_to_the_call_before_arithmetic() {
+    let input = "async func f(op: async () -> Int32) -> Int32 { return await op() + 1 }";
+    let module = parse(3, input, "swift").unwrap();
+    let decl = &module.items[0];
+    let ItemKind::Function(f) = &decl.kind else {
+        panic!()
+    };
+    assert!(decl.modifiers.is_async && f.params[0].ty.is_async);
+    let StmtKind::Return(Some(id)) = decl.tree.statements[f.body.unwrap()][0].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(Binary::Add, lhs, _) = decl.tree.exprs[id].kind else {
+        panic!()
+    };
+    let expr = &decl.tree.exprs[lhs];
+    assert!(matches!(expr.kind, ExprKind::Await(_)));
+    assert_eq!(expr.span.file, 3);
+    assert_eq!(
+        &input[expr.span.start as usize..expr.span.end as usize],
+        "await op()"
+    );
+    for invalid in [
+        "async async func f() {}",
+        "func f(op: async Int32) {}",
+        "func f(op: async (Int32)) {}",
+        "async func f() { await }",
+        "func f() { let x = async 1 }",
+    ] {
+        assert!(parse(0, invalid, "swift").is_err(), "{invalid}");
+    }
+}

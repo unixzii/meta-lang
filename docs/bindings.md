@@ -123,6 +123,48 @@ as events must be delivered. Use explicit unregistration when delivery
 must stop at a specific time. A weak capture alone cannot enforce that
 deadline. The compiler does not check for reference cycles.
 
+## Async bindings
+
+Declare native functions and methods with `async func`. Overrides and
+interface witnesses must match the async flag. A JS implementation returns
+a Promise. A Swift implementation uses an async, nonthrowing signature.
+Convert recoverable rejections and thrown errors to Meta `Result` values in
+the host adapter. An unexpected rejection is a host failure and can surface
+as an unhandled rejection if nobody observes the task.
+
+Swift async output requires Swift 6.2 or newer. Compile generated code and
+matching host adapters with the following options. The synchronous subset
+does not require these settings.
+
+```sh
+swiftc -swift-version 6 -enable-upcoming-feature NonisolatedNonsendingByDefault \
+    -parse-as-library -emit-module generated/Scores.swift
+```
+
+Generated async functions inherit caller isolation with
+`nonisolated(nonsending)`. Async function values use the same convention
+through the compiler feature. After awaiting a different actor, execution
+resumes in the caller's isolation domain. Without an actor there is no
+actor affinity. Suspension can allow reentrancy and a change of thread.
+Meta neither checks thread safety nor selects a UI executor.
+
+For a synchronous Swift **top-level** binding that needs the calling actor,
+use `@native("launch", isolation: caller)`. Its host implementation takes
+an additional leading `isolation: isolated (any Actor)?` argument. Leave
+that argument out of the Meta type and the native label list. The Swift
+backend forwards isolation through synchronous Meta callers. Affected
+functions have a trailing `__metaIsolation` argument defaulted to
+`#isolation`. Swift protocol requirements cannot supply defaults, so
+native callers through those protocols supply `__metaIsolation: #isolation`
+explicitly. The same requirement applies to host implementations.
+
+Native initializers and override signatures remain fixed. An ordinary
+nonisolated host callback cannot recover its caller's actor dynamically.
+Invoke callbacks on their agreed actor and use an isolated host adapter at
+such boundaries. Keep task handles and non-Sendable results in their owning
+isolation domain. Host code can qualify Swift's own task type as
+`_Concurrency.Task` if the imported Meta `Task` protocol shadows it.
+
 ## Native representation and inlining
 
 Use `import Geometry` to work with points, sizes and rectangles. The
