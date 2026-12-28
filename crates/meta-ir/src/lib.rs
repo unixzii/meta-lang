@@ -239,6 +239,7 @@ pub type ExprId = Id<Expr>;
 #[derive(Default, Clone, Debug)]
 pub struct ExprPool {
     pub nodes: Arena<Expr>,
+    pub patterns: Arena<Pattern>,
     pub types: Arena<Ty>,
     pub needs_inline: bool,
 }
@@ -300,9 +301,26 @@ pub enum Stmt {
 
 #[derive(Clone, Debug)]
 pub struct Arm {
-    pub pattern: Option<String>,
-    pub binding: Option<String>,
+    pub pattern: Id<Pattern>,
     pub body: Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct Pattern {
+    pub ty: Ty,
+    pub kind: PatternKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum PatternKind {
+    Any,
+    Bind(LocalId),
+    Test(Test, ListId<Pattern>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Test {
+    Case(usize),
 }
 
 #[derive(Clone, Debug)]

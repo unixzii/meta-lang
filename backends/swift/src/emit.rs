@@ -267,6 +267,61 @@ impl<'a> Generator<'a> {
         w.close();
     }
 
+    fn pattern(&self, pool: &ExprPool, pattern: &Pattern, bindings: &mut Vec<String>) -> String {
+        match &pattern.kind {
+            PatternKind::Any => "_".into(),
+            PatternKind::Bind(id) => {
+                let name = ident(&id.name(self.module));
+                bindings.push(name.clone());
+                format!("let {name}")
+            }
+            PatternKind::Test(Test::Case(index), children) => {
+                let data = &self.module.types[self.module.name(pattern.ty)];
+                let case = &data.cases[*index];
+                let mut result = format!(".{}", ident(&case.name.text));
+                let fields = &pool.patterns[*children];
+                if !fields.iter().all(|p| matches!(p.kind, PatternKind::Any)) {
+                    let args = fields
+                        .iter()
+                        .zip(&case.fields)
+                        .map(|(p, field)| {
+                            labeled(
+                                field.label.as_deref().unwrap_or("_"),
+                                self.pattern(pool, p, bindings),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    result.push_str(&format!("({args})"));
+                }
+                result
+            }
+        }
+    }
+
+    pub(super) fn switch(&mut self, pool: &ExprPool, value: ExprId, arms: &[Arm], w: &mut Writer) {
+        w.open_fmt(format_args!(
+            "switch {}",
+            self.operand(pool, &pool.nodes[value])
+        ));
+        for arm in arms {
+            let mut bindings = Vec::new();
+            let pattern = self.pattern(pool, &pool.patterns[arm.pattern], &mut bindings);
+            w.line(format!("case {pattern}:"));
+            w.indent();
+            // Bindings may only be used by the guard or disappear after inlining.
+            for name in bindings {
+                w.line(format!("_ = {name}"));
+            }
+            if arm.body.is_empty() {
+                w.line("break");
+            }
+            self.block(pool, &arm.body, w);
+            w.dedent();
+        }
+        w.close();
+    }
+
     pub(super) fn block(&mut self, pool: &ExprPool, body: &Block, w: &mut Writer) {
         for stmt in body {
             match stmt {
@@ -334,32 +389,7 @@ impl<'a> Generator<'a> {
                     self.block(pool, block, w);
                     w.close();
                 }
-                Stmt::Switch(value, arms) => {
-                    w.open_fmt(format_args!(
-                        "switch {}",
-                        self.operand(pool, &pool.nodes[*value])
-                    ));
-                    for arm in arms {
-                        let bind = arm
-                            .binding
-                            .as_ref()
-                            .map(|n| format!("(let {})", ident(n)))
-                            .unwrap_or_default();
-                        let label = arm
-                            .pattern
-                            .as_ref()
-                            .map(|n| format!("case .{}{bind}:", ident(n)))
-                            .unwrap_or_else(|| "default:".into());
-                        w.line(label);
-                        w.indent();
-                        if arm.body.is_empty() {
-                            w.line("break");
-                        }
-                        self.block(pool, &arm.body, w);
-                        w.dedent();
-                    }
-                    w.close();
-                }
+                Stmt::Switch(value, arms) => self.switch(pool, *value, arms, w),
                 Stmt::Break => w.line("break"),
                 Stmt::Continue => w.line("continue"),
             }

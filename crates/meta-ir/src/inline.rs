@@ -99,6 +99,9 @@ impl Expander {
                 Stmt::Switch(expr, arms) => {
                     self.root(src, expr, Some(block))?;
                     for arm in arms {
+                        let pattern =
+                            self.pattern(src, &src.patterns[arm.pattern], &Context::default());
+                        arm.pattern = self.dest.patterns.alloc(pattern);
                         self.block(src, &mut arm.body)?;
                     }
                 }
@@ -107,6 +110,19 @@ impl Expander {
             block.push(stmt);
         }
         Ok(())
+    }
+
+    fn pattern(&mut self, src: &ExprPool, pat: &crate::Pattern, ctx: &Context) -> crate::Pattern {
+        let mut pat = pat.clone();
+        pat.ty = self.tcx.substitute(pat.ty, &ctx.types);
+        if let crate::PatternKind::Test(_, fields) = &mut pat.kind {
+            let children = src.patterns[*fields]
+                .iter()
+                .map(|p| self.pattern(src, p, ctx))
+                .collect::<Vec<_>>();
+            *fields = self.dest.patterns.list(children);
+        }
+        pat
     }
 
     fn root(&mut self, src: &ExprPool, id: &mut ExprId, block: Option<&mut Block>) -> Result<()> {

@@ -33,7 +33,7 @@ fn checks_control_flow() {
     rejects("func f() { return; f() }", "unreachable");
     rejects(
         "enum A { case a, b } func f(x: A) { switch x { case .a: } }",
-        "missing b",
+        "missing .b",
     );
 }
 
@@ -152,4 +152,36 @@ fn checks_case_constructors() {
     }}"
     );
     meta_sema::analyze(parse(0, &source, "js").unwrap(), "js").unwrap();
+}
+
+#[test]
+fn checks_nested_pattern_coverage_and_binding_scopes() {
+    let source = "enum Bit { case off, on } enum Pair<T> { case both(T, T) }
+        func f(p: Pair<Bit>) { switch p {";
+    let check = |arms: &str| format!("{source} {arms} }} }}");
+    rejects(
+        &check("case .both(.on, _): case .both(_, .on):"),
+        "missing .both(.off, .off)",
+    );
+    rejects(
+        &check("case .both(.on, _): case .both(.off, _): case _:"),
+        "unreachable case",
+    );
+    rejects(&check("case .both(x, x):"), "duplicate local");
+    rejects(&check("case .both(x):"), "expected 2 associated");
+    rejects(&check("case .both(_, x): x = .off"), "immutable");
+    rejects(
+        &check("case .both(_, .on): case .both(.off, .on):"),
+        "unreachable case",
+    );
+    rejects(
+        &check("case .both(_, .on): case .both(x, .off): let y = missing"),
+        "unknown value",
+    );
+    assert!(
+        parse(0, &check("case both:"), "js")
+            .unwrap_err()
+            .message
+            .contains("must start with '.'")
+    );
 }

@@ -187,6 +187,74 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn pattern(
+        &self,
+        pool: &ExprPool,
+        pattern: &Pattern,
+        value: &str,
+        tests: &mut Vec<String>,
+        bindings: &mut Vec<String>,
+    ) {
+        match &pattern.kind {
+            PatternKind::Any => {}
+            PatternKind::Bind(id) => {
+                bindings.push(format!("const {} = {value};", local(&id.name(self.module))))
+            }
+            PatternKind::Test(Test::Case(index), children) => {
+                let data = &self.module.types[self.module.name(pattern.ty)];
+                let case = &data.cases[*index];
+                let tag = if data.has_payload() { ".tag" } else { "" };
+                tests.push(format!("{value}{tag} === {}", quote(&case.name.text)));
+                for (i, child) in pool.patterns[*children].iter().enumerate() {
+                    self.pattern(
+                        pool,
+                        child,
+                        &format!("{value}.{}", case.key(i)),
+                        tests,
+                        bindings,
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn switch(&mut self, pool: &ExprPool, value: ExprId, arms: &[Arm], w: &mut Writer) {
+        // A labeled block leaves continue targeting the enclosing loop.
+        let tmp = self.temp();
+        let done = self.temp();
+        w.open(format!("{done}:"));
+        w.line_fmt(format_args!(
+            "const {tmp} = {};",
+            self.operand(pool, &pool.nodes[value])
+        ));
+        for arm in arms {
+            let mut tests = Vec::new();
+            let mut bindings = Vec::new();
+            self.pattern(
+                pool,
+                &pool.patterns[arm.pattern],
+                &tmp,
+                &mut tests,
+                &mut bindings,
+            );
+            let condition = if tests.is_empty() {
+                String::new()
+            } else {
+                format!("if ({})", tests.join(" && "))
+            };
+            w.open(condition);
+            for binding in bindings {
+                w.line(binding);
+            }
+            self.block(pool, &arm.body, w);
+            if !matches!(arm.body.last(), Some(Stmt::Return(_) | Stmt::Continue)) {
+                w.line_fmt(format_args!("break {done};"));
+            }
+            w.close();
+        }
+        w.close();
+    }
+
     pub(super) fn block(&mut self, pool: &ExprPool, block: &Block, w: &mut Writer) {
         for stmt in block {
             match stmt {
@@ -246,44 +314,7 @@ impl<'a> Generator<'a> {
                     self.block(pool, body, w);
                     w.close();
                 }
-                Stmt::Switch(value, arms) => {
-                    let tmp = self.temp();
-                    let tag = if self.module.types[self.module.name(pool.nodes[*value].ty)]
-                        .has_payload()
-                    {
-                        ".tag"
-                    } else {
-                        ""
-                    };
-                    w.line_fmt(format_args!(
-                        "const {tmp} = {};",
-                        self.operand(pool, &pool.nodes[*value])
-                    ));
-                    w.open_fmt(format_args!("switch ({tmp}{tag})"));
-                    for arm in arms {
-                        let label = arm
-                            .pattern
-                            .as_ref()
-                            .map(|p| format!("case {}:", quote(p)))
-                            .unwrap_or_else(|| "default:".into());
-                        w.open(label);
-                        if let Some(n) = &arm.binding {
-                            let data = &self.module.types[self.module.name(pool.nodes[*value].ty)];
-                            let case = data
-                                .cases
-                                .iter()
-                                .find(|c| Some(&c.name.text) == arm.pattern.as_ref())
-                                .unwrap();
-                            w.line_fmt(format_args!("const {} = {tmp}.{};", local(n), case.key(0)));
-                        }
-                        self.block(pool, &arm.body, w);
-                        if !matches!(arm.body.last(), Some(Stmt::Return(_) | Stmt::Continue)) {
-                            w.line("break;");
-                        }
-                        w.close();
-                    }
-                    w.close();
-                }
+                Stmt::Switch(value, arms) => self.switch(pool, *value, arms, w),
                 Stmt::Break => w.line("break;"),
                 Stmt::Continue => w.line("continue;"),
             }

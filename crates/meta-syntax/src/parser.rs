@@ -532,20 +532,7 @@ impl Parser<'_> {
                 let mut arms = Vec::new();
                 while !self.eat(K::RBrace) {
                     let span = self.current().span;
-                    let pattern = if self.eat(K::Default) {
-                        None
-                    } else {
-                        self.expect(K::Case)?;
-                        self.expect(K::Dot)?;
-                        Some(self.ident()?)
-                    };
-                    let binding = if self.eat(K::LParen) {
-                        let name = self.ident()?;
-                        self.expect(K::RParen)?;
-                        Some(name)
-                    } else {
-                        None
-                    };
+                    let pattern = self.arm_pattern()?;
                     self.expect(K::Colon)?;
                     let body = self.nested(|p| {
                         let mark = p.pending_stmts.len();
@@ -558,7 +545,6 @@ impl Parser<'_> {
                     arms.push(Arm {
                         span,
                         pattern,
-                        binding,
                         body,
                     });
                 }
@@ -600,6 +586,49 @@ impl Parser<'_> {
             span: start.through(self.end()),
             kind,
         })
+    }
+
+    fn arm_pattern(&mut self) -> Result<crate::Id<Pattern>> {
+        let span = self.current().span;
+        if self.eat(K::Default) {
+            return Ok(self.tree.patterns.alloc(Pattern {
+                span,
+                kind: PatternKind::Any,
+            }));
+        }
+        self.expect(K::Case)?;
+        self.pattern(false)
+    }
+
+    fn pattern(&mut self, binding: bool) -> Result<crate::Id<Pattern>> {
+        let span = self.current().span;
+        let kind = if self.eat(K::Dot) {
+            let name = self.ident()?;
+            let fields = if self.eat(K::LParen) {
+                if self.at(K::RParen) {
+                    return Err(span.error("omit empty pattern parentheses"));
+                }
+                Some(self.nested(|p| p.list(K::RParen, |p| Ok((p.label()?, p.pattern(true)?))))?)
+            } else {
+                None
+            };
+            PatternKind::Case(name, fields)
+        } else if self.at(K::Ident) {
+            let name = self.ident()?;
+            if &self.symbols[name.symbol] == "_" {
+                PatternKind::Any
+            } else if binding {
+                PatternKind::Bind(name)
+            } else {
+                return Err(span.error("enum case patterns must start with '.'"));
+            }
+        } else {
+            return Err(span.error("expected a pattern"));
+        };
+        Ok(self.tree.patterns.alloc(Pattern {
+            span: span.through(self.end()),
+            kind,
+        }))
     }
 
     fn is_receiver(&self, name: Ident) -> bool {

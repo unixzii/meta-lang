@@ -1,4 +1,6 @@
 mod closures;
+mod coverage;
+mod patterns;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -462,67 +464,6 @@ impl<'a> Checker<'a> {
                 Ok(Stmt::Return(Some(self.alloc(value))))
             }
         }
-    }
-
-    fn switch(&mut self, value: &ast::ExprId, arms: &[ast::Arm]) -> Result<Stmt> {
-        let value = self.expr(value, None)?;
-        let mut pending: BTreeSet<String> = match self.module.kind(value.ty) {
-            TyKind::Named(n, _) if self.module.types[n].kind == Kind::Enum => self.module.types[n]
-                .cases
-                .iter()
-                .map(|c| c.name.text.clone())
-                .collect(),
-            _ => return Err(value.span.error("switch requires an enum")),
-        };
-        let mut checked = Vec::new();
-        self.switch_depth += 1;
-        for arm in arms {
-            if pending.is_empty() {
-                return Err(arm.span.error("unreachable case"));
-            }
-            let pattern = arm
-                .pattern
-                .as_ref()
-                .map(|n| self.module.symbols[n.symbol].to_owned());
-            if let Some(case) = &pattern {
-                if !pending.remove(case) {
-                    return Err(arm.span.error("duplicate or unknown case"));
-                }
-            } else {
-                pending.clear();
-            }
-            let local = if let (Some(name), Some(case)) = (&arm.binding, &pattern) {
-                let data = &self.module.types[self.module.name(value.ty)];
-                let index = data
-                    .cases
-                    .iter()
-                    .position(|c| c.name.text == *case)
-                    .unwrap();
-                let types = self.module.payload_types(value.ty, index);
-                let [ty] = types.as_slice() else {
-                    return Err(name.span.error("expected one associated value"));
-                };
-                Some((name, *ty))
-            } else {
-                None
-            };
-            checked.push(Arm {
-                pattern,
-                binding: arm
-                    .binding
-                    .as_ref()
-                    .map(|n| self.module.symbols[n.symbol].to_owned()),
-                body: self.scoped(&self.tree.statements[arm.body], local)?,
-            });
-        }
-        self.switch_depth -= 1;
-        if !pending.is_empty() {
-            return Err(value.span.error(format!(
-                "non-exhaustive switch, missing {}",
-                pending.into_iter().collect::<Vec<_>>().join(", ")
-            )));
-        }
-        Ok(Stmt::Switch(self.alloc(value), checked))
     }
 
     fn assignment(

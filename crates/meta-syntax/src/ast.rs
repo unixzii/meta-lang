@@ -63,6 +63,7 @@ pub struct Tree {
     pub types: Arena<Type>,
     pub strings: Arena<String>,
     pub closures: Arena<Closure>,
+    pub patterns: Arena<Pattern>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -200,9 +201,21 @@ pub enum StmtKind {
 #[derive(Debug, Clone)]
 pub struct Arm {
     pub span: Span,
-    pub pattern: Option<Ident>,
-    pub binding: Option<Ident>,
+    pub pattern: Id<Pattern>,
     pub body: Block,
+}
+
+#[derive(Debug, Clone)]
+pub struct Pattern {
+    pub span: Span,
+    pub kind: PatternKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum PatternKind {
+    Any,
+    Bind(Ident),
+    Case(Ident, Option<Vec<(Option<Ident>, Id<Pattern>)>>),
 }
 
 #[derive(Debug, Clone)]
