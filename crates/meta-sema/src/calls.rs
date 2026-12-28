@@ -79,7 +79,7 @@ fn arity(span: Span, expected: usize, actual: usize) -> Result<()> {
     }
 }
 
-fn substitute_receiver(module: &Module, data: &Nominal, ty: &Ty) -> Substitution {
+pub(crate) fn substitute_receiver(module: &Module, data: &Nominal, ty: &Ty) -> Substitution {
     data.type_params
         .iter()
         .cloned()

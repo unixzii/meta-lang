@@ -85,3 +85,57 @@ fn validates_annotation_sites_and_signatures() {
         rejects(&format!("interface A {{ {method} }}"), message);
     }
 }
+
+#[test]
+fn inherited_operators_keep_specialized_declarations_and_witnesses() {
+    let module = check(
+        r#"
+        interface Reader<K, V> { @operator("[]") func read(key: K) -> V }
+        interface Child<T>: Reader<String, T> {}
+        class Document: Child<Int32> {
+            func read(key: String) -> Int32 { return 0 }
+        }
+        @native("Base") external open class Base {
+            init()
+            @operator("[]") open func at(index: Int32) -> Bool
+        }
+        class Derived: Base {
+            init(): super() {}
+            override func at(index: Int32) -> Bool { return true }
+        }
+    "#,
+    )
+    .unwrap();
+    for (name, receiver) in [
+        ("Child", "Reader<String, T>"),
+        ("Document", "Document"),
+        ("Derived", "Derived"),
+    ] {
+        let entries = &module.types[name].operators[&Operator::IndexGet];
+        assert_eq!(entries.len(), 1);
+        assert_eq!(module.describe(entries[0].receiver), receiver);
+        assert_eq!(
+            entries[0].method.owner.as_deref(),
+            Some(module.name(entries[0].receiver))
+        );
+    }
+}
+
+#[test]
+fn rejects_inherited_conflicts_after_substitution() {
+    rejects(
+        r#"
+        interface Keyed<K> { @operator("[]") func read(key: K) -> String }
+        interface Numbered { @operator("[]") func at(index: Int32) -> Bool }
+        interface Both: Keyed<Int32>, Numbered {}
+    "#,
+        "duplicate operator",
+    );
+    rejects(
+        r#"
+        interface A { @operator("+") func apply(x: Int32) -> Int32 }
+        class B: A { @operator("-") func apply(x: Int32) -> Int32 { return x } }
+    "#,
+        "conflicting operator bindings",
+    );
+}
