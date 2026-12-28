@@ -48,6 +48,11 @@ impl<T> Default for Arena<T> {
 }
 
 impl<T> Arena<T> {
+    /// Visit stored nodes in allocation order, including list elements.
+    pub fn as_slice(&self) -> &[T] {
+        &self.0
+    }
+
     pub fn alloc(&mut self, value: T) -> Id<T> {
         self.0.push(value);
         Id(

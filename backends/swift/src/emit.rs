@@ -203,6 +203,16 @@ impl<'a> Generator<'a> {
         } else {
             ""
         };
+        let mut params = self.params(f);
+        if self.callers.contains(&f.id) {
+            if !params.is_empty() {
+                params.push_str(", ");
+            }
+            params.push_str("__metaIsolation: isolated (any Actor)?");
+            if !protocol {
+                params.push_str(" = #isolation");
+            }
+        }
         let qualifier = if f.overrides { "override " } else { "" };
         let result = if f.result == Ty::UNIT {
             String::new()
@@ -225,13 +235,15 @@ impl<'a> Generator<'a> {
                     })
                     .collect::<Vec<_>>()
             ),
-            self.params(f)
+            params
         )
     }
 
     fn function(&mut self, f: &Function, w: &mut Writer) {
         w.open(self.signature(f, false));
+        self.forwards_isolation = self.callers.contains(&f.id);
         self.block(&f.pool, &f.body, w);
+        self.forwards_isolation = false;
         w.close();
     }
 

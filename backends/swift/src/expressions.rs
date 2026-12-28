@@ -37,7 +37,21 @@ impl<'a> Generator<'a> {
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
             Node::Closure(c) => self.closure(pool, c, expr.ty),
-            Node::FunctionRef(id) => self.function_name(self.module.function(id)),
+            Node::FunctionRef(id) => {
+                let f = self.module.function(id);
+                let name = self.function_name(f);
+                if !self.callers.contains(id) {
+                    return name;
+                }
+                // Taking a reference drops default arguments in Swift. Adapt
+                // the hidden isolation parameter back to the Meta signature.
+                let args = (0..f.params.len())
+                    .map(|i| format!("${i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let args = self.isolated_arguments(f, args);
+                format!("({{ {name}({args}) }} as {})", self.ty(&expr.ty))
+            }
             Node::WeakRead(id) => id.name(self.module).into_owned(),
             Node::Int(n) => format!("Int32({n})"),
             Node::Float(n) => format!("Double({n:?})"),
@@ -105,6 +119,7 @@ impl<'a> Generator<'a> {
                         .map(|r| format!("{}.", self.expr(pool, &pool.nodes[*r])))
                         .unwrap_or_default();
                     let params = self.arguments(pool, &pool.nodes[*args], &self.labels(f));
+                    let params = self.isolated_arguments(f, params);
                     let call = suspend(
                         format!("{prefix}{}({params})", self.function_name(f)),
                         *awaited,
@@ -203,6 +218,23 @@ impl<'a> Generator<'a> {
         }
     }
 
+    fn isolated_arguments(&self, f: &Function, args: String) -> String {
+        if !self.callers.contains(&f.id) {
+            return args;
+        }
+        let actor = if self.forwards_isolation {
+            "__metaIsolation"
+        } else {
+            "#isolation"
+        };
+        let separator = if args.is_empty() { "" } else { ", " };
+        if f.meta.external {
+            format!("isolation: {actor}{separator}{args}")
+        } else {
+            format!("{args}{separator}__metaIsolation: {actor}")
+        }
+    }
+
     fn closure(&mut self, pool: &ExprPool, closure: &Closure, ty: Ty) -> String {
         let TyKind::Function(sig) = self.module.kind(ty) else {
             unreachable!()
@@ -233,6 +265,7 @@ impl<'a> Generator<'a> {
             })
             .collect::<Vec<_>>();
         let mut w = Writer::new(4);
+        self.features.async_types |= sig.is_async;
         let effect = if sig.is_async { " async" } else { "" };
         w.line_fmt(format_args!(
             "{{ {captures}({}){effect} -> {} in",
@@ -240,7 +273,10 @@ impl<'a> Generator<'a> {
             self.ty(&sig.result())
         ));
         w.indent();
+        let outer = self.forwards_isolation;
+        self.forwards_isolation &= !sig.is_async;
         self.block(&closure.pool, &closure.body, &mut w);
+        self.forwards_isolation = outer;
         w.close();
         w.finish().trim_end().to_owned()
     }

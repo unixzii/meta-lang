@@ -36,11 +36,14 @@ pub fn validate_name(name: &Ident, meta: &Metadata, site: Site, arity: usize) ->
             check_options(
                 attr,
                 if site == Site::Function {
-                    &["module"]
+                    &["module", "isolation"]
                 } else {
                     &[]
                 },
             )?;
+            if option(attr, "isolation").is_some_and(|s| s != "caller") {
+                return Err(attr.value.span.error("expected isolation: caller"));
+            }
             if option(attr, "module").is_some_and(|m| !identifier(m)) {
                 return Err(attr.value.span.error("invalid Swift module name"));
             }

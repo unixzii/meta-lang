@@ -502,3 +502,41 @@ fn lower_async_functions_and_lazy_inline_arguments() {
         }
     }
 }
+
+#[test]
+fn task_handles_use_ordinary_generic_bindings() {
+    let p = Project::new(
+        r#"
+        import Concurrency
+        func make() -> Task<Unit> { return launch {} }
+        func forward() -> Task<Unit> { return make() }
+        func unrelated() {}
+        export async func run() {
+            let task = forward()
+            await task.value()
+            await task.value()
+        }
+        "#,
+    );
+    let swift = p.compile("swift").unwrap();
+    assert!(swift.contains("func forward(__metaIsolation: isolated"));
+    assert!(swift.contains("func unrelated()"));
+    assert!(swift.contains("launch(isolation: __metaIsolation"));
+    assert!(swift.contains("forward(__metaIsolation: #isolation)"));
+    assert!(swift.contains("any Task<Void>"));
+    let js = p.compile("js").unwrap();
+    assert_eq!(js.matches("await task.value()").count(), 2);
+    assert_eq!(js.matches("export function launch(").count(), 1);
+    let custom = Project::new("struct Task<T> { let result: T } func launch() {}");
+    for target in ["swift", "js"] {
+        assert!(!custom.compile(target).unwrap().contains("MetaRuntimeTask"));
+    }
+    reject_on_both(
+        "import Concurrency func f() { let t = launch { 1 } t.value() }",
+        "requires await",
+    );
+    reject_on_both(
+        "import Concurrency func f() { let t = launch { 1 } t.cancel() }",
+        "unknown method",
+    );
+}

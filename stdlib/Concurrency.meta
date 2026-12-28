@@ -1,0 +1,11 @@
+// Each handle represents one execution. Waiting again observes the same result.
+export interface Task<T> {
+    async func value() -> T
+}
+
+#if swift
+@native("launch", isolation: caller)
+#elseif js
+@native("launch")
+#endif
+external func launch<T>(action: async () -> T) -> Task<T>

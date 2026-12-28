@@ -2,6 +2,7 @@
 //! primary associated types; no wrapper is allocated for an interface upcast.
 mod emit;
 mod expressions;
+mod isolation;
 mod names;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +72,8 @@ impl Backend for Swift {
         let mut generator = Generator {
             module,
             aliases: BTreeMap::new(),
+            callers: isolation::callers(module)?,
+            forwards_isolation: false,
             type_names: BTreeMap::new(),
             features: Features::default(),
         };
@@ -81,6 +84,14 @@ impl Backend for Swift {
             w.line(format!("import {import}"));
         }
         w.blank();
+        if generator.features.async_types || module.functions().any(|f| f.is_async) {
+            w.line("#if !compiler(>=6.2)");
+            w.line("#error(\"Meta async code requires Swift 6.2 or newer\")");
+            w.line("#elseif !hasFeature(NonisolatedNonsendingByDefault)");
+            w.line("#error(\"Enable NonisolatedNonsendingByDefault for Meta async code\")");
+            w.line("#endif");
+            w.blank();
+        }
         if generator.features.result {
             w.line("public enum MetaRuntimeResult<Success, Failure> {");
             w.line("    case ok(Success)");
@@ -131,6 +142,7 @@ struct Features {
     upcasts: BTreeSet<String>,
     optional: bool,
     async_coalesce: bool,
+    async_types: bool,
     arithmetic: bool,
     text: bool,
     result: bool,
@@ -139,6 +151,8 @@ struct Features {
 struct Generator<'a> {
     module: &'a Module,
     aliases: BTreeMap<String, String>,
+    callers: BTreeSet<std::rc::Rc<FunctionId>>,
+    forwards_isolation: bool,
     type_names: BTreeMap<Ty, std::rc::Rc<str>>,
     features: Features,
 }
@@ -202,6 +216,7 @@ impl Generator<'_> {
             }
             TyKind::Param(n) => self.aliases.get(n).cloned().unwrap_or_else(|| ident(n)),
             TyKind::Function(sig) => {
+                self.features.async_types |= sig.is_async;
                 let args = sig
                     .params()
                     .iter()
