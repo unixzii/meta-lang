@@ -10,7 +10,7 @@ Use a directive at the beginning of its own line. The selectors `js` and `swift`
 come from backend registration. Nested branches are supported. There are no
 boolean operators or user-defined constants in this version.
 
-```swift
+```meta
 #if swift
 @native("Host.NativeView", storage: arc, construction: direct)
 #elseif js
@@ -111,7 +111,7 @@ Use `import Geometry` to work with points, sizes and rectangles. The
 Swift signatures use `CGPoint`, `CGSize` and `CGRect` directly. JavaScript
 exports immutable `Point`, `Size` and `Rect` records.
 
-```swift
+```meta
 import Geometry
 
 export func centeredFrame(center: Point, size: Size) -> Rect {

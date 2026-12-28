@@ -3,7 +3,7 @@
 Give a player one point for each letter in a word. Save this function in
 `Words.meta` at the root of the repository.
 
-```swift
+```meta
 export func points(word: String) -> Int32 {
     return word.scalarCount
 }
@@ -58,7 +58,7 @@ generating files. You can also [run the game from Swift](#run-the-game-from-swif
 Some turns are worth double. Give the caller a second parameter to say
 whether the bonus applies.
 
-```swift
+```meta
 export func score(word: String, bonus: Bool) -> Int32 {
     let base = points(word)
     var total: Int32 = base
@@ -118,7 +118,7 @@ search preserve the original sequence.
 To give a hint, reveal just the first scalar. Test for empty input before
 taking a slice.
 
-```swift
+```meta
 export func hint(word: String) -> String {
     if word.isEmpty { return "Pass" }
     return "Starts with " + word.sliceScalars(0, 1)
@@ -141,7 +141,7 @@ Slicing can take linear time. For a yes-or-no answer, use
 Keep the word and its score together so you can pass them to another
 function or return them as one value.
 
-```swift
+```meta
 export struct Play {
     let word: String
     let value: Int32
@@ -178,7 +178,7 @@ A player can skip a turn. Write `String?` to accept either a string or
 `null`. For a scoreboard, a skipped turn and an empty word can both earn
 zero points.
 
-```swift
+```meta
 export func pointsOrZero(input: String?) -> Int32 {
     let word = input ?? ""
     return points(word)
@@ -194,7 +194,7 @@ console.log(game.pointsOrZero(""));   // 0
 the two inputs differently, use `if let`. Inside the braces, `word` has
 type `String` and you can use its properties directly.
 
-```swift
+```meta
 export func preview(input: String?) -> String {
     if let word = input {
         if word.isEmpty { return "Empty word" }
@@ -221,7 +221,7 @@ valid play or a reason to show the player. Use an `enum` to name the
 possible reasons and `Result<Play, Problem>` to return one of the two
 outcomes.
 
-```swift
+```meta
 enum Problem {
     case skipped, empty, tooLong
 }
@@ -243,7 +243,7 @@ declarations because only Meta code needs to see these details.
 Use `switch` to get the value out. Each name in parentheses exists only
 in its own case.
 
-```swift
+```meta
 export func message(input: String?) -> String {
     switch checkPlay(input, false) {
         case ok(play):
@@ -277,7 +277,7 @@ when you don't need the reason.
 Add this import **at the top** of `Words.meta`. It loads the
 [standard collections](../stdlib/Collections.meta) embedded in the compiler.
 
-```swift
+```meta
 import Collections
 ```
 
@@ -286,7 +286,7 @@ import Collections
 Append the following functions at the end of the file. Keep the valid
 plays in order and skip the rejected ones.
 
-```swift
+```meta
 func accepted(words: List<String>) -> List<Play> {
     let plays = mutableListOf<Play>()
     for word in words {
@@ -324,7 +324,7 @@ same list while `add` changes its contents.
 To stop early, use `break` in the loop body outside a `switch`. When you
 need an index, use `while`. Here's how to average just the first few plays.
 
-```swift
+```meta
 func average(plays: List<Play>, limit: Int32) -> Float64 {
     let count = min(plays.size, limit)
     if count <= 0 { return 0.0 }
@@ -366,7 +366,7 @@ an explicit conversion.
 A function that takes a `List` can read it. A function that takes a
 `MutableList` can also write to it. Both can see the same storage.
 
-```swift
+```meta
 export func history() -> String {
     let words = mutableListOf("sun")
     let live: List<String> = words
@@ -392,7 +392,7 @@ and share any element objects. Mutable lists also support
 Use the word as the key and its number of appearances as the value.
 The first time you see a word, its count is absent.
 
-```swift
+```meta
 func frequencies(plays: List<Play>) -> Map<String, Int32> {
     let counts = mutableMapOf<String, Int32>()
     for play in plays {
@@ -446,7 +446,7 @@ player sees the new total.
 First, describe what a scoreboard needs to know about a contestant.
 An `interface` lists the properties and methods its users can rely on.
 
-```swift
+```meta
 export interface Scored {
     let name: String
     func tally() -> Int32
@@ -457,7 +457,7 @@ A player implements `Scored` by naming it after the colon and providing
 both members. Keep the running total private so callers can change it only
 by submitting a valid word.
 
-```swift
+```meta
 export class Player: Scored {
     let name: String
     private var total: Int32 = 0
@@ -509,7 +509,7 @@ of the public API.
 In Meta, construct a player with `Player("Ada")`. Assign it to a variable
 of type `Scored` to limit which operations are available there.
 
-```swift
+```meta
 export func scoreboard() -> Int32 {
     let player = Player("Ada")
     let row: Scored = player
@@ -542,7 +542,7 @@ is empty. The algorithm is the same for words and scores. Give the
 element type a name, `T`, and put it in angle brackets after the function
 name.
 
-```swift
+```meta
 func firstOr<T>(items: List<T>, fallback: T) -> T {
     return items.getOrNull(0) ?? fallback
 }
@@ -571,7 +571,7 @@ A function taking two `Scored` arguments could compare their totals, but
 returning a `Scored` would hide `submit`. Use `T: Scored` to require the
 operations you need while preserving the caller's type.
 
-```swift
+```meta
 func leader<T: Scored>(a: T, b: T) -> T {
     if b.tally() > a.tally() { return b }
     return a
