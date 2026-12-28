@@ -88,7 +88,12 @@ impl<'a> Generator<'a> {
                 .filter(|f| f.emitted() && !f.is_init())
             {
                 w.blank();
-                w.open_fmt(format_args!("{}({})", self.method(f), params(f)));
+                w.open_fmt(format_args!(
+                    "{}{}({})",
+                    async_prefix(f.is_async),
+                    self.method(f),
+                    params(f)
+                ));
                 self.check_params(f, &mut w);
                 self.block(&f.pool, &f.body, &mut w);
                 w.close();
@@ -98,8 +103,9 @@ impl<'a> Generator<'a> {
         }
         for f in self.module.functions.values().filter(|f| f.emitted()) {
             w.open_fmt(format_args!(
-                "{}function {}({})",
+                "{}{}function {}({})",
                 export(&f.meta),
+                async_prefix(f.is_async),
                 f.id.name,
                 params(f)
             ));

@@ -1,5 +1,13 @@
 use super::*;
 
+fn suspend(call: String, awaited: bool) -> String {
+    if awaited {
+        format!("(await {call})")
+    } else {
+        call
+    }
+}
+
 impl<'a> Generator<'a> {
     /// Most leaf references can point straight into the session's symbol table.
     pub fn operand(&mut self, pool: &ExprPool, expr: &Expr) -> std::borrow::Cow<'a, str> {
@@ -82,12 +90,12 @@ impl<'a> Generator<'a> {
                 receiver,
                 args,
                 types,
-                ..
+                awaited,
             } => match target {
                 Target::Indirect => {
                     let callee = self.expr(pool, &pool.nodes[receiver.unwrap()]);
                     let values = self.arguments(pool, &pool.nodes[*args], &[]);
-                    format!("({callee})({values})")
+                    suspend(format!("({callee})({values})"), *awaited)
                 }
                 Target::Construct => self.construct(pool, &expr.ty, &pool.nodes[*args]),
                 Target::Function(id) => {
@@ -97,7 +105,10 @@ impl<'a> Generator<'a> {
                         .map(|r| format!("{}.", self.expr(pool, &pool.nodes[*r])))
                         .unwrap_or_default();
                     let params = self.arguments(pool, &pool.nodes[*args], &self.labels(f));
-                    let call = format!("{prefix}{}({params})", self.function_name(f));
+                    let call = suspend(
+                        format!("{prefix}{}({params})", self.function_name(f)),
+                        *awaited,
+                    );
                     let generics = id
                         .owner
                         .as_ref()
@@ -148,6 +159,21 @@ impl<'a> Generator<'a> {
             Node::Binary(op, lhs, rhs) => {
                 let l = self.operand(pool, &pool.nodes[*lhs]);
                 let r = self.operand(pool, &pool.nodes[*rhs]);
+                // Swift's lazy operators use synchronous autoclosures. Keep
+                // suspension inside the selected branch, including inline scopes.
+                if matches!(op, Binary::And | Binary::Or | Binary::Coalesce)
+                    && pool.suspends(&pool.nodes[*rhs])
+                {
+                    return match op {
+                        Binary::And => format!("({l} ? {r} : false)"),
+                        Binary::Or => format!("({l} ? true : {r})"),
+                        Binary::Coalesce => {
+                            self.features.async_coalesce = true;
+                            format!("(await __metaCoalesce({l}, {{ {r} }}))")
+                        }
+                        _ => unreachable!(),
+                    };
+                }
                 self.binary(*op, &pool.nodes[*lhs].ty, &l, &r)
             }
             Node::Scope(bindings, body) => {
@@ -207,8 +233,9 @@ impl<'a> Generator<'a> {
             })
             .collect::<Vec<_>>();
         let mut w = Writer::new(4);
+        let effect = if sig.is_async { " async" } else { "" };
         w.line_fmt(format_args!(
-            "{{ {captures}({}) -> {} in",
+            "{{ {captures}({}){effect} -> {} in",
             params.join(", "),
             self.ty(&sig.result())
         ));

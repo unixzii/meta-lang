@@ -88,6 +88,10 @@ impl Backend for Swift {
             w.line("}");
             w.blank();
         }
+        if generator.features.async_coalesce {
+            w.line(include_str!("runtime/AsyncCoalesce.swift"));
+            w.blank();
+        }
         if generator.features.optional {
             w.line(include_str!("runtime/Optional.swift"));
             w.blank();
@@ -126,6 +130,7 @@ impl Backend for Swift {
 struct Features {
     upcasts: BTreeSet<String>,
     optional: bool,
+    async_coalesce: bool,
     arithmetic: bool,
     text: bool,
     result: bool,
@@ -202,7 +207,12 @@ impl Generator<'_> {
                     .iter()
                     .map(|t| self.parameter_type(t))
                     .collect::<Vec<_>>();
-                format!("({}) -> {}", args.join(", "), self.ty(&sig.result()))
+                let effect = if sig.is_async { " async" } else { "" };
+                format!(
+                    "({}){effect} -> {}",
+                    args.join(", "),
+                    self.ty(&sig.result())
+                )
             }
             TyKind::Optional(inner) => {
                 let t = self.ty(&inner);

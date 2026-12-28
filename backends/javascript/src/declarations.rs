@@ -1,6 +1,15 @@
 use super::*;
 
 impl Generator<'_> {
+    fn return_type(&mut self, ty: Ty, is_async: bool) -> String {
+        let result = self.ts(&ty);
+        if is_async {
+            format!("Promise<{result}>")
+        } else {
+            result
+        }
+    }
+
     fn ts(&mut self, ty: &Ty) -> String {
         match self.module.kind(*ty) {
             TyKind::Unit => "void".into(),
@@ -19,7 +28,11 @@ impl Generator<'_> {
                     .enumerate()
                     .map(|(i, ty)| format!("arg{i}: {}", self.ts(ty)))
                     .collect::<Vec<_>>();
-                format!("(({}) => {})", params.join(", "), self.ts(&sig.result()))
+                format!(
+                    "(({}) => {})",
+                    params.join(", "),
+                    self.return_type(sig.result(), sig.is_async)
+                )
             }
             TyKind::Optional(inner) => format!("{} | null", self.ts(&inner)),
             TyKind::Result(ok, err) => {
@@ -113,7 +126,7 @@ impl Generator<'_> {
                     access(&f.meta),
                     self.method(f),
                     self.ts_params(f),
-                    self.ts(&f.result)
+                    self.return_type(f.result, f.is_async)
                 ));
             }
             w.close();
@@ -133,7 +146,7 @@ impl Generator<'_> {
                         .collect::<Vec<_>>()
                 ),
                 self.ts_params(f),
-                self.ts(&f.result)
+                self.return_type(f.result, f.is_async)
             ));
         }
         w.finish()

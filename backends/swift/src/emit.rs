@@ -197,6 +197,12 @@ impl<'a> Generator<'a> {
 
     fn signature(&mut self, f: &Function, protocol: bool) -> String {
         let prefix = if protocol { "" } else { access(&f.meta) };
+        let effect = if f.is_async { " async" } else { "" };
+        let isolation = if f.is_async {
+            "nonisolated(nonsending) "
+        } else {
+            ""
+        };
         let qualifier = if f.overrides { "override " } else { "" };
         let result = if f.result == Ty::UNIT {
             String::new()
@@ -204,7 +210,7 @@ impl<'a> Generator<'a> {
             format!(" -> {}", self.ty(&f.result))
         };
         format!(
-            "{prefix}{qualifier}func {}{}({}){result}",
+            "{prefix}{qualifier}{isolation}func {}{}({}){effect}{result}",
             self.function_name(f),
             generic_list(
                 &f.generics

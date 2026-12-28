@@ -476,3 +476,29 @@ fn await_is_explicit_and_local_to_the_enclosing_callable() {
         p.compile(target).unwrap();
     }
 }
+
+#[test]
+fn lower_async_functions_and_lazy_inline_arguments() {
+    let p = Project::new(
+        r#"
+        @native("fetch") external async func load() -> Int32
+        inline func twice(x: Int32) -> Int32 { return x + x }
+        export async func run(cached: Int32?, op: async (Int32) -> Int32) -> Int32 {
+            let value = cached ?? twice(await load())
+            return await op(value)
+        }
+        "#,
+    );
+    for target in ["swift", "js"] {
+        let generated = p.compile(target).unwrap();
+        assert_eq!(generated.matches("await fetch()").count(), 1, "{generated}");
+        assert!(!generated.contains("twice("));
+        if target == "swift" {
+            assert!(generated.contains("await __metaCoalesce(cached,"));
+            assert!(generated.contains("nonisolated(nonsending) func run"));
+        } else {
+            assert!(generated.contains("export async function run"));
+            assert!(generated.contains("cached ??"));
+        }
+    }
+}

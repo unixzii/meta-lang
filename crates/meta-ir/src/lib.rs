@@ -201,6 +201,33 @@ pub struct ExprPool {
     pub needs_inline: bool,
 }
 
+impl ExprPool {
+    /// Does evaluating this expression suspend? A closure body runs later,
+    /// but its capture initializers are evaluated in the enclosing scope.
+    pub fn suspends(&self, expr: &Expr) -> bool {
+        let child = |id| self.suspends(&self.nodes[id]);
+        match &expr.node {
+            Node::Call {
+                awaited,
+                receiver,
+                args,
+                ..
+            } => {
+                *awaited
+                    || receiver.is_some_and(child)
+                    || self.nodes[*args].iter().any(|arg| self.suspends(arg))
+            }
+            Node::Closure(c) => c.captures.iter().any(|entry| child(entry.value)),
+            Node::Unary(_, id) | Node::Coerce(id) | Node::Field { receiver: id, .. } => child(*id),
+            Node::Binary(_, lhs, rhs) => child(*lhs) || child(*rhs),
+            Node::Scope(bindings, body) => {
+                bindings.iter().any(|(_, arg)| self.suspends(arg)) || child(*body)
+            }
+            _ => false,
+        }
+    }
+}
+
 pub type Block = Vec<Stmt>;
 
 #[derive(Clone, Debug)]

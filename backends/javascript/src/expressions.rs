@@ -22,7 +22,7 @@ impl<'a> Generator<'a> {
 
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
-            Node::Closure(c) => self.closure(pool, c),
+            Node::Closure(c) => self.closure(pool, c, expr.ty),
             Node::WeakRead(id) => format!("({}?.deref() ?? null)", id.name(self.module)),
             Node::FunctionRef(id) => symbol(&self.module.function(id).meta, &id.name),
             Node::Int(n) => n.to_string(),
@@ -50,6 +50,7 @@ impl<'a> Generator<'a> {
                 )
             }
             Node::Call {
+                awaited,
                 target,
                 receiver,
                 args,
@@ -57,7 +58,7 @@ impl<'a> Generator<'a> {
             } => {
                 let recv = receiver.as_ref().map(|r| self.expr(pool, &pool.nodes[*r]));
                 let args = self.args(pool, &pool.nodes[*args]);
-                match target {
+                let call = match target {
                     Target::Indirect => format!("(0, {})({args})", recv.unwrap()),
                     Target::Construct => {
                         format!("new {}({args})", self.type_name(self.module.name(expr.ty)))
@@ -71,6 +72,11 @@ impl<'a> Generator<'a> {
                         }
                     }
                     Target::Builtin(op) => self.builtin(*op, recv.unwrap_or_default(), args),
+                };
+                if *awaited {
+                    format!("(await {call})")
+                } else {
+                    call
                 }
             }
             Node::Unary(op, arg) => {
@@ -105,14 +111,21 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn closure(&mut self, pool: &ExprPool, closure: &Closure) -> String {
+    fn closure(&mut self, pool: &ExprPool, closure: &Closure, ty: Ty) -> String {
+        let TyKind::Function(sig) = self.module.kind(ty) else {
+            unreachable!()
+        };
         let params = closure
             .params
             .iter()
             .map(|&n| escaped(&self.module.symbols[n]))
             .collect::<Vec<_>>();
         let mut w = Writer::new(2);
-        w.open_fmt(format_args!("({}) =>", params.join(", ")));
+        w.open_fmt(format_args!(
+            "{}({}) =>",
+            async_prefix(sig.is_async),
+            params.join(", ")
+        ));
         self.block(&closure.pool, &closure.body, &mut w);
         w.close();
         let body = w.finish();

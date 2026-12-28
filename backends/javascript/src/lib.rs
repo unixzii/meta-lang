@@ -134,6 +134,10 @@ fn validate_name(name: &Ident, meta: &Metadata, site: Site, _: usize) -> Result<
     Ok(())
 }
 
+fn async_prefix(is_async: bool) -> &'static str {
+    if is_async { "async " } else { "" }
+}
+
 fn reserved(name: &str) -> bool {
     matches!(
         name,
@@ -160,6 +164,7 @@ fn reserved(name: &str) -> bool {
             | "with"
             | "const"
             | "function"
+            | "Promise"
             | "Object"
             | "Array"
             | "Error"
