@@ -146,7 +146,9 @@ impl<'a> Generator<'a> {
                     }
                     value
                 }
-                Target::Construct => self.construct(pool, &expr.ty, &pool.nodes[*args]),
+                Target::Construct(index) => {
+                    self.construct(pool, &expr.ty, *index, &pool.nodes[*args])
+                }
                 Target::Function(id) => {
                     let f = self.module.function(id);
                     let prefix = receiver
@@ -352,10 +354,14 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn construct(&mut self, pool: &ExprPool, ty: &Ty, args: &[Expr]) -> String {
+    fn construct(&mut self, pool: &ExprPool, ty: &Ty, index: usize, args: &[Expr]) -> String {
         let data = &self.module.types[self.module.name(*ty)];
         use std::fmt::Write;
-        let labels = data.constructor().map(|f| self.labels(f));
+        let labels = data
+            .methods
+            .overloads(INIT)
+            .get(index)
+            .map(|f| self.labels(f));
         let mut result = String::with_capacity(32 + args.len() * 20);
         write!(result, "{}(", self.ty(ty)).unwrap();
         for (i, arg) in args.iter().enumerate() {

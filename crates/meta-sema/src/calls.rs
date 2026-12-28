@@ -527,7 +527,7 @@ impl Checker<'_> {
         Ok(self.invoke(
             span,
             self.module.tcx.substitute(data.ty, &subst),
-            Target::Construct,
+            Target::Construct(0),
             None,
             args,
             vec![],

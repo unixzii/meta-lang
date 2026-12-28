@@ -22,7 +22,7 @@ pub struct Module {
     pub tcx: std::rc::Rc<TypeContext>,
     pub symbols: Interner,
     pub types: BTreeMap<String, Nominal>,
-    pub functions: BTreeMap<String, Function>,
+    pub functions: Functions,
 }
 
 impl Module {
@@ -54,8 +54,8 @@ impl Module {
 
     pub fn function(&self, id: &FunctionId) -> &Function {
         match &id.owner {
-            Some(owner) => &self.types[owner].methods[&id.name],
-            None => &self.functions[&id.name],
+            Some(owner) => &self.types[owner].methods.overloads(&id.name)[id.index],
+            None => &self.functions.overloads(&id.name)[id.index],
         }
     }
 
@@ -107,8 +107,8 @@ pub enum Kind {
 
 #[derive(Debug)]
 pub struct Nominal {
-    /// Shared by field and super initializers, which only admit pure expressions.
-    pub initializers: ExprPool,
+    /// One plan per initializer, including the implicit zero-argument init.
+    pub initializers: Vec<Initialization>,
     pub ty: Ty,
     pub name: Ident,
     pub generics: Vec<String>,
@@ -120,7 +120,7 @@ pub struct Nominal {
     pub cases: Vec<EnumCase>,
     /// Declaration order is also the order of memberwise constructor arguments.
     pub fields: Vec<Field>,
-    pub methods: BTreeMap<String, Function>,
+    pub methods: Functions,
     pub operators: BTreeMap<Operator, Vec<OperatorBinding>>,
 }
 
@@ -167,7 +167,13 @@ pub struct Field {
     pub meta: Metadata,
     pub ty: Ty,
     pub mutable: bool,
-    pub initial: Option<Expr>,
+}
+
+#[derive(Debug, Default)]
+pub struct Initialization {
+    pub pool: ExprPool,
+    pub fields: Vec<Expr>,
+    pub super_call: Option<(Rc<FunctionId>, Vec<Expr>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -180,6 +186,66 @@ pub struct Param {
 pub struct FunctionId {
     pub owner: Option<String>,
     pub name: String,
+    /// Position in the declaring scope's overload set. Never used for ranking.
+    pub index: usize,
+}
+
+/// Keep the whole overload set available until the call site is typed.
+#[derive(Debug, Default)]
+pub struct Functions(BTreeMap<String, Vec<Function>>);
+
+impl Functions {
+    pub fn insert(&mut self, mut f: Function) {
+        let group = self.0.entry(f.id.name.clone()).or_default();
+        Rc::make_mut(&mut f.id).index = group.len();
+        group.push(f);
+    }
+
+    pub fn overloads(&self, name: &str) -> &[Function] {
+        self.0.get(name).map(Vec::as_slice).unwrap_or_default()
+    }
+
+    pub fn groups(&self) -> impl Iterator<Item = &[Function]> {
+        self.0.values().map(Vec::as_slice)
+    }
+
+    pub fn contains_key(&self, name: &str) -> bool {
+        self.0.contains_key(name)
+    }
+
+    pub fn get(&self, name: &str) -> Option<&Function> {
+        match self.overloads(name) {
+            [only] => Some(only),
+            _ => None,
+        }
+    }
+
+    pub fn declaration(&self, name: &str, span: Span) -> &Function {
+        self.overloads(name)
+            .iter()
+            .find(|f| f.name.span == span)
+            .expect("collected declaration")
+    }
+
+    pub fn definition_mut(&mut self, id: &FunctionId) -> &mut Function {
+        &mut self.0.get_mut(&id.name).unwrap()[id.index]
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &Function> {
+        self.0.values().flatten()
+    }
+
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Function> {
+        self.0.values_mut().flatten()
+    }
+}
+
+impl std::ops::Index<&str> for Functions {
+    type Output = Function;
+
+    fn index(&self, name: &str) -> &Self::Output {
+        self.get(name).expect("expected a single function")
+    }
 }
 
 /// Internal constructor identity, independent of the surface keyword.
@@ -200,7 +266,6 @@ pub struct Function {
     pub overrides: bool,
     pub params: Vec<Param>,
     pub result: Ty,
-    pub super_args: Option<Vec<Expr>>,
     pub body: Block,
 }
 
@@ -430,7 +495,7 @@ pub enum Target {
     /// The receiver evaluates to a function value.
     Indirect,
     Function(Rc<FunctionId>),
-    Construct,
+    Construct(usize),
     /// Index in the result type’s declaration-ordered case table.
     Case(usize),
     Builtin(Builtin),

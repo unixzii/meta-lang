@@ -77,21 +77,19 @@ impl<'a> Generator<'a> {
                     w.line_fmt(format_args!("{};", member(&field.meta, &field.name.text)));
                 }
                 let init = data.constructor();
+                let plan = &data.initializers[0];
                 w.open_fmt(format_args!(
                     "constructor({})",
                     init.map(params).unwrap_or_default()
                 ));
                 if let Some(f) = init {
                     self.check_params(f, &mut w);
-                    if let Some(args) = &f.super_args {
-                        w.line_fmt(format_args!(
-                            "super({});",
-                            self.args(&data.initializers, args)
-                        ));
+                    if let Some((_, args)) = &plan.super_call {
+                        w.line_fmt(format_args!("super({});", self.args(&plan.pool, args)));
                     }
                 }
-                for field in &data.fields {
-                    let value = self.expr(&data.initializers, field.initial.as_ref().unwrap());
+                for (field, expr) in data.fields.iter().zip(&plan.fields) {
+                    let value = self.expr(&plan.pool, expr);
                     w.line_fmt(format_args!(
                         "this.{} = {value};",
                         member(&field.meta, &field.name.text)

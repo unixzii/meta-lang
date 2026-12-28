@@ -87,7 +87,7 @@ impl<'a> Generator<'a> {
                         };
                         format!("{name}.{}{suffix}", case.name.text)
                     }
-                    Target::Construct => {
+                    Target::Construct(_) => {
                         format!("new {}({args})", self.type_name(self.module.name(expr.ty)))
                     }
                     Target::Function(id) => {

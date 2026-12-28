@@ -154,7 +154,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         module.types.insert(
             name.text.clone(),
             Nominal {
-                initializers: ExprPool::default(),
+                initializers: Vec::new(),
                 ty: module.tcx.named(def, type_params.as_slice()),
                 type_params,
                 name,
@@ -169,7 +169,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                     .map(|p| module.symbols[p.name.symbol].to_owned())
                     .collect(),
                 fields: Vec::new(),
-                methods: BTreeMap::new(),
+                methods: Functions::default(),
                 operators: BTreeMap::new(),
             },
         );
@@ -192,7 +192,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         match &item.kind {
             ItemKind::Function(decl) => {
                 let f = signature(&module, item, decl, None, target)?;
-                module.functions.insert(name.to_owned(), f);
+                module.functions.insert(f);
             }
             ItemKind::Nominal(decl) => {
                 let owner = &module.types[name];
@@ -232,7 +232,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                 owner.interfaces = interfaces;
                 let owner = &module.types[name];
                 let mut fields = Vec::new();
-                let mut methods = BTreeMap::new();
+                let mut methods = Functions::default();
                 let mut members = BTreeSet::new();
                 for field in &decl.fields {
                     let meta = metadata(
@@ -274,7 +274,6 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         meta,
                         mutable: field.mutable,
                         ty,
-                        initial: None,
                     });
                 }
                 for method in &decl.methods {
@@ -285,7 +284,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         return Err(method.name.span.error("duplicate member"));
                     }
                     let f = signature(&module, method, decl, Some(owner), target)?;
-                    methods.insert(f.id.name.clone(), f);
+                    methods.insert(f);
                 }
                 let owner = module.types.get_mut(name).unwrap();
                 owner.fields = fields;
@@ -442,6 +441,7 @@ fn signature(
         }
     }
     let id = FunctionId {
+        index: 0,
         owner: owner.map(|t| t.name.text.clone()),
         name: if decl.initializer {
             INIT.to_owned()
@@ -463,7 +463,6 @@ fn signature(
         variadic: decl.variadic,
         params,
         result,
-        super_args: None,
         body: Vec::new(),
     })
 }

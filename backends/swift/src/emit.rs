@@ -129,7 +129,13 @@ impl<'a> Generator<'a> {
                     if !data.fields.is_empty() {
                         w.blank();
                     }
-                    self.initializer(data, &mut w);
+                    if data.methods.contains_key(INIT) {
+                        for init in data.methods.overloads(INIT) {
+                            self.initializer(data, Some(init), &mut w);
+                        }
+                    } else {
+                        self.initializer(data, None, &mut w);
+                    }
                     for method in data
                         .methods
                         .values()
@@ -150,12 +156,8 @@ impl<'a> Generator<'a> {
         w.finish()
     }
 
-    fn initializer(&mut self, data: &Nominal, w: &mut Writer) {
-        let init = data.constructor();
-        let parent = data
-            .base
-            .as_ref()
-            .and_then(|b| self.module.types[b].constructor());
+    fn initializer(&mut self, data: &Nominal, init: Option<&Function>, w: &mut Writer) {
+        let plan = data.initializers.get(init.map_or(0, |f| f.id.index));
         let params = if let Some(f) = init {
             self.params(f)
         } else if data.kind == Kind::Struct {
@@ -167,34 +169,39 @@ impl<'a> Generator<'a> {
         } else {
             String::new()
         };
-        let override_init = match (init, parent) {
-            (Some(f), Some(base))
-                if self.labels(f) == self.labels(base)
-                    && f.params
-                        .iter()
-                        .map(|p| &p.ty)
-                        .eq(base.params.iter().map(|p| &p.ty)) =>
-            {
-                "override "
-            }
-            _ => "",
-        };
+        let overrides = init.is_some_and(|f| {
+            data.base.as_ref().is_some_and(|b| {
+                self.module.types[b]
+                    .methods
+                    .overloads(INIT)
+                    .iter()
+                    .any(|base| {
+                        self.labels(f) == self.labels(base)
+                            && f.params
+                                .iter()
+                                .map(|p| p.ty)
+                                .eq(base.params.iter().map(|p| p.ty))
+                    })
+            })
+        });
+        let override_init = if overrides { "override " } else { "" };
         let visibility = access(init.map_or(&data.meta, |f| &f.meta));
         w.open_fmt(format_args!("{visibility}{override_init}init({params})"));
-        for field in &data.fields {
+        for (i, field) in data.fields.iter().enumerate() {
             let name = ident(&field.name.text);
-            let value = field
-                .initial
-                .as_ref()
-                .map(|v| self.expr(&data.initializers, v))
+            let value = plan
+                .map(|p| self.expr(&p.pool, &p.fields[i]))
                 .unwrap_or_else(|| name.clone());
             w.line_fmt(format_args!("self.{name} = {value}"));
         }
         if let Some(f) = init {
-            if let (Some(args), Some(base)) = (&f.super_args, parent) {
+            if let Some(plan) = plan
+                && let Some((id, args)) = &plan.super_call
+            {
+                let labels = self.labels(self.module.function(id));
                 w.line_fmt(format_args!(
                     "super.init({})",
-                    self.arguments(&data.initializers, args, &self.labels(base))
+                    self.arguments(&plan.pool, args, &labels)
                 ));
             }
             self.block(&f.pool, &f.body, w);

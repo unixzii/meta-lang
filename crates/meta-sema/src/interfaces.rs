@@ -55,7 +55,8 @@ pub fn validate(module: &Module) -> Result<()> {
                     }
                 }
             }
-            for (n, method) in &parent.methods {
+            for method in parent.methods.values() {
+                let n = &method.id.name;
                 if ty.kind == Kind::Interface {
                     if ty.field(n).is_some() || ty.methods.contains_key(n) || !members.insert(n) {
                         return Err(span.error(format!("ambiguous inherited requirement '{n}'")));

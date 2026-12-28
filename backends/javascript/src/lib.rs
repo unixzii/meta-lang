@@ -66,9 +66,9 @@ fn header(module: &Module, declarations: bool) -> String {
     for (id, meta) in module.types.iter().map(|(n, t)| (n, &t.meta)).chain(
         module
             .functions
-            .iter()
+            .values()
             .filter(|_| !declarations)
-            .map(|(n, f)| (n, &f.meta)),
+            .map(|f| (&f.id.name, &f.meta)),
     ) {
         if let Some(attr) = &meta.native
             && let Some(path) = option(attr, "module")

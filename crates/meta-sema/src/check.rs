@@ -19,10 +19,12 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
         let name = &module.symbols[item.name.symbol];
         match &item.kind {
             ItemKind::Function(decl) => {
-                let mut ctx = Checker::new(module, &item.tree, None, Some(&module.functions[name]));
+                let sig = module.functions.declaration(name, item.name.span);
+                let id = sig.id.clone();
+                let mut ctx = Checker::new(module, &item.tree, None, Some(sig));
                 let body = ctx.function(decl)?;
                 let pool = ctx.pool.into_inner();
-                let f = module.functions.get_mut(name).unwrap();
+                let f = module.functions.definition_mut(&id);
                 f.body = body;
                 f.pool = pool;
             }
@@ -31,65 +33,10 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
                 if data.kind == Kind::Interface {
                     continue;
                 }
-                let mut initializers = ExprPool::default();
-                let mut fields = Vec::new();
-                let mut super_args = None;
-                let mut init_offset = 0;
-                if data.kind == Kind::Class {
-                    let mut ctx = Checker::new(module, &item.tree, Some(data), data.constructor());
-                    ctx.initializing = true;
-                    let init = decl.methods.iter().find_map(|item| match &item.kind {
-                        ItemKind::Function(f) if f.initializer => Some(f),
-                        _ => None,
-                    });
-                    if let Some(args) = init.and_then(|f| f.super_args.as_ref()) {
-                        let args = &item.tree.arguments[*args];
-                        let parent = &module.types[data.base.as_ref().unwrap()];
-                        let constructor = parent.constructor().unwrap();
-                        ctx.simple(args.iter().map(|a| &a.value))?;
-                        super_args = Some(ctx.arguments(
-                            args,
-                            &constructor.params,
-                            &Substitution::new(),
-                            item.name.span,
-                        )?);
-                    }
-                    let body = init
-                        .and_then(|f| f.body.map(|id| &item.tree.statements[id]))
-                        .unwrap_or_default();
-                    // Move initializations into the IR's field list. Backends can then
-                    // satisfy either Swift's pre-super or JavaScript's post-super rule.
-                    for (syntax, field) in decl.fields.iter().zip(&data.fields) {
-                        let expr = match &syntax.initial {
-                            Some(expr) => expr,
-                            None => {
-                                let Some(ast::Stmt {
-                                    kind:
-                                        S::Assign {
-                                            target,
-                                            value,
-                                            op: None,
-                                        },
-                                    ..
-                                }) = body.get(init_offset)
-                                else {
-                                    return Err(field.name.span.error("field needs an initializer or a leading assignment in init"));
-                                };
-                                if !matches!(&item.tree.exprs[*target].kind, E::Member(obj, n) if matches!(item.tree.exprs[*obj].kind, E::This) && module.symbols[n.symbol] == field.name.text)
-                                {
-                                    return Err(item.tree.exprs[*target].span.error(format!(
-                                        "expected initialization of 'this.{}' in declaration order",
-                                        field.name.text
-                                    )));
-                                }
-                                init_offset += 1;
-                                value
-                            }
-                        };
-                        ctx.simple([expr])?;
-                        fields.push(ctx.expected(expr, &field.ty)?);
-                    }
-                    initializers = ctx.pool.into_inner();
+                let mut initializers = Vec::new();
+                if data.kind == Kind::Class && !data.methods.contains_key(INIT) {
+                    let ctx = Checker::new(module, &item.tree, Some(data), None);
+                    initializers.push(ctx.initialization(data, decl, None)?.0);
                 }
                 let mut methods = Vec::new();
                 for method in &decl.methods {
@@ -101,28 +48,26 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
                     } else {
                         &module.symbols[method.name.symbol]
                     };
-                    let sig = &data.methods[key];
+                    let sig = data.methods.declaration(key, method.name.span);
                     let mut ctx = Checker::new(module, &item.tree, Some(data), Some(sig));
                     let body = if f.initializer {
+                        let (plan, init_offset) =
+                            Checker::new(module, &item.tree, Some(data), Some(sig))
+                                .initialization(data, decl, Some(f))?;
+                        initializers.push(plan);
                         ctx.initializing = true;
                         ctx.block(&item.tree.statements[f.body.unwrap()][init_offset..])?
                     } else {
                         ctx.function(f)?
                     };
-                    methods.push((key, body, ctx.pool.into_inner()));
+                    methods.push((sig.id.clone(), body, ctx.pool.into_inner()));
                 }
                 let data = module.types.get_mut(name).unwrap();
                 data.initializers = initializers;
-                for (field, initial) in data.fields.iter_mut().zip(fields) {
-                    field.initial = Some(initial);
-                }
-                for (key, body, pool) in methods {
-                    let f = data.methods.get_mut(key).unwrap();
+                for (id, body, pool) in methods {
+                    let f = data.methods.definition_mut(&id);
                     f.pool = pool;
                     f.body = body;
-                    if f.is_init() {
-                        f.super_args = super_args.take();
-                    }
                 }
             }
             ItemKind::Enum(_) => {}
@@ -228,6 +173,70 @@ impl<'a> Checker<'a> {
             return Err(f.name.span.error("not all paths return a value"));
         }
         Ok(body)
+    }
+
+    // Each initializer has its own parameters and leading assignments. Keep
+    // these expressions separate from the body so hosts can place them on
+    // the appropriate side of super initialization.
+    fn initialization(
+        mut self,
+        data: &Nominal,
+        decl: &ast::Nominal,
+        init: Option<&ast::Function>,
+    ) -> Result<(Initialization, usize)> {
+        self.initializing = true;
+        let mut plan = Initialization::default();
+        if let Some(args) = init.and_then(|f| f.super_args.as_ref()) {
+            let args = &self.tree.arguments[*args];
+            let parent = &self.module.types[data.base.as_ref().unwrap()];
+            let constructor = parent.constructor().unwrap();
+            self.simple(args.iter().map(|a| &a.value))?;
+            let values = self.arguments(
+                args,
+                &constructor.params,
+                &Substitution::new(),
+                data.name.span,
+            )?;
+            plan.super_call = Some((constructor.id.clone(), values));
+        }
+        let body = init
+            .and_then(|f| f.body.map(|id| &self.tree.statements[id]))
+            .unwrap_or_default();
+        let mut offset = 0;
+        for (syntax, field) in decl.fields.iter().zip(&data.fields) {
+            let expr = if let Some(expr) = &syntax.initial {
+                expr
+            } else {
+                let Some(ast::Stmt {
+                    kind:
+                        S::Assign {
+                            target,
+                            value,
+                            op: None,
+                        },
+                    ..
+                }) = body.get(offset)
+                else {
+                    return Err(field
+                        .name
+                        .span
+                        .error("field needs an initializer or a leading assignment in init"));
+                };
+                if !matches!(&self.tree.exprs[*target].kind, E::Member(obj, n) if matches!(self.tree.exprs[*obj].kind, E::This) && self.module.symbols[n.symbol] == field.name.text)
+                {
+                    return Err(self.tree.exprs[*target].span.error(format!(
+                        "expected initialization of 'this.{}' in declaration order",
+                        field.name.text
+                    )));
+                }
+                offset += 1;
+                value
+            };
+            self.simple([expr])?;
+            plan.fields.push(self.expected(expr, &field.ty)?);
+        }
+        plan.pool = self.pool.into_inner();
+        Ok((plan, offset))
     }
 
     fn value_constructor(&self, callee: &ast::ExprId) -> bool {
