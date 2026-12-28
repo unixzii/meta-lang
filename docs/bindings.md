@@ -38,6 +38,53 @@ Use `#if` in the bindings or library implementation wherever possible. Building
 one target cannot establish that other targets provide the same API. Test all
 promised targets.
 
+## Exporting overloads
+
+Swift clients call overloaded functions, methods and initializers by their
+source names. JavaScript exports share a name when the argument counts
+differ or at least one argument position has disjoint runtime types. For
+example, `describe(42)` and `describe("42")` can use a single entry point.
+TypeScript declarations list each exported signature separately.
+
+JavaScript represents both `Int32` and `Float64` as numbers. Use
+`@jsName` on one or both declarations to separate the host entry points.
+The name only affects the JavaScript and TypeScript API.
+
+```meta
+export func numberKind(value: Int32) -> String { return "integer" }
+
+@jsName("decimalKind")
+export func numberKind(value: Float64) -> String { return "decimal" }
+
+export class Amount {
+    let label: String
+    init(value: Int32) { this.label = "integer" }
+
+    @jsName("fromDecimal")
+    init(value: Float64) { this.label = "decimal" }
+}
+```
+
+```js
+import { Amount, numberKind, decimalKind } from "./Amounts.mjs";
+
+numberKind(42);          // "integer"
+decimalKind(42);         // "decimal"
+new Amount(42);          // Int32 initializer
+Amount.fromDecimal(42);  // Float64 initializer
+```
+
+A named initializer exports a static factory. If all initializers are named,
+TypeScript makes the constructor private. Put an interface method's
+`@jsName` on the requirement so its implementations inherit the same name.
+
+The JavaScript backend rejects overlapping exports. Two nullable arguments
+can both accept `null`. Generic specializations and callback signatures can
+also erase to the same runtime shape. The compiler never guesses the intended
+numeric type by checking whether a number has a fractional part. Internal
+overloads do not need JavaScript export names. Host-provided implementations
+continue to use `@native` for each binding.
+
 ## Operator bindings
 
 Use `@operator` to select a method in Meta and `@native` to map that method

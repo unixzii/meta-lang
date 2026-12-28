@@ -874,10 +874,56 @@ requires exporting `Problem`.
   to that minimum. `Float64` uses host double precision. Floating-point
   serialization and NaN payloads can differ between hosts.
 
+### Function overloading
+
+Top-level functions, instance methods, interface requirements and class
+initializers may share a name when they have different parameter types or
+arities. The parameter names can be identical.
+
+```meta
+export func describe(value: Int32) -> String { return "integer" }
+export func describe(value: String) -> String { return "text" }
+
+export class Counter {
+    let count: Int32
+
+    init(value: Int32) { this.count = value }
+    init(value: Bool) { this.count = 0 }
+
+    func read(key: Int32) -> Int32 { return this.count + key }
+    func read(key: String) -> Int32 { return this.count }
+}
+
+func sample() -> String {
+    let counter = Counter(value: 42)
+    let n = counter.read(key: "count")
+    let format: (Int32) -> String = describe
+    return format(n)
+}
+```
+
+Meta selects a declaration from the static argument types. The same
+conversion rules apply as for [operators](#operator-overloading). A better
+match must win on at least one argument and lose on none. If the conversion
+ranks tie, a concrete function wins over a generic function. Explicit type
+arguments select a generic declaration. The compiler checks `await` after
+selecting the overload.
+
+Labels are optional and must match when supplied. Changing just the labels,
+result type or `async` modifier cannot define another overload. Ambiguous
+calls such as `read(null)` with two unrelated optional inputs need a typed
+argument. When passing an overloaded top-level function as a value, supply
+an expected function type as in `sample` above.
+
+Each initializer must initialize all fields and satisfy any `super`
+requirements independently. Meta structs retain their memberwise initializer.
+See [Overloads.meta](../tests/fixtures/Overloads.meta) for a complete example
+and [host overloads](bindings.md#exporting-overloads) for JavaScript names.
+
 ### Operator overloading
 
-Use `@operator` on a synchronous instance method. Each method has a distinct
-name and can still be called by name. Reads and writes are independent.
+Use `@operator` on a synchronous instance method. Operator methods can share
+a name and can still be called by name. Reads and writes are independent.
 A document can accept both keys and indices, and accept several types of
 values at the same key.
 
@@ -951,9 +997,8 @@ The compiler rejects cycles and ambiguous specializations.
 
 ### Current limits and host behavior
 
-- Ordinary function and method names must be unique in their scope. Meta
-  has no method-specific type parameters, reflection or cross-language
-  exceptions.
+- Variadic external functions cannot be overloaded. Meta has no
+  method-specific type parameters, reflection or cross-language exceptions.
 - Closure literals are unavailable in inline bodies and field initializers.
   You can pass a closure to an inline function and call inline functions
   inside a closure. Wrap a method or generic call in a closure when passing

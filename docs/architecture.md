@@ -37,16 +37,19 @@ after its children so nested calls never interleave their arguments. Once
 signatures are known, checking consumes declarations one at a time. Discard
 the declaration's arenas immediately after lowering its bodies.
 
-A symbol identifies a spelling. A top-level definition is unique by symbol
-in the current namespace. A type parameter is identified by its definition
-and symbol. The type context interns structural keys, including nested
-arguments, and substitutions map canonical type IDs to type IDs. Type
+A symbol identifies a spelling. Function tables group declarations by name.
+A function ID records its declaring scope, spelling and index within the
+group. The index identifies the declaration throughout checking, inlining,
+isolation analysis and emission. It never affects ranking. A type parameter
+is identified by its definition, overload index and symbol. The type context
+interns structural keys, including nested arguments, and substitutions map
+canonical type IDs to type IDs. Type
 arguments of arity zero through two fit inline. Longer lists share storage.
 Use `Module::kind` to inspect a type and `Module::describe` in diagnostics.
 
-Every function has an expression pool. Fields and super arguments use the
-declaring type's initializer pool. The inline pass traverses only bodies
-with inline calls. It remaps template and caller IDs into a new pool before
+Every function has an expression pool. Each initializer owns a separate
+plan for field values and the selected super initializer. The inline pass
+traverses only bodies with inline calls. It remaps template and caller IDs into a new pool before
 replacing the old one. Mutable statement blocks retain ordinary vectors.
 Ordered declaration maps and retained public names make emission independent
 of interning order. Swift caches type spellings only outside protocol alias
@@ -73,6 +76,15 @@ conformance, native inheritance, and export boundaries. Type parameters are
 invariant. Interface traversal substitutes arguments at every inheritance edge.
 Calls carry the declaring type, not just the receiver's static type. This
 allows a native override and a `super` call to share one binding.
+
+Functions, methods, initializers and operators share a conversion ranking
+pass. It filters by arity, labels and visibility, infers substitutions and
+compares applicable signatures one argument at a time. Overload selection
+records a single target. A function reference uses its expected signature.
+The JavaScript backend builds dispatchers for distinguishable host overloads
+and keeps separate internal implementations for statically resolved calls.
+Swift uses a private implementation for generic overloads so explicit type
+arguments survive Swift's own overload selection.
 
 After checking conformance, the front end builds each type's operator table
 from explicit `@operator` methods, specialized interface requirements and the
