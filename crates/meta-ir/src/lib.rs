@@ -99,13 +99,40 @@ pub struct Nominal {
     pub meta: Metadata,
     pub base: Option<String>,
     pub interfaces: Vec<Ty>,
-    pub cases: Vec<String>,
+    pub cases: Vec<EnumCase>,
     /// Declaration order is also the order of memberwise constructor arguments.
     pub fields: Vec<Field>,
     pub methods: BTreeMap<String, Function>,
 }
 
+#[derive(Debug)]
+pub struct EnumCase {
+    pub name: Ident,
+    pub fields: Vec<Payload>,
+}
+
+#[derive(Debug)]
+pub struct Payload {
+    pub label: Option<String>,
+    pub ty: Ty,
+}
+
+impl EnumCase {
+    /// Stable property names for hosts without positional associated values.
+    pub fn key(&self, index: usize) -> std::borrow::Cow<'_, str> {
+        match &self.fields[index].label {
+            Some(label) => label.into(),
+            None if self.fields.len() == 1 => "value".into(),
+            None => format!("value{index}").into(),
+        }
+    }
+}
+
 impl Nominal {
+    pub fn has_payload(&self) -> bool {
+        self.cases.iter().any(|case| !case.fields.is_empty())
+    }
+
     pub fn field(&self, name: &str) -> Option<&Field> {
         self.fields.iter().find(|field| field.name.text == name)
     }

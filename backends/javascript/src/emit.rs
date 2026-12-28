@@ -20,10 +20,33 @@ impl<'a> Generator<'a> {
             let prefix = export(&data.meta);
             let name = &data.name.text;
             if data.kind == Kind::Enum {
+                let tagged = data.has_payload();
                 let cases = data
                     .cases
                     .iter()
-                    .map(|c| format!("{c}: {}", quote(c)))
+                    .map(|case| {
+                        let key = quote(&case.name.text);
+                        if !tagged {
+                            return format!("[{key}]: {key}");
+                        }
+                        let mut params = Vec::new();
+                        let mut fields = vec![format!("tag: {key}")];
+                        for (i, field) in case.fields.iter().enumerate() {
+                            let arg = format!("arg{i}");
+                            let value = self.checked(&field.ty, arg.clone(), data.meta.exported);
+                            params.push(arg);
+                            fields.push(format!("[{}]: {value}", quote(&case.key(i))));
+                        }
+                        let factory = if params.is_empty() {
+                            String::new()
+                        } else {
+                            format!("({}) => ", params.join(", "))
+                        };
+                        format!(
+                            "[{key}]: {factory}Object.freeze({{ {} }})",
+                            fields.join(", ")
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 w.line_fmt(format_args!(

@@ -104,3 +104,24 @@ fn infers_parameters_from_the_declared_interface() {
     let ast = parse(0, source, "js").unwrap();
     meta_sema::analyze(ast, "js").unwrap();
 }
+
+#[test]
+fn validates_associated_value_declarations() {
+    let source = "export enum Event<T> { case idle, pair(T, T), named(id: Int32, T) }";
+    meta_sema::analyze(parse(0, source, "js").unwrap(), "js").unwrap();
+    rejects("enum A { case x(String), x }", "duplicate enum case");
+    rejects(
+        "enum A { case x(Int32, value0: Bool) }",
+        "associated value label",
+    );
+    rejects("enum A { case x(tag: Bool) }", "associated value label");
+    rejects("enum A { case x(Missing) }", "unknown type");
+    rejects(
+        "struct S {} export enum A { case x(S) }",
+        "non-exported type",
+    );
+    rejects(
+        "enum A { case x(B<A>) } struct B<T> { let x: T }",
+        "recursive",
+    );
+}

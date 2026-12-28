@@ -110,7 +110,13 @@ pub struct Item {
 pub enum ItemKind {
     Function(Function),
     Nominal(Nominal),
-    Enum(Vec<Ident>),
+    Enum(Vec<EnumCase>),
+}
+
+#[derive(Debug, Clone)]
+pub struct EnumCase {
+    pub name: Ident,
+    pub fields: Vec<(Option<Ident>, Type)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -156,9 +156,9 @@ impl Parser<'_> {
                             let mut cases = Vec::new();
                             while !self.eat(K::RBrace) {
                                 self.expect(K::Case)?;
-                                cases.push(self.ident()?);
+                                cases.push(self.enum_case()?);
                                 while self.eat(K::Comma) {
-                                    cases.push(self.ident()?);
+                                    cases.push(self.enum_case()?);
                                 }
                                 self.eat(K::Semi);
                             }
@@ -183,6 +183,31 @@ impl Parser<'_> {
             self.eat(K::Semi);
         }
         Ok(())
+    }
+
+    fn label(&mut self) -> Result<Option<Ident>> {
+        if self.at(K::Ident) && self.tokens[self.pos + 1].kind == K::Colon {
+            let label = self.ident()?;
+            self.pos += 1;
+            Ok(Some(label))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn enum_case(&mut self) -> Result<EnumCase> {
+        let name = self.ident()?;
+        let fields = if self.eat(K::LParen) {
+            if self.at(K::RParen) {
+                return Err(name
+                    .span
+                    .error("omit parentheses for a case without associated values"));
+            }
+            self.list(K::RParen, |p| Ok((p.label()?, p.ty()?)))?
+        } else {
+            Vec::new()
+        };
+        Ok(EnumCase { name, fields })
     }
 
     fn modifiers(&mut self) -> Result<Modifiers> {
@@ -682,13 +707,7 @@ impl Parser<'_> {
         if !trailing || self.at(K::LParen) {
             self.expect(K::LParen)?;
             while !self.at(K::RParen) {
-                let label = if self.at(K::Ident) && self.tokens[self.pos + 1].kind == K::Colon {
-                    let label = self.ident()?;
-                    self.pos += 1;
-                    Some(label)
-                } else {
-                    None
-                };
+                let label = self.label()?;
                 let value = self.expr()?;
                 self.pending_args.push(Argument { label, value });
                 if !self.eat(K::Comma) {

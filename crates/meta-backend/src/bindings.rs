@@ -68,11 +68,7 @@ pub fn validate(
             check(&field.name, &field.meta, Site::Field, 0)?;
         }
         for case in &data.cases {
-            let name = Ident {
-                text: case.clone(),
-                span: data.name.span,
-            };
-            check(&name, &data.meta, Site::Field, 0)?;
+            check(&case.name, &data.meta, Site::Field, 0)?;
         }
     }
     for f in module.functions() {

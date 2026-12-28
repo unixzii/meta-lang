@@ -47,9 +47,29 @@ impl<'a> Generator<'a> {
                     self.aliases.clear();
                 }
                 Kind::Enum => {
-                    w.open_fmt(format_args!("{prefix}enum {name}"));
-                    for n in &data.cases {
-                        w.line_fmt(format_args!("case {}", ident(n)));
+                    w.open_fmt(format_args!(
+                        "{prefix}enum {name}{}",
+                        generics(&data.generics)
+                    ));
+                    for case in &data.cases {
+                        let name = ident(&case.name.text);
+                        if case.fields.is_empty() {
+                            w.line_fmt(format_args!("case {name}"));
+                        } else {
+                            let fields = case
+                                .fields
+                                .iter()
+                                .map(|field| {
+                                    let ty = self.ty(&field.ty);
+                                    match &field.label {
+                                        Some(label) => format!("{}: {ty}", ident(label)),
+                                        None => ty.to_string(),
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            w.line_fmt(format_args!("case {name}({fields})"));
+                        }
                     }
                 }
                 Kind::Class | Kind::Struct => {

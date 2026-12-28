@@ -117,7 +117,11 @@ impl Checker<'_> {
             && let Some(data) = self.module.types.get(&self.module.symbols[*n])
             && data.kind == Kind::Enum
         {
-            if !data.cases.iter().any(|c| c == name) {
+            if !data
+                .cases
+                .iter()
+                .any(|c| c.name.text == name && c.fields.is_empty() && data.generics.is_empty())
+            {
                 return Err(field.span.error("unknown enum case"));
             }
             return Ok(Expr {

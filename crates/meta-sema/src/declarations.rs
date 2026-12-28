@@ -95,19 +95,10 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         }
         let name = item.name.spelling(&module.symbols);
         let meta = metadata(&item.modifiers, &name, target, None)?;
-        let mut cases = Vec::new();
         let kind = match &item.kind {
             ItemKind::Enum(values) => {
                 if values.is_empty() || meta.external {
                     return Err(name.span.error("expected a nonempty Meta enum"));
-                }
-                for value in values {
-                    let value = &value.spelling(&module.symbols);
-                    check_spelling(&value.text, value.span)?;
-                    if cases.contains(&value.text) {
-                        return Err(value.span.error("duplicate enum case"));
-                    }
-                    cases.push(value.text.clone());
                 }
                 Kind::Enum
             }
@@ -121,12 +112,8 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         if item.modifiers.is_async || item.modifiers.inline || (kind != Kind::Class && meta.open) {
             return Err(name.span.error("invalid modifier or inheritance on type"));
         }
-        if (!item.generics.is_empty() && kind == Kind::Enum)
-            || (kind == Kind::Interface && meta.external)
-        {
-            return Err(name
-                .span
-                .error("generic enums and external interfaces are not supported"));
+        if kind == Kind::Interface && meta.external {
+            return Err(name.span.error("external interfaces are not supported"));
         }
         let def = DefId(item.name.symbol);
         let type_params: Vec<_> = item
@@ -144,7 +131,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                 meta,
                 kind,
                 base: None,
-                cases,
+                cases: vec![],
                 interfaces: vec![],
                 generics: item
                     .generics
@@ -158,6 +145,15 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
     }
     for item in items {
         let name = &module.symbols[item.name.symbol];
+        if !matches!(item.kind, ItemKind::Function(_)) {
+            generic_params(&item.generics, &module)?;
+            if let Some(bound) = item.generics.iter().find_map(|p| p.bound.as_ref()) {
+                return Err(bound
+                    .name
+                    .span
+                    .error("interface bounds are supported on functions only"));
+            }
+        }
         match &item.kind {
             ItemKind::Function(decl) => {
                 let f = signature(&module, item, decl, None, target)?;
@@ -165,13 +161,6 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
             }
             ItemKind::Nominal(decl) => {
                 let owner = &module.types[name];
-                generic_params(&item.generics, &module)?;
-                if let Some(bound) = item.generics.iter().find_map(|p| p.bound.as_ref()) {
-                    return Err(bound
-                        .name
-                        .span
-                        .error("interface bounds are supported on functions only"));
-                }
                 let mut base = None;
                 let mut interfaces = Vec::new();
                 for syntax in &decl.bases {
@@ -266,7 +255,42 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                 owner.fields = fields;
                 owner.methods = methods;
             }
-            ItemKind::Enum(_) => {}
+            ItemKind::Enum(values) => {
+                let owner = &module.types[name];
+                let mut cases = Vec::new();
+                let mut names = BTreeSet::new();
+                for value in values {
+                    check_name(&value.name, &module.symbols)?;
+                    if !names.insert(value.name.symbol) {
+                        return Err(value.name.span.error("duplicate enum case"));
+                    }
+                    let mut case = EnumCase {
+                        name: value.name.spelling(&module.symbols),
+                        fields: Vec::new(),
+                    };
+                    for (label, ty) in &value.fields {
+                        if let Some(label) = label {
+                            check_name(label, &module.symbols)?;
+                        }
+                        case.fields.push(Payload {
+                            label: label.map(|l| module.symbols[l.symbol].to_owned()),
+                            ty: value_type(&module, &owner.type_params, ty)?,
+                        });
+                    }
+                    let mut keys = BTreeSet::new();
+                    for i in 0..case.fields.len() {
+                        let key = case.key(i);
+                        if key == "tag" || !keys.insert(key) {
+                            return Err(value
+                                .name
+                                .span
+                                .error("duplicate or reserved associated value label"));
+                        }
+                    }
+                    cases.push(case);
+                }
+                module.types.get_mut(name).unwrap().cases = cases;
+            }
         }
     }
     Ok(module)
@@ -423,6 +447,14 @@ pub fn validate(module: &Module) -> Result<()> {
                 .span
                 .error("inheritance requires an accessible base initializer and explicit init"));
         }
+        for case in &ty.cases {
+            for field in &case.fields {
+                if ty.meta.exported {
+                    public_type(module, &field.ty, &case.name)?;
+                }
+                check_layout(module, &field.ty, &mut vec![&ty.name.text], &case.name)?;
+            }
+        }
         for field in &ty.fields {
             let name = &field.name.text;
             if base.is_some_and(|t| t.field(name).is_some() || t.methods.contains_key(name)) {
@@ -494,9 +526,9 @@ fn check_layout<'a>(
 ) -> Result<()> {
     match module.kind(*ty) {
         TyKind::Optional(t) => check_layout(module, &t, stack, name)?,
-        TyKind::Named(n, args) if module.types[n].kind == Kind::Struct => {
+        TyKind::Named(n, args) if matches!(module.types[n].kind, Kind::Struct | Kind::Enum) => {
             if stack.contains(&n) {
-                return Err(name.span.error("recursive struct layout"));
+                return Err(name.span.error("recursive struct or enum layout"));
             }
             for arg in args.iter() {
                 check_layout(module, arg, stack, name)?;
@@ -504,6 +536,9 @@ fn check_layout<'a>(
             let data = &module.types[n];
             stack.push(n);
             for field in &data.fields {
+                check_layout(module, &field.ty, stack, name)?;
+            }
+            for field in data.cases.iter().flat_map(|case| &case.fields) {
                 check_layout(module, &field.ty, stack, name)?;
             }
             stack.pop();

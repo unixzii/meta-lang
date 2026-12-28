@@ -50,19 +50,47 @@ impl Generator<'_> {
             .join(", ")
     }
 
+    fn enum_declaration(&mut self, data: &Nominal, w: &mut Writer) {
+        let name = &data.name.text;
+        let generic = generic_list(&data.generics);
+        let tagged = data.has_payload();
+        let mut variants = Vec::new();
+        w.open(format!("export const {name}:"));
+        for case in &data.cases {
+            let key = quote(&case.name.text);
+            let mut fields = vec![format!("readonly tag: {key}")];
+            let mut args = Vec::new();
+            for (i, field) in case.fields.iter().enumerate() {
+                let ty = self.ts(&field.ty);
+                fields.push(format!("readonly {}: {ty}", case.key(i)));
+                args.push(format!("arg{i}: {ty}"));
+            }
+            let variant = if tagged {
+                format!("{{ {} }}", fields.join("; "))
+            } else {
+                key
+            };
+            let factory = if args.is_empty() {
+                String::new()
+            } else {
+                format!("{generic}({}) => ", args.join(", "))
+            };
+            w.line(format!("readonly {}: {factory}{variant};", case.name.text));
+            variants.push(variant);
+        }
+        w.close();
+        w.line(format!(
+            "export type {name}{generic} = {};",
+            variants.join(" | ")
+        ));
+    }
+
     pub fn declarations(&mut self) -> String {
         let mut w = Writer::new(2);
         for data in self.module.types.values().filter(|d| d.meta.exported) {
             let name = &data.name.text;
             if data.kind == Kind::Enum {
-                w.open(format!("export const {name}:"));
-                for case in &data.cases {
-                    w.line(format!("readonly {case}: {};", quote(case)));
-                }
-                w.close();
-                w.line(format!(
-                    "export type {name} = typeof {name}[keyof typeof {name}];"
-                ));
+                self.enum_declaration(data, &mut w);
                 w.blank();
                 continue;
             }

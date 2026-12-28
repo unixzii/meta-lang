@@ -460,9 +460,11 @@ impl<'a> Checker<'a> {
     fn switch(&mut self, value: &ast::ExprId, arms: &[ast::Arm]) -> Result<Stmt> {
         let value = self.expr(value, None)?;
         let mut pending: BTreeSet<String> = match self.module.kind(value.ty) {
-            TyKind::Named(n, _) if self.module.types[n].kind == Kind::Enum => {
-                self.module.types[n].cases.iter().cloned().collect()
-            }
+            TyKind::Named(n, _) if self.module.types[n].kind == Kind::Enum => self.module.types[n]
+                .cases
+                .iter()
+                .map(|c| c.name.text.clone())
+                .collect(),
             TyKind::Result(..) => ["ok".into(), "err".into()].into_iter().collect(),
             _ => return Err(value.span.error("switch requires an enum or Result")),
         };
@@ -759,7 +761,7 @@ impl<'a> Checker<'a> {
             TyKind::Bool | TyKind::I32 | TyKind::F64 | TyKind::Text => true,
             TyKind::Named(n, args) if args.is_empty() => {
                 let data = &self.module.types[n];
-                data.kind == Kind::Enum
+                (data.kind == Kind::Enum && !data.has_payload())
                     || (data.kind == Kind::Struct
                         && (!data.meta.external || !data.fields.is_empty())
                         && data.fields.iter().all(|f| self.comparable(&f.ty)))
