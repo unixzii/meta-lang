@@ -9,6 +9,7 @@ use crate::{Result, cargo, execute, reference};
 const CASES: &[(&str, &str)] = &[
     ("Async", "async 42 31 43 8"),
     ("Enums", "enums 42 7 1"),
+    ("Operators", "operators 42 30 12342"),
     ("Cells", "cells 42 9"),
     ("Interfaces", "interfaces 995"),
     ("Collections", "collections 32 9"),

@@ -1,0 +1,152 @@
+import Collections
+
+// A small document model to exercise chaining and key versus index dispatch.
+export enum JsonValue {
+    case missing, nullValue
+    case object(MutableMap<String, JsonDoc>)
+    case array(MutableList<JsonDoc>)
+    case text(String), integer(Int32), decimal(Float64), boolean(Bool)
+}
+
+export interface Keyed<T> {
+    @operator("[]")
+    func field(key: String) -> T
+}
+
+export interface Readable<T>: Keyed<T> {
+    @operator("[]")
+    func element(index: Int32) -> T
+}
+
+export class JsonDoc: Readable<JsonDoc> {
+    let value: JsonValue
+
+    init(value: JsonValue) { this.value = value }
+
+    func field(key: String) -> JsonDoc {
+        if case .object(fields) = this.value {
+            return fields[key] ?? JsonDoc(.missing)
+        }
+        return JsonDoc(.missing)
+    }
+
+    func element(index: Int32) -> JsonDoc {
+        if case .array(items) = this.value {
+            return items.getOrNull(index) ?? JsonDoc(.missing)
+        }
+        return JsonDoc(.missing)
+    }
+
+    @operator("[]=")
+    func put(key: String, child: JsonDoc) {
+        if case .object(fields) = this.value { fields[key] = child }
+    }
+
+    @operator("[]=")
+    func replace(index: Int32, child: JsonDoc) {
+        if case .array(items) = this.value { items[index] = child }
+    }
+
+    @operator("[]=")
+    func putText(key: String, text: String) { this[key] = JsonDoc(.text(text)) }
+
+    @operator("[]=")
+    func putInteger(key: String, n: Int32) { this[key] = JsonDoc(.integer(n)) }
+
+    @operator("[]=")
+    func putDecimal(key: String, n: Float64) { this[key] = JsonDoc(.decimal(n)) }
+
+    @operator("[]=")
+    func putBoolean(key: String, b: Bool) { this[key] = JsonDoc(.boolean(b)) }
+}
+
+func objectDoc() -> JsonDoc {
+    return JsonDoc(.object(mutableMapOf<String, JsonDoc>()))
+}
+
+export func document() -> JsonDoc {
+    let root = objectDoc()
+    root["0"] = "key"
+    root["items"] = JsonDoc(.array(mutableListOf(JsonDoc(.nullValue))))
+    root["items"][0] = objectDoc()
+    let child = root["items"][0]
+    child["name"] = "Meta"
+    child["count"] = 42
+    child["ratio"] = 0.5
+    child["active"] = true
+    return root
+}
+
+export func lookup(root: Readable<JsonDoc>) -> JsonValue {
+    return root["items"][0]["count"].value
+}
+
+export func indexed(root: Readable<JsonDoc>) -> JsonValue {
+    return root[0].value
+}
+
+export struct Vector {
+    let x: Int32
+    let y: Int32
+
+    @operator("+")
+    inline func plus(v: Vector) -> Vector { return Vector(this.x + v.x, this.y + v.y) }
+
+    @operator("-")
+    func minus(v: Vector) -> Vector { return Vector(this.x - v.x, this.y - v.y) }
+
+    @operator("-")
+    func negated() -> Vector { return Vector(-this.x, -this.y) }
+
+    @operator("*")
+    func scaled(n: Int32) -> Vector { return Vector(this.x * n, this.y * n) }
+
+    @operator("*")
+    func dot(v: Vector) -> Int32 { return this.x * v.x + this.y * v.y }
+
+    @operator("/")
+    func divided(n: Int32) -> Vector { return Vector(this.x / n, this.y / n) }
+
+    @operator("%")
+    func remainder(n: Int32) -> Vector { return Vector(this.x % n, this.y % n) }
+}
+
+export func arithmetic(a: Vector, b: Vector) -> Int32 {
+    return (-a + b * 3 - a / 2 % 3) * b
+}
+
+class Trace {
+    let storage: ElementBuffer<Int32>
+    var order: Int32 = 0
+
+    init(buffer: ElementBuffer<Int32>) { this.storage = buffer }
+
+    func receiver() -> Trace {
+        this.order = this.order * 10 + 1
+        return this
+    }
+
+    func key() -> Int32 {
+        this.order = this.order * 10 + 2
+        return 0
+    }
+
+    func argument() -> Int32 {
+        this.order = this.order * 10 + 3
+        return 21
+    }
+
+    @operator("[]=")
+    inline func write(index: Int32, value: Int32) { this.storage[index] = value + value }
+
+    @operator("[]")
+    inline func read(index: Int32) -> Int32 { return this.storage[index] }
+}
+
+export func evaluation() -> Int32 {
+    let buffer = ElementBuffer<Int32>()
+    buffer.insert(0, 0)
+    let trace = Trace(buffer)
+    trace.receiver()[trace.key()] = trace.argument()
+    return trace.order * 100 + trace[0]
+}
