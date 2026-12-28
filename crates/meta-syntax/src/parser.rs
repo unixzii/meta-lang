@@ -215,6 +215,7 @@ impl Parser<'_> {
                 }
                 K::Export => std::mem::replace(&mut result.export, true),
                 K::External => std::mem::replace(&mut result.external, true),
+                K::Async => std::mem::replace(&mut result.is_async, true),
                 K::Inline => std::mem::replace(&mut result.inline, true),
                 K::Open => std::mem::replace(&mut result.open, true),
                 K::Override => std::mem::replace(&mut result.overriding, true),
@@ -252,6 +253,7 @@ impl Parser<'_> {
 
     fn ty(&mut self) -> Result<Type> {
         let span = self.current().span;
+        let is_async = self.eat(K::Async);
         if self.eat(K::LParen) {
             return self.nested(|p| {
                 let mut args = p.list(K::RParen, Self::ty)?;
@@ -262,18 +264,22 @@ impl Parser<'_> {
                         span,
                     };
                     return Ok(Type {
+                        is_async,
                         name,
                         args,
                         optional: false,
                     });
                 }
-                if args.len() != 1 {
+                if is_async || args.len() != 1 {
                     return Err(span.error("expected a function result after '->'"));
                 }
                 let mut ty = args.pop().unwrap();
                 ty.optional |= p.eat(K::Question);
                 Ok(ty)
             });
+        }
+        if is_async {
+            return Err(span.error("async requires a function type"));
         }
         let name = self.ident()?;
         let args = if self.eat(K::Lt) {
@@ -282,6 +288,7 @@ impl Parser<'_> {
             Vec::new()
         };
         Ok(Type {
+            is_async,
             name,
             args,
             optional: self.eat(K::Question),

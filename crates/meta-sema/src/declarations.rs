@@ -118,7 +118,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
             },
             _ => unreachable!(),
         };
-        if item.modifiers.inline || (kind != Kind::Class && meta.open) {
+        if item.modifiers.is_async || item.modifiers.inline || (kind != Kind::Class && meta.open) {
             return Err(name.span.error("invalid modifier or inheritance on type"));
         }
         if (!item.generics.is_empty() && kind == Kind::Enum)
@@ -217,7 +217,8 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         target,
                         Some(&owner.meta),
                     )?;
-                    if field.modifiers.inline
+                    if field.modifiers.is_async
+                        || field.modifiers.inline
                         || field.modifiers.overriding
                         || meta.open
                         || (owner.kind == Kind::Interface && meta.access != Access::Public)
@@ -299,6 +300,9 @@ fn signature(
     if meta.open && !owner.is_some_and(|t| t.meta.open) {
         return Err(span.error("an open method requires an open class"));
     }
+    if item.modifiers.is_async && (decl.initializer || item.modifiers.inline) {
+        return Err(span.error("initializers and inline functions cannot be async"));
+    }
     if decl.initializer {
         if item.modifiers.inline || meta.open || item.modifiers.overriding {
             return Err(span.error("initializers cannot be inline, open or overriding"));
@@ -379,6 +383,7 @@ fn signature(
         type_params: own_params,
         bounds,
         inline: item.modifiers.inline,
+        is_async: item.modifiers.is_async,
         overrides: item.modifiers.overriding,
         variadic: decl.variadic,
         params,
@@ -449,7 +454,8 @@ pub fn validate(module: &Module) -> Result<()> {
                         .error("overriding requires an open method and explicit override"));
                 }
                 Some(parent)
-                    if parent.result != f.result
+                    if parent.is_async != f.is_async
+                        || parent.result != f.result
                         || parent
                             .params
                             .iter()

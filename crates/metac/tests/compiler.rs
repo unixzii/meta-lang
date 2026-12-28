@@ -364,3 +364,49 @@ fn closure_signatures_and_control_flow_are_unambiguous() {
         p.compile(target).unwrap();
     }
 }
+
+fn reject_on_both(source: &str, message: &str) {
+    let p = Project::new(source);
+    for target in ["swift", "js"] {
+        let error = p.compile(target).unwrap_err();
+        assert!(error.contains(message), "{source}\n{error}");
+    }
+}
+
+#[test]
+fn async_signatures_are_distinct_and_unit_specializes_generics() {
+    let p = Project::new(
+        "interface Box<T> { async func value() -> T }
+         func same<T>(x: T) -> T { return x }
+         func test(x: Box<Unit>) -> Box<Unit> { return same<Box<Unit>>(x) }
+         async func load() -> Int32 { return 1 }
+         func reference() -> async () -> Int32 { return same(load) }",
+    );
+    for target in ["swift", "js"] {
+        p.compile(target).unwrap();
+    }
+    for (source, message) in [
+        (
+            "func f() {} func test() { let g: async () -> Unit = f }",
+            "expected async",
+        ),
+        (
+            "async func f() {} func test() { let g: () -> Unit = f }",
+            "found async",
+        ),
+        ("class C { async init() {} }", "cannot be async"),
+        (
+            "inline async func f() -> Int32 { return 1 }",
+            "cannot be async",
+        ),
+        (
+            "interface I { async func f() } class C: I { func f() {} }",
+            "does not satisfy",
+        ),
+        ("func f() {} func g() { let x = f() }", "cannot hold Unit"),
+        ("async struct Bad {}", "invalid modifier"),
+        ("class C { async var x: Int32 = 0 }", "field"),
+    ] {
+        reject_on_both(source, message);
+    }
+}

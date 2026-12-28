@@ -149,6 +149,7 @@ pub struct Function {
     pub type_params: Vec<Ty>,
     pub bounds: BTreeMap<String, Ty>,
     pub inline: bool,
+    pub is_async: bool,
     pub variadic: bool,
     pub overrides: bool,
     pub params: Vec<Param>,

@@ -69,6 +69,7 @@ pub fn validate(module: &Module) -> Result<()> {
                     if actual.meta.access != Access::Public
                         || actual.inline
                         || actual.overrides
+                        || actual.is_async != method.is_async
                         || actual.result != module.tcx.substitute(method.result, &subst)
                         || actual.params.iter().map(|p| p.ty).ne(method
                             .params

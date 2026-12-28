@@ -194,7 +194,7 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         let types = syntax
             .iter()
-            .map(|ty| types::value_type(self.module, self.generics, ty))
+            .map(|ty| types::resolve(self.module, self.generics, ty))
             .collect::<Result<Vec<_>>>()?;
         match &self.tree.exprs[*callee].kind {
             E::Name(name) => {
@@ -436,9 +436,6 @@ impl Checker<'_> {
                     .any(|n| !subst.contains_key(n) && self.module.tcx.contains(ty, *n))
             {
                 let actual = self.expr(&arg.value, None)?;
-                if actual.ty == Ty::UNIT {
-                    return Err(actual.span.error("cannot infer a type argument from Unit"));
-                }
                 infer(self.module, &ty, &actual.ty, &mut subst);
                 cached[index] = Some(actual);
             }

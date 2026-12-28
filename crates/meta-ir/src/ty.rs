@@ -72,15 +72,18 @@ impl std::ops::Deref for TypeArgs {
 
 /// A signature stores its result last so generic traversal sees every type.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct Signature(TypeArgs);
+pub struct Signature {
+    types: TypeArgs,
+    pub is_async: bool,
+}
 
 impl Signature {
     pub fn params(&self) -> &[Ty] {
-        &self.0[..self.0.len() - 1]
+        &self.types[..self.types.len() - 1]
     }
 
     pub fn result(&self) -> Ty {
-        *self.0.last().unwrap()
+        *self.types.last().unwrap()
     }
 }
 
@@ -147,13 +150,16 @@ impl TypeContext {
         self.intern(Key::Result(ok, err))
     }
 
-    pub fn function(&self, params: &[Ty], result: Ty) -> Ty {
+    pub fn function(&self, params: &[Ty], result: Ty, is_async: bool) -> Ty {
         let args = match params {
             [] => TypeArgs::new(&[result]),
             [a] => TypeArgs::new(&[*a, result]),
             _ => TypeArgs::new(&[params, &[result]].concat()),
         };
-        self.intern(Key::Function(Signature(args)))
+        self.intern(Key::Function(Signature {
+            types: args,
+            is_async,
+        }))
     }
 
     pub fn optional(&self, ty: Ty) -> Ty {
@@ -182,7 +188,7 @@ impl TypeContext {
             Key::Param(_) => ty == param,
             Key::Optional(inner) => self.contains(inner, param),
             Key::Result(a, b) => self.contains(a, param) || self.contains(b, param),
-            Key::Named(_, args) | Key::Function(Signature(args)) => {
+            Key::Named(_, args) | Key::Function(Signature { types: args, .. }) => {
                 args.iter().any(|a| self.contains(*a, param))
             }
         }
@@ -203,7 +209,7 @@ impl TypeContext {
             },
             Key::Function(sig) => {
                 let params = sig.params().iter().copied().map(sub).collect::<Vec<_>>();
-                self.function(&params, sub(sig.result()))
+                self.function(&params, sub(sig.result()), sig.is_async)
             }
             Key::Optional(inner) => self.optional(sub(inner)),
             Key::Result(a, b) => self.result(sub(a), sub(b)),
@@ -245,7 +251,7 @@ impl Module {
 
     pub fn args(&self, ty: Ty) -> TypeArgs {
         match self.kind(ty) {
-            TyKind::Named(_, args) | TyKind::Function(Signature(args)) => args,
+            TyKind::Named(_, args) | TyKind::Function(Signature { types: args, .. }) => args,
             TyKind::Optional(inner) => TypeArgs::new(&[inner]),
             TyKind::Result(a, b) => TypeArgs::new(&[a, b]),
             _ => TypeArgs::new(&[]),
@@ -260,7 +266,12 @@ impl Module {
                     .iter()
                     .map(|&t| self.describe(t))
                     .collect::<Vec<_>>();
-                return format!("({}) -> {}", params.join(", "), self.describe(sig.result()));
+                let prefix = if sig.is_async { "async " } else { "" };
+                return format!(
+                    "{prefix}({}) -> {}",
+                    params.join(", "),
+                    self.describe(sig.result())
+                );
             }
             TyKind::Optional(t) if matches!(self.kind(t), TyKind::Function(_)) => {
                 return format!("({})?", self.describe(t));

@@ -644,7 +644,7 @@ impl<'a> Checker<'a> {
                     }
                     let inputs = f.params.iter().map(|p| p.ty).collect::<Vec<_>>();
                     (
-                        self.module.tcx.function(&inputs, f.result),
+                        self.module.tcx.function(&inputs, f.result, f.is_async),
                         Node::FunctionRef(f.id.clone()),
                     )
                 }

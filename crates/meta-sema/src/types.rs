@@ -60,7 +60,7 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
             .collect::<Result<Vec<_>>>()?;
         let ty = module
             .tcx
-            .function(&inputs, resolve(module, params, result)?);
+            .function(&inputs, resolve(module, params, result)?, syntax.is_async);
         return Ok(if syntax.optional {
             module.tcx.optional(ty)
         } else {
@@ -70,7 +70,7 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
     let args: Vec<_> = syntax
         .args
         .iter()
-        .map(|arg| value_type(module, params, arg))
+        .map(|arg| resolve(module, params, arg))
         .collect::<Result<_>>()?;
     let param = params.iter().find(|&&p| module.name(p) == name);
     let arity = match name {

@@ -28,6 +28,7 @@ pub const FUNCTION_TYPE: &str = "<function>";
 
 #[derive(Debug, Clone)]
 pub struct Type {
+    pub is_async: bool,
     pub name: Ident,
     pub args: Vec<Type>,
     pub optional: bool,
@@ -70,6 +71,7 @@ pub struct Modifiers {
     pub export: bool,
     pub external: bool,
     pub inline: bool,
+    pub is_async: bool,
     pub open: bool,
     pub overriding: bool,
     pub access: Access,

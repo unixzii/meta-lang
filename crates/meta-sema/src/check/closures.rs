@@ -128,7 +128,7 @@ impl Checker<'_> {
         self.pool.borrow_mut().needs_inline |= pool.needs_inline;
         Ok(Expr {
             span,
-            ty: self.module.tcx.function(&types, result),
+            ty: self.module.tcx.function(&types, result, false),
             node: Node::Closure(Box::new(Closure {
                 captures,
                 params,
