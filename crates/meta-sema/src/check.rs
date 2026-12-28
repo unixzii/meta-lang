@@ -8,13 +8,13 @@ use meta_syntax::{
 
 use crate::{assignable, reference, types};
 
-pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
+pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
     // Release each syntax tree as soon as its typed body is complete.
     for item in items.into_iter().filter(|i| !i.modifiers.external) {
         let name = &module.symbols[item.name.symbol];
         match &item.kind {
             ItemKind::Function(decl) => {
-                let mut ctx = Checker::new(module, None, Some(&module.functions[name]));
+                let mut ctx = Checker::new(module, &item.tree, None, Some(&module.functions[name]));
                 let body = ctx.function(decl)?;
                 module.functions.get_mut(name).unwrap().body = body;
             }
@@ -27,13 +27,14 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
                 let mut super_args = None;
                 let mut init_offset = 0;
                 if data.kind == Kind::Class {
-                    let mut ctx = Checker::new(module, Some(data), data.constructor());
+                    let mut ctx = Checker::new(module, &item.tree, Some(data), data.constructor());
                     ctx.initializing = true;
                     let init = decl.methods.iter().find_map(|item| match &item.kind {
                         ItemKind::Function(f) if f.initializer => Some(f),
                         _ => None,
                     });
                     if let Some(args) = init.and_then(|f| f.super_args.as_ref()) {
+                        let args = &item.tree.arguments[*args];
                         let parent = &module.types[data.base.as_ref().unwrap()];
                         let constructor = parent.constructor().unwrap();
                         ctx.simple(args.iter().map(|a| &a.value))?;
@@ -44,7 +45,9 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
                             item.name.span,
                         )?);
                     }
-                    let body = init.and_then(|f| f.body.as_deref()).unwrap_or_default();
+                    let body = init
+                        .and_then(|f| f.body.map(|id| &item.tree.statements[id]))
+                        .unwrap_or_default();
                     // Move initializations into the IR's field list. Backends can then
                     // satisfy either Swift's pre-super or JavaScript's post-super rule.
                     for (syntax, field) in decl.fields.iter().zip(&data.fields) {
@@ -63,9 +66,9 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
                                 else {
                                     return Err(field.name.span.error("field needs an initializer or a leading assignment in init"));
                                 };
-                                if !matches!(&target.kind, E::Member(obj, n) if matches!(obj.kind, E::This) && module.symbols[n.symbol] == field.name.text)
+                                if !matches!(&item.tree.exprs[*target].kind, E::Member(obj, n) if matches!(item.tree.exprs[*obj].kind, E::This) && module.symbols[n.symbol] == field.name.text)
                                 {
-                                    return Err(target.span.error(format!(
+                                    return Err(item.tree.exprs[*target].span.error(format!(
                                         "expected initialization of 'this.{}' in declaration order",
                                         field.name.text
                                     )));
@@ -89,10 +92,10 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
                         &module.symbols[method.name.symbol]
                     };
                     let sig = &data.methods[key];
-                    let mut ctx = Checker::new(module, Some(data), Some(sig));
+                    let mut ctx = Checker::new(module, &item.tree, Some(data), Some(sig));
                     let body = if f.initializer {
                         ctx.initializing = true;
-                        ctx.block(&f.body.as_ref().unwrap()[init_offset..])?
+                        ctx.block(&item.tree.statements[f.body.unwrap()][init_offset..])?
                     } else {
                         ctx.function(f)?
                     };
@@ -117,6 +120,7 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
 }
 
 pub(crate) struct Checker<'a> {
+    pub tree: &'a ast::Tree,
     pub module: &'a Module,
     pub owner: Option<&'a Nominal>,
     pub generics: &'a [Ty],
@@ -129,7 +133,12 @@ pub(crate) struct Checker<'a> {
 }
 
 impl<'a> Checker<'a> {
-    fn new(module: &'a Module, owner: Option<&'a Nominal>, function: Option<&'a Function>) -> Self {
+    fn new(
+        module: &'a Module,
+        tree: &'a ast::Tree,
+        owner: Option<&'a Nominal>,
+        function: Option<&'a Function>,
+    ) -> Self {
         let mut locals = BTreeMap::new();
         if let Some(f) = function {
             for p in &f.params {
@@ -142,6 +151,7 @@ impl<'a> Checker<'a> {
             .unwrap_or_default();
         Self {
             module,
+            tree,
             owner,
             function,
             generics,
@@ -155,15 +165,15 @@ impl<'a> Checker<'a> {
 
     fn function(&mut self, decl: &ast::Function) -> Result<Block> {
         let f = self.function.unwrap();
-        let body = self.block(decl.body.as_ref().unwrap())?;
+        let body = self.block(&self.tree.statements[decl.body.unwrap()])?;
         if f.result != Ty::UNIT && !returns(&body) {
             return Err(f.name.span.error("not all paths return a value"));
         }
         Ok(body)
     }
 
-    fn value_constructor(&self, callee: &ast::Expr) -> bool {
-        let E::Name(name) = &callee.kind else {
+    fn value_constructor(&self, callee: &ast::ExprId) -> bool {
+        let E::Name(name) = &self.tree.exprs[*callee].kind else {
             return false;
         };
         self.module
@@ -174,14 +184,15 @@ impl<'a> Checker<'a> {
 
     /// Parameter reads, constants and pure record construction can be reordered
     /// around a host initializer. Calls into arbitrary user code cannot.
-    fn simple<'s>(&self, items: impl IntoIterator<Item = &'s ast::Expr>) -> Result<()> {
+    fn simple<'s>(&self, items: impl IntoIterator<Item = &'s ast::ExprId>) -> Result<()> {
         let mut pending: Vec<_> = items.into_iter().collect();
-        while let Some(expr) = pending.pop() {
+        while let Some(id) = pending.pop() {
+            let expr = &self.tree.exprs[*id];
             match &expr.kind {
                 E::Integer(_) | E::Float(_) | E::Bool(_) | E::String(_) | E::Null | E::Name(_) => {}
                 E::Unary(_, arg) => pending.push(arg),
                 E::Call { callee, args, .. } if self.value_constructor(callee) => {
-                    pending.extend(args.iter().map(|a| &a.value));
+                    pending.extend(self.tree.arguments[*args].iter().map(|a| &a.value));
                 }
                 _ => {
                     return Err(expr.span.error(
@@ -234,7 +245,11 @@ impl<'a> Checker<'a> {
                     value,
                 } => {
                     let value = if let Some(annotation) = ty {
-                        let ty = types::value_type(self.module, self.generics, annotation)?;
+                        let ty = types::value_type(
+                            self.module,
+                            self.generics,
+                            &self.tree.types[*annotation],
+                        )?;
                         self.expected(value, &ty)?
                     } else {
                         self.expr(value, None)?
@@ -297,14 +312,14 @@ impl<'a> Checker<'a> {
                             .as_ref()
                             .map(|n| self.module.symbols[n.symbol].to_owned()),
                         condition,
-                        yes: self.scoped(yes, local)?,
-                        no: self.scoped(no, None)?,
+                        yes: self.scoped(&self.tree.statements[*yes], local)?,
+                        no: self.scoped(&self.tree.statements[*no], None)?,
                     }
                 }
                 S::While(condition, body) => {
                     let condition = self.expected(condition, &Ty::BOOL)?;
                     self.loop_depth += 1;
-                    let body = self.scoped(body, None)?;
+                    let body = self.scoped(&self.tree.statements[*body], None)?;
                     self.loop_depth -= 1;
                     Stmt::While(condition, body)
                 }
@@ -333,7 +348,8 @@ impl<'a> Checker<'a> {
                         value: iterator,
                     });
                     self.loop_depth += 1;
-                    let mut body = self.scoped(body, Some((name, next.ty)))?;
+                    let mut body =
+                        self.scoped(&self.tree.statements[*body], Some((name, next.ty)))?;
                     self.loop_depth -= 1;
                     body.insert(
                         0,
@@ -358,7 +374,7 @@ impl<'a> Checker<'a> {
         Ok(result)
     }
 
-    fn switch(&mut self, value: &ast::Expr, arms: &[ast::Arm]) -> Result<Stmt> {
+    fn switch(&mut self, value: &ast::ExprId, arms: &[ast::Arm]) -> Result<Stmt> {
         let value = self.expr(value, None)?;
         let mut pending: BTreeSet<String> = match self.module.kind(value.ty) {
             TyKind::Named(n, _) if self.module.types[n].kind == Kind::Enum => {
@@ -397,7 +413,7 @@ impl<'a> Checker<'a> {
                     .binding
                     .as_ref()
                     .map(|n| self.module.symbols[n.symbol].to_owned()),
-                body: self.scoped(&arm.body, local)?,
+                body: self.scoped(&self.tree.statements[arm.body], local)?,
             });
         }
         self.switch_depth -= 1;
@@ -412,13 +428,13 @@ impl<'a> Checker<'a> {
 
     fn assignment(
         &self,
-        target: &ast::Expr,
+        target: &ast::ExprId,
         op: Option<Binary>,
-        value: &ast::Expr,
+        value: &ast::ExprId,
     ) -> Result<Stmt> {
-        if let E::Index(obj, idx) = &target.kind {
+        if let E::Index(obj, idx) = &self.tree.exprs[*target].kind {
             if op.is_some() {
-                return Err(target
+                return Err(self.tree.exprs[*target]
                     .span
                     .error("compound subscript assignment is unsupported"));
             }
@@ -426,18 +442,18 @@ impl<'a> Checker<'a> {
             let args = [
                 ast::Argument {
                     label: None,
-                    value: *idx.clone(),
+                    value: *idx,
                 },
                 ast::Argument {
                     label: None,
-                    value: value.clone(),
+                    value: *value,
                 },
             ];
             return Ok(Stmt::Expr(self.method(
                 receiver,
                 "set",
                 &args,
-                target.span,
+                self.tree.exprs[*target].span,
             )?));
         }
         let target = self.expr(target, None)?;
@@ -469,7 +485,7 @@ impl<'a> Checker<'a> {
         Ok(Stmt::Assign { target, value })
     }
 
-    pub fn expected(&self, expr: &ast::Expr, expected: &Ty) -> Result<Expr> {
+    pub fn expected(&self, expr: &ast::ExprId, expected: &Ty) -> Result<Expr> {
         let actual = self.expr(expr, Some(expected))?;
         self.coerce(actual, expected)
     }
@@ -503,7 +519,8 @@ impl<'a> Checker<'a> {
         )))
     }
 
-    pub fn expr(&self, expr: &ast::Expr, hint: Option<&Ty>) -> Result<Expr> {
+    pub fn expr(&self, expr: &ast::ExprId, hint: Option<&Ty>) -> Result<Expr> {
+        let expr = &self.tree.exprs[*expr];
         let span = expr.span;
         let (ty, node) = match &expr.kind {
             E::Name(name) => {
@@ -528,26 +545,24 @@ impl<'a> Checker<'a> {
                 };
                 (*ty, Node::Null)
             }
-            E::Integer(n) if hint.map(|t| self.module.tcx.required(*t)) != Some(Ty::F64) => (
-                Ty::I32,
-                Node::Int(
-                    n.parse()
-                        .map_err(|_| span.error("integer literal outside Int32 range"))?,
-                ),
-            ),
+            E::Integer(n) if hint.map(|t| self.module.tcx.required(*t)) != Some(Ty::F64) => {
+                // Every Int32 is exactly representable as a double.
+                if *n > i32::MAX as f64 {
+                    return Err(span.error("integer literal outside Int32 range"));
+                }
+                (Ty::I32, Node::Int(*n as i32))
+            }
             E::Integer(n) | E::Float(n) => {
-                let value: f64 = n
-                    .parse()
-                    .map_err(|_| span.error("invalid floating-point literal"))?;
+                let value = *n;
                 if !value.is_finite() {
                     return Err(span.error("floating-point literal must be finite"));
                 }
                 (Ty::F64, Node::Float(value))
             }
-            E::String(s) => (Ty::TEXT, Node::Text(s.clone())),
+            E::String(s) => (Ty::TEXT, Node::Text(self.tree.strings[*s].clone())),
             E::Bool(b) => (Ty::BOOL, Node::Bool(*b)),
             E::Unary(Unary::Negate, rhs)
-                if matches!(&rhs.kind, E::Integer(n) if n == "2147483648")
+                if matches!(self.tree.exprs[*rhs].kind, E::Integer(2147483648.0))
                     && hint.map(|t| self.module.tcx.required(*t)) != Some(Ty::F64) =>
             {
                 (Ty::I32, Node::Int(i32::MIN))
@@ -570,10 +585,12 @@ impl<'a> Checker<'a> {
                             Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem
                         )
                 });
-                let (a, b) = if matches!(lhs.kind, E::Null) {
+                let (a, b) = if matches!(self.tree.exprs[*lhs].kind, E::Null) {
                     let b = self.expr(rhs, None)?;
                     (self.expr(lhs, Some(&b.ty))?, b)
-                } else if matches!(lhs.kind, E::Integer(_)) && !matches!(rhs.kind, E::Null) {
+                } else if matches!(self.tree.exprs[*lhs].kind, E::Integer(_))
+                    && !matches!(self.tree.exprs[*rhs].kind, E::Null)
+                {
                     let b = self.expr(rhs, numeric_hint)?;
                     (self.expr(lhs, Some(&b.ty))?, b)
                 } else {
@@ -594,13 +611,21 @@ impl<'a> Checker<'a> {
                 callee,
                 args,
                 types,
-            } => return self.call(callee, types, args, span, hint),
+            } => {
+                return self.call(
+                    callee,
+                    &self.tree.types[*types],
+                    &self.tree.arguments[*args],
+                    span,
+                    hint,
+                );
+            }
             E::Member(obj, member) => return self.member(obj, member, span),
             E::Index(obj, index) => {
                 let receiver = self.expr(obj, None)?;
                 let arg = ast::Argument {
                     label: None,
-                    value: *index.clone(),
+                    value: *index,
                 };
                 return self.method(receiver, "get", &[arg], span);
             }

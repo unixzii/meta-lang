@@ -1,5 +1,5 @@
 //! Source-level nodes. Name resolution and type inference happen in meta-sema.
-use crate::{Interner, Span, Symbol};
+use crate::{Arena, Id, Interner, ListId, Span, Symbol};
 
 #[derive(Debug, Copy, Clone)]
 pub struct Ident {
@@ -17,7 +17,6 @@ impl Ident {
 }
 
 /// Text retained for host bindings, import paths and public declarations.
-
 #[derive(Debug, Clone)]
 pub struct Spelling {
     pub text: String,
@@ -35,7 +34,30 @@ pub struct Type {
 pub struct Module {
     pub symbols: Interner,
     pub imports: Vec<Spelling>,
-    pub items: Vec<Item>,
+    pub items: Vec<Declaration>,
+}
+
+/// Nested methods and field initializers share their declaration's storage.
+#[derive(Debug)]
+pub struct Declaration {
+    pub item: Item,
+    pub tree: Tree,
+}
+
+impl std::ops::Deref for Declaration {
+    type Target = Item;
+    fn deref(&self) -> &Item {
+        &self.item
+    }
+}
+
+#[derive(Default, Debug)]
+pub struct Tree {
+    pub exprs: Arena<Expr>,
+    pub statements: Arena<Stmt>,
+    pub arguments: Arena<Argument>,
+    pub types: Arena<Type>,
+    pub strings: Arena<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -106,7 +128,7 @@ pub struct Field {
     pub modifiers: Modifiers,
     pub mutable: bool,
     pub ty: Type,
-    pub initial: Option<Expr>,
+    pub initial: Option<ExprId>,
 }
 
 #[derive(Debug, Clone)]
@@ -122,11 +144,12 @@ pub struct Function {
     pub params: Vec<Param>,
     pub result: Option<Type>,
     /// Present only for a designated initializer that delegates to a base class.
-    pub super_args: Option<Vec<Argument>>,
+    pub super_args: Option<ListId<Argument>>,
     pub body: Option<Block>,
 }
 
-pub type Block = Vec<Stmt>;
+pub type Block = ListId<Stmt>;
+pub type ExprId = Id<Expr>;
 
 #[derive(Debug, Clone)]
 pub struct Stmt {
@@ -139,25 +162,25 @@ pub enum StmtKind {
     Local {
         name: Ident,
         mutable: bool,
-        ty: Option<Type>,
-        value: Expr,
+        ty: Option<Id<Type>>,
+        value: ExprId,
     },
     Assign {
-        target: Expr,
+        target: ExprId,
         op: Option<Binary>,
-        value: Expr,
+        value: ExprId,
     },
-    Expr(Expr),
-    Return(Option<Expr>),
+    Expr(ExprId),
+    Return(Option<ExprId>),
     If {
         binding: Option<Ident>,
-        condition: Expr,
+        condition: ExprId,
         yes: Block,
         no: Block,
     },
-    While(Expr, Block),
-    For(Ident, Expr, Block),
-    Switch(Expr, Vec<Arm>),
+    While(ExprId, Block),
+    For(Ident, ExprId, Block),
+    Switch(ExprId, Vec<Arm>),
     Break,
     Continue,
 }
@@ -173,7 +196,7 @@ pub struct Arm {
 #[derive(Debug, Clone)]
 pub struct Argument {
     pub label: Option<Ident>,
-    pub value: Expr,
+    pub value: ExprId,
 }
 
 #[derive(Debug, Clone)]
@@ -184,23 +207,23 @@ pub struct Expr {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
-    Integer(String),
-    Float(String),
+    Integer(f64),
+    Float(f64),
     Bool(bool),
-    String(String),
+    String(Id<String>),
     Null,
     This,
     Super,
     Name(Symbol),
-    Member(Box<Expr>, Ident),
-    Index(Box<Expr>, Box<Expr>),
+    Member(ExprId, Ident),
+    Index(ExprId, ExprId),
     Call {
-        callee: Box<Expr>,
-        types: Vec<Type>,
-        args: Vec<Argument>,
+        callee: ExprId,
+        types: ListId<Type>,
+        args: ListId<Argument>,
     },
-    Unary(Unary, Box<Expr>),
-    Binary(Binary, Box<Expr>, Box<Expr>),
+    Unary(Unary, ExprId),
+    Binary(Binary, ExprId, ExprId),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

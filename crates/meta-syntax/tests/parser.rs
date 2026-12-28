@@ -55,13 +55,17 @@ fn operator_precedence_is_structural() {
     let ItemKind::Function(f) = &module.items[0].kind else {
         panic!()
     };
-    let StmtKind::Return(Some(value)) = &f.body.as_ref().unwrap()[0].kind else {
+    let StmtKind::Return(Some(value)) = &module.items[0].tree.statements[f.body.unwrap()][0].kind
+    else {
         panic!()
     };
-    let ExprKind::Binary(Binary::Add, _, rhs) = &value.kind else {
+    let ExprKind::Binary(Binary::Add, _, rhs) = &module.items[0].tree.exprs[*value].kind else {
         panic!()
     };
-    assert!(matches!(rhs.kind, ExprKind::Binary(Binary::Mul, _, _)));
+    assert!(matches!(
+        module.items[0].tree.exprs[*rhs].kind,
+        ExprKind::Binary(Binary::Mul, _, _)
+    ));
 }
 
 #[test]
@@ -141,4 +145,25 @@ fn files_share_a_symbol_table_but_retain_distinct_spans() {
     assert_eq!(names[0].symbol, names[1].symbol);
     assert_ne!(names[0].span.file, names[1].span.file);
     assert_eq!(&module.symbols[names[0].symbol], "value");
+}
+
+#[test]
+fn nested_calls_keep_contiguous_argument_lists() {
+    let module = parse(0, "func f() { outer(one(), two(3, 4), five()) }", "js").unwrap();
+    let decl = &module.items[0];
+    let ItemKind::Function(f) = &decl.kind else {
+        panic!()
+    };
+    let StmtKind::Expr(root) = decl.tree.statements[f.body.unwrap()][0].kind else {
+        panic!()
+    };
+    let ExprKind::Call { args, .. } = decl.tree.exprs[root].kind else {
+        panic!()
+    };
+    let args = &decl.tree.arguments[args];
+    assert_eq!(args.len(), 3);
+    let ExprKind::Call { args: inner, .. } = decl.tree.exprs[args[1].value].kind else {
+        panic!()
+    };
+    assert_eq!(decl.tree.arguments[inner].len(), 2);
 }

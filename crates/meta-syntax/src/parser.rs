@@ -1,6 +1,6 @@
 use crate::ast::*;
 use crate::lexer::{Token, TokenKind as K, lex};
-use crate::{Interner, Result, Span};
+use crate::{Interner, ListId, Result, Span};
 
 /// Parse a single source file for one registered target.
 pub fn parse(file: usize, source: &str, target: &str) -> Result<Module> {
@@ -13,6 +13,9 @@ pub fn parse(file: usize, source: &str, target: &str) -> Result<Module> {
 pub fn parse_into(module: &mut Module, file: usize, source: &str, target: &str) -> Result<()> {
     let (tokens, literals) = lex(file, source, target)?;
     Parser {
+        tree: Tree::default(),
+        pending_stmts: Vec::new(),
+        pending_args: Vec::new(),
         symbols: &mut module.symbols,
         tokens,
         literals,
@@ -24,6 +27,9 @@ pub fn parse_into(module: &mut Module, file: usize, source: &str, target: &str) 
 }
 
 struct Parser<'a> {
+    tree: Tree,
+    pending_stmts: Vec<Stmt>,
+    pending_args: Vec<Argument>,
     symbols: &'a mut Interner,
     tokens: Vec<Token>,
     literals: Vec<String>,
@@ -116,7 +122,7 @@ impl Parser<'_> {
         Ok(result)
     }
 
-    fn module(&mut self, imports: &mut Vec<Spelling>, items: &mut Vec<Item>) -> Result<()> {
+    fn module(&mut self, imports: &mut Vec<Spelling>, items: &mut Vec<Declaration>) -> Result<()> {
         while !self.at(K::Eof) {
             if self.eat(K::Import) {
                 if !self.eat(K::String) {
@@ -126,10 +132,10 @@ impl Parser<'_> {
             } else {
                 let modifiers = self.modifiers()?;
                 let kind = self.current().kind;
-                match kind {
+                let item = match kind {
                     K::Func => {
                         let external = modifiers.external;
-                        items.push(self.function(modifiers, external, false)?);
+                        self.function(modifiers, external, false)?
                     }
                     K::Struct | K::Class | K::Interface | K::Enum => {
                         self.pos += 1;
@@ -150,15 +156,19 @@ impl Parser<'_> {
                         } else {
                             ItemKind::Nominal(self.nominal(kind, modifiers.external)?)
                         };
-                        items.push(Item {
+                        Item {
                             name,
                             modifiers,
                             generics,
                             kind,
-                        });
+                        }
                     }
                     _ => return Err(self.current().span.error("expected a declaration")),
-                }
+                };
+                items.push(Declaration {
+                    item,
+                    tree: std::mem::take(&mut self.tree),
+                });
             }
             self.eat(K::Semi);
         }
@@ -364,11 +374,12 @@ impl Parser<'_> {
     fn block(&mut self) -> Result<Block> {
         self.expect(K::LBrace)?;
         self.nested(|p| {
-            let mut block = Vec::new();
+            let mark = p.pending_stmts.len();
             while !p.eat(K::RBrace) {
-                block.push(p.statement()?);
+                let stmt = p.statement()?;
+                p.pending_stmts.push(stmt);
             }
-            Ok(block)
+            Ok(p.tree.statements.list(p.pending_stmts.drain(mark..)))
         })
     }
 
@@ -380,7 +391,8 @@ impl Parser<'_> {
                 self.pos += 1;
                 let name = self.ident()?;
                 let ty = if self.eat(K::Colon) {
-                    Some(self.ty()?)
+                    let ty = self.ty()?;
+                    Some(self.tree.types.alloc(ty))
                 } else {
                     None
                 };
@@ -415,9 +427,10 @@ impl Parser<'_> {
                 let condition = self.expr()?;
                 let yes = self.block()?;
                 let no = if !self.eat(K::Else) {
-                    Vec::new()
+                    Block::default()
                 } else if self.at(K::If) {
-                    vec![self.nested(Self::statement)?]
+                    let stmt = self.nested(Self::statement)?;
+                    self.tree.statements.list([stmt])
                 } else {
                     self.block()?
                 };
@@ -461,11 +474,12 @@ impl Parser<'_> {
                     };
                     self.expect(K::Colon)?;
                     let body = self.nested(|p| {
-                        let mut body = Vec::new();
+                        let mark = p.pending_stmts.len();
                         while !matches!(p.current().kind, K::Case | K::Default | K::RBrace) {
-                            body.push(p.statement()?);
+                            let stmt = p.statement()?;
+                            p.pending_stmts.push(stmt);
                         }
-                        Ok(body)
+                        Ok(p.tree.statements.list(p.pending_stmts.drain(mark..)))
                     })?;
                     arms.push(Arm {
                         span,
@@ -514,25 +528,30 @@ impl Parser<'_> {
         })
     }
 
-    fn arguments(&mut self) -> Result<Vec<Argument>> {
+    fn arguments(&mut self) -> Result<ListId<Argument>> {
         self.expect(K::LParen)?;
-        self.list(K::RParen, |p| {
-            let label = if p.at(K::Ident) && p.tokens[p.pos + 1].kind == K::Colon {
-                let label = p.ident()?;
-                p.pos += 1;
+        let mark = self.pending_args.len();
+        while !self.at(K::RParen) {
+            let label = if self.at(K::Ident) && self.tokens[self.pos + 1].kind == K::Colon {
+                let label = self.ident()?;
+                self.pos += 1;
                 Some(label)
             } else {
                 None
             };
-            Ok(Argument {
-                label,
-                value: p.expr()?,
-            })
-        })
+            let value = self.expr()?;
+            self.pending_args.push(Argument { label, value });
+            if !self.eat(K::Comma) {
+                break;
+            }
+        }
+        self.expect(K::RParen)?;
+        Ok(self.tree.arguments.list(self.pending_args.drain(mark..)))
     }
 
-    fn expr(&mut self) -> Result<Expr> {
-        self.expression(0)
+    fn expr(&mut self) -> Result<ExprId> {
+        let expr = self.expression(0)?;
+        Ok(self.tree.exprs.alloc(expr))
     }
 
     fn expression(&mut self, min_bp: u8) -> Result<Expr> {
@@ -547,16 +566,28 @@ impl Parser<'_> {
                 self.symbols
                     .intern(&self.source[start.start as usize..start.end as usize]),
             ),
-            K::Integer => ExprKind::Integer(self.text(token).to_owned()),
-            K::Float => ExprKind::Float(self.text(token).to_owned()),
+            K::Integer => ExprKind::Integer(
+                self.text(token)
+                    .parse()
+                    .map_err(|_| start.error("invalid number"))?,
+            ),
+            K::Float => ExprKind::Float(
+                self.text(token)
+                    .parse()
+                    .map_err(|_| start.error("invalid number"))?,
+            ),
             K::True | K::False => ExprKind::Bool(token.kind == K::True),
-            K::String => ExprKind::String(self.text(token).to_owned()),
+            K::String => ExprKind::String(
+                self.tree
+                    .strings
+                    .alloc(std::mem::take(&mut self.literals[token.literal as usize])),
+            ),
             K::Null => ExprKind::Null,
             K::This => ExprKind::This,
             K::Super => ExprKind::Super,
             K::LParen => {
                 self.pos += 1;
-                let inner = self.expr()?;
+                let inner = self.expression(0)?;
                 self.expect(K::RParen)?;
                 return self.postfix(inner, min_bp);
             }
@@ -570,7 +601,7 @@ impl Parser<'_> {
                 let inner = self.expression(15)?;
                 let expr = Expr {
                     span: start.through(inner.span),
-                    kind: ExprKind::Unary(op, Box::new(inner)),
+                    kind: ExprKind::Unary(op, self.tree.exprs.alloc(inner)),
                 };
                 return self.postfix(expr, min_bp);
             }
@@ -585,15 +616,15 @@ impl Parser<'_> {
         for _ in 0..128 {
             let start = expr.span;
             let kind = if self.eat(K::Dot) {
-                ExprKind::Member(Box::new(expr), self.ident()?)
+                ExprKind::Member(self.tree.exprs.alloc(expr), self.ident()?)
             } else if self.eat(K::LBracket) {
                 let index = self.expr()?;
                 self.expect(K::RBracket)?;
-                ExprKind::Index(Box::new(expr), Box::new(index))
+                ExprKind::Index(self.tree.exprs.alloc(expr), index)
             } else if let Some(types) = self.call_types(&expr) {
                 ExprKind::Call {
-                    callee: Box::new(expr),
-                    types,
+                    callee: self.tree.exprs.alloc(expr),
+                    types: self.tree.types.list(types),
                     args: self.arguments()?,
                 }
             } else if let Some((op, left, right)) = infix(self.current().kind) {
@@ -601,7 +632,8 @@ impl Parser<'_> {
                     return Ok(expr);
                 }
                 self.pos += 1;
-                ExprKind::Binary(op, Box::new(expr), Box::new(self.expression(right)?))
+                let rhs = self.expression(right)?;
+                ExprKind::Binary(op, self.tree.exprs.alloc(expr), self.tree.exprs.alloc(rhs))
             } else {
                 return Ok(expr);
             };

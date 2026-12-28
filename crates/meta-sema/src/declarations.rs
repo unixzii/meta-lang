@@ -76,7 +76,7 @@ fn metadata(
     })
 }
 
-pub fn collect(items: &[ast::Item], symbols: Interner, target: &str) -> Result<Module> {
+pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> Result<Module> {
     let mut module = Module {
         symbols,
         ..Default::default()

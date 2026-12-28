@@ -69,9 +69,9 @@ fn infer(module: &Module, formal: &Ty, actual: &Ty, subst: &mut Substitution) {
 }
 
 impl Checker<'_> {
-    pub fn member(&self, obj: &ast::Expr, field: &ast::Ident, span: Span) -> Result<Expr> {
+    pub fn member(&self, obj: &ast::ExprId, field: &ast::Ident, span: Span) -> Result<Expr> {
         let name = &self.module.symbols[field.symbol];
-        if let E::Name(n) = &obj.kind
+        if let E::Name(n) = &self.tree.exprs[*obj].kind
             && !self.locals.contains_key(n)
             && let Some(data) = self.module.types.get(&self.module.symbols[*n])
             && data.kind == Kind::Enum
@@ -85,9 +85,9 @@ impl Checker<'_> {
                 node: Node::Case(name.to_owned()),
             });
         }
-        let receiver = if self.initializing && matches!(obj.kind, E::This) {
+        let receiver = if self.initializing && matches!(self.tree.exprs[*obj].kind, E::This) {
             Expr {
-                span: obj.span,
+                span: self.tree.exprs[*obj].span,
                 node: Node::This,
                 ty: self.owner.unwrap().ty,
             }
@@ -147,7 +147,7 @@ impl Checker<'_> {
 
     pub fn call(
         &self,
-        callee: &ast::Expr,
+        callee: &ast::ExprId,
         syntax: &[ast::Type],
         args: &[Argument],
         span: Span,
@@ -157,7 +157,7 @@ impl Checker<'_> {
             .iter()
             .map(|ty| types::value_type(self.module, self.generics, ty))
             .collect::<Result<Vec<_>>>()?;
-        match &callee.kind {
+        match &self.tree.exprs[*callee].kind {
             E::Name(name) => {
                 let symbol = name;
                 let name = &self.module.symbols[*symbol];
@@ -211,18 +211,23 @@ impl Checker<'_> {
                 if !types.is_empty() {
                     return Err(span.error("methods do not take type arguments"));
                 }
-                if matches!(obj.kind, E::Super) && self.function.is_some_and(|f| f.inline) {
-                    return Err(obj.span.error("super is unavailable in inline functions"));
+                if matches!(self.tree.exprs[*obj].kind, E::Super)
+                    && self.function.is_some_and(|f| f.inline)
+                {
+                    return Err(self.tree.exprs[*obj]
+                        .span
+                        .error("super is unavailable in inline functions"));
                 }
-                let receiver = if matches!(obj.kind, E::Super) {
-                    let base = self
-                        .owner
-                        .and_then(|t| t.base.as_ref())
-                        .ok_or_else(|| obj.span.error("no base class in this context"))?;
+                let receiver = if matches!(self.tree.exprs[*obj].kind, E::Super) {
+                    let base = self.owner.and_then(|t| t.base.as_ref()).ok_or_else(|| {
+                        self.tree.exprs[*obj]
+                            .span
+                            .error("no base class in this context")
+                    })?;
                     Expr {
                         ty: self.module.types[base].ty,
                         node: Node::Super,
-                        span: obj.span,
+                        span: self.tree.exprs[*obj].span,
                     }
                 } else {
                     self.expr(obj, None)?
@@ -349,7 +354,7 @@ impl Checker<'_> {
                     .span
                     .error(format!("expected argument label '{}'", param.name.text)));
             }
-            if !matches!(arg.value.kind, E::Null)
+            if !matches!(self.tree.exprs[arg.value].kind, E::Null)
                 && generics
                     .iter()
                     .any(|n| !subst.contains_key(n) && self.module.tcx.contains(param.ty, *n))
