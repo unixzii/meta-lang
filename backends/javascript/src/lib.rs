@@ -2,6 +2,7 @@
 mod declarations;
 mod emit;
 mod expressions;
+mod overloads;
 
 use std::collections::BTreeSet;
 
@@ -23,6 +24,7 @@ impl Backend for JavaScript {
         })?;
         let mut generator = Generator {
             module,
+            dispatch: overloads::Dispatch::new(module)?,
             features: Features::default(),
             next: 0,
         };
@@ -63,13 +65,27 @@ impl Backend for JavaScript {
 
 fn header(module: &Module, declarations: bool) -> String {
     let mut imports = BTreeSet::new();
-    for (id, meta) in module.types.iter().map(|(n, t)| (n, &t.meta)).chain(
-        module
-            .functions
-            .values()
-            .filter(|_| !declarations)
-            .map(|f| (&f.id.name, &f.meta)),
-    ) {
+    for (id, meta) in module
+        .types
+        .iter()
+        .map(|(n, t)| (n.clone(), &t.meta))
+        .chain(
+            module
+                .functions
+                .values()
+                .filter(|_| !declarations)
+                .map(|f| {
+                    (
+                        if overloads::overloaded(module, f) {
+                            overloads::internal(f)
+                        } else {
+                            f.id.name.clone()
+                        },
+                        &f.meta,
+                    )
+                }),
+        )
+    {
         if let Some(attr) = &meta.native
             && let Some(path) = option(attr, "module")
         {
@@ -223,6 +239,7 @@ struct Features {
 
 struct Generator<'a> {
     module: &'a Module,
+    dispatch: overloads::Dispatch,
     features: Features,
     next: usize,
 }
@@ -234,7 +251,14 @@ impl Generator<'_> {
 
     fn method(&self, f: &Function) -> String {
         let original = original(self.module, f);
-        member(&original.meta, &original.id.name)
+        if original.meta.external {
+            return member(&original.meta, &original.id.name);
+        }
+        let owner = &self.module.types[f.id.owner.as_ref().unwrap()];
+        if owner.kind != Kind::Interface && overloads::overloaded(self.module, f) {
+            return member(&f.meta, &overloads::internal(f));
+        }
+        member(&f.meta, self.dispatch.name(f))
     }
 
     fn temp(&mut self) -> String {

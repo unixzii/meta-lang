@@ -114,10 +114,30 @@ impl Generator<'_> {
                 );
             }
             w.open(header);
-            if !interface {
-                let (access, params) = if let Some(f) = data.constructor() {
-                    (access(&f.meta), self.ts_params(f))
-                } else if data.kind == Kind::Struct {
+            if !interface && data.methods.contains_key(INIT) {
+                let mut constructor = false;
+                for init in data
+                    .methods
+                    .overloads(INIT)
+                    .iter()
+                    .filter(|f| f.meta.exported)
+                {
+                    let params = self.ts_params(init);
+                    if let Some(entry) = &init.meta.js_name {
+                        let generic = generic_list(&data.generics);
+                        w.line(format!(
+                            "static {entry}{generic}({params}): {name}{generic};"
+                        ));
+                    } else {
+                        constructor = true;
+                        w.line(format!("{}constructor({params});", access(&init.meta)));
+                    }
+                }
+                if !constructor {
+                    w.line("private constructor();");
+                }
+            } else if !interface {
+                let (access, params) = if data.kind == Kind::Struct {
                     (
                         "",
                         data.fields
@@ -148,7 +168,11 @@ impl Generator<'_> {
                 w.line(format!(
                     "{}{}({}): {};",
                     access(&f.meta),
-                    self.method(f),
+                    if f.overrides {
+                        self.method(f)
+                    } else {
+                        self.dispatch.name(f).to_owned()
+                    },
                     self.ts_params(f),
                     self.return_type(f.result, f.is_async)
                 ));
@@ -159,7 +183,7 @@ impl Generator<'_> {
         for f in self.module.functions.values().filter(|f| f.meta.exported) {
             w.line(format!(
                 "export function {}{}({}): {};",
-                f.id.name,
+                self.dispatch.name(f).to_owned(),
                 generic_list(
                     &f.generics
                         .iter()

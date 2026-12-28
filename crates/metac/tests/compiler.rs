@@ -624,3 +624,62 @@ fn inline_subscripts_preserve_native_targets_and_evaluate_arguments_once() {
         "one Unit call",
     );
 }
+
+#[test]
+fn javascript_requires_explicit_exports_for_overlapping_runtime_shapes() {
+    for source in [
+        "export func f(x: Int32) {} export func f(x: Float64) {}",
+        "export class Foo { init(x: Int32) {} init(x: Float64) {} }",
+        "export interface API { func f(x: String?) func f(x: Int32?) }",
+        "export struct Box<T> { let value: T } export func f(x: Box<Int32>) {} export func f(x: Box<String>) {}",
+        "export func f(x: (String) -> Bool) {} export func f(x: (Bool) -> Bool) {}",
+    ] {
+        let p = Project::new(source);
+        let error = p.compile("js").unwrap_err();
+        assert!(error.contains("@jsName"), "{error}");
+        p.compile("swift").unwrap();
+    }
+    let p = Project::new(
+        r#"
+        @jsName("other") export func f(x: Float64) {}
+        export func f(x: Int32) {}
+        export func other() {}
+    "#,
+    );
+    assert!(
+        p.compile("js")
+            .unwrap_err()
+            .contains("duplicate JavaScript export")
+    );
+}
+
+#[test]
+fn overloads_keep_external_bindings_and_initializer_labels() {
+    let p = Project::new(
+        r#"
+        @native("Base") external open class Base {
+            #if swift
+            @native("init(number:)")
+            #endif
+            init(value: Int32)
+            #if swift
+            @native("init(text:)")
+            #endif
+            init(value: String)
+            @native("readNumber") open func read(value: Int32) -> Int32
+            @native("readText") open func read(value: String) -> Int32
+        }
+        class Derived: Base {
+            init(value: String): super(value) {}
+            override func read(value: String) -> Int32 { return super.read(value) }
+        }
+        func demo() -> Int32 { return Derived("x").read(1) + Base(1).read("x") }
+    "#,
+    );
+    let swift = p.compile("swift").unwrap();
+    assert!(swift.contains("super.init(text: value)"), "{swift}");
+    assert!(swift.contains("Base(number: Int32(1))"), "{swift}");
+    let js = p.compile("js").unwrap();
+    assert!(js.contains("super.readText(value)"), "{js}");
+    assert!(js.contains(".readNumber(1)"), "{js}");
+}

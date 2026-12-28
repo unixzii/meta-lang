@@ -42,7 +42,7 @@ impl<'a> Generator<'a> {
             }
             Node::Closure(c) => self.closure(pool, c, expr.ty),
             Node::WeakRead(id) => format!("({}?.deref() ?? null)", id.name(self.module)),
-            Node::FunctionRef(id) => symbol(&self.module.function(id).meta, &id.name),
+            Node::FunctionRef(id) => overloads::function(self.module, self.module.function(id)),
             Node::Int(n) => n.to_string(),
             Node::Float(n) => format!("{n:?}"),
             Node::Bool(b) => b.to_string(),
@@ -87,15 +87,21 @@ impl<'a> Generator<'a> {
                         };
                         format!("{name}.{}{suffix}", case.name.text)
                     }
-                    Target::Construct(_) => {
-                        format!("new {}({args})", self.type_name(self.module.name(expr.ty)))
+                    Target::Construct(index) => {
+                        let name = self.module.name(expr.ty);
+                        let data = &self.module.types[name];
+                        if !data.meta.external && data.methods.overloads(INIT).len() > 1 {
+                            format!("new {name}(__metaInit_{name}, {index}, [{args}])")
+                        } else {
+                            format!("new {}({args})", self.type_name(name))
+                        }
                     }
                     Target::Function(id) => {
                         let f = self.module.function(id);
                         if let Some(r) = recv {
                             format!("{r}.{}({args})", self.method(f))
                         } else {
-                            format!("{}({args})", symbol(&f.meta, &id.name))
+                            format!("{}({args})", overloads::function(self.module, f))
                         }
                     }
                     Target::Builtin(op) => self.builtin(*op, recv.unwrap_or_default(), args),

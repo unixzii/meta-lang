@@ -1,0 +1,47 @@
+// Equal labels are intentional. Only the input types select the implementation.
+export func describe(value: String) -> String { return "text" }
+export func describe(value: Int32) -> String { return "integer" }
+export func describe(value: Int32, radix: Int32) -> String { return "radix" }
+
+@jsName("numberAsInteger")
+export func numberKind(value: Int32) -> Int32 { return 10 }
+
+@jsName("numberAsDecimal")
+export func numberKind(value: Float64) -> Int32 { return 20 }
+
+export interface Lookup {
+    @operator("[]") func read(key: String) -> Int32
+    @operator("[]") func read(key: Int32) -> Int32
+}
+
+export class Table: Lookup {
+    let seed: Int32
+
+    init(value: Int32) { this.seed = value }
+    init(value: String) { this.seed = 7 }
+
+    @jsName("fromDecimal")
+    init(value: Float64) { this.seed = 9 }
+
+    func read(key: Int32) -> Int32 { return this.seed + key }
+    func read(key: String) -> Int32 { return this.seed }
+
+    func score(value: Int32) -> Int32 { return 3 }
+    @jsName("scoreDecimal")
+    func score(value: Float64) -> Int32 { return 4 }
+}
+
+inline func offset(value: Int32) -> Int32 { return value + 1 }
+inline func offset(value: String) -> Int32 { return 2 }
+
+func fromInterface(table: Lookup) -> Int32 {
+    return table.read(key: "0") + table.read(key: 1) + table[2]
+}
+
+export func exercise() -> Int32 {
+    let table = Table(value: 7)
+    let decimal = Table(value: 7.0)
+    let classify: (Float64) -> Int32 = numberKind
+    return fromInterface(table) + decimal.seed + classify(42.0)
+        + numberKind(value: 42) + table.score(42.0) + offset("text") + offset(0)
+}

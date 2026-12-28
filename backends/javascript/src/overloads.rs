@@ -1,0 +1,238 @@
+//! Meta calls target one implementation directly. Only host entry points
+//! dispatch at runtime, and only when their accepted JS values are disjoint.
+use super::*;
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+#[derive(PartialEq, Eq)]
+enum Shape<'a> {
+    Any,
+    Primitive(&'static str),
+    Object,
+    Class(&'a str),
+}
+
+fn shape(module: &Module, ty: Ty) -> Shape<'_> {
+    match module.kind(module.tcx.required(ty)) {
+        TyKind::I32 | TyKind::F64 => Shape::Primitive("number"),
+        TyKind::Bool => Shape::Primitive("boolean"),
+        TyKind::Text => Shape::Primitive("string"),
+        TyKind::Function(_) => Shape::Primitive("function"),
+        TyKind::Named(name, _) => {
+            let data = &module.types[name];
+            match data.kind {
+                Kind::Enum if !data.has_payload() => Shape::Primitive("string"),
+                Kind::Class if !data.meta.external => Shape::Class(name),
+                _ if data.meta.external => Shape::Any,
+                _ => Shape::Object,
+            }
+        }
+        _ => Shape::Any,
+    }
+}
+
+fn disjoint(module: &Module, a: Ty, b: Ty) -> bool {
+    if a != module.tcx.required(a) && b != module.tcx.required(b) {
+        return false;
+    }
+    use Shape::*;
+    match (shape(module, a), shape(module, b)) {
+        (Any, _) | (_, Any) | (Class(_), Object) | (Object, Class(_)) => false,
+        (a, b) => a != b,
+    }
+}
+
+pub(super) fn guard(module: &Module, f: &Function) -> String {
+    let mut tests = vec![format!("__metaArgs.length === {}", f.params.len())];
+    for (i, p) in f.params.iter().enumerate() {
+        let arg = format!("__metaArgs[{i}]");
+        let test = match shape(module, p.ty) {
+            Shape::Any => continue,
+            Shape::Primitive(kind) => format!("typeof {arg} === \"{kind}\""),
+            Shape::Object => format!("{arg} !== null && typeof {arg} === \"object\""),
+            Shape::Class(name) => format!("{arg} instanceof {name}"),
+        };
+        tests.push(if module.tcx.required(p.ty) == p.ty {
+            test
+        } else {
+            format!("({arg} === null || {test})")
+        });
+    }
+    tests.join(" && ")
+}
+
+pub(super) fn overloaded(module: &Module, f: &Function) -> bool {
+    let scope =
+        f.id.owner
+            .as_ref()
+            .map_or(&module.functions, |n| &module.types[n].methods);
+    scope.overloads(&f.id.name).len() > 1
+}
+
+pub(super) fn internal(f: &Function) -> String {
+    format!("__metaOverload{}_{}", f.id.index, f.name.text)
+}
+
+pub(super) fn function(module: &Module, f: &Function) -> String {
+    if overloaded(module, f)
+        && (!f.meta.external
+            || f.meta
+                .native
+                .as_ref()
+                .is_some_and(|a| option(a, "module").is_some()))
+    {
+        symbol(&f.meta, &internal(f))
+    } else {
+        symbol(&f.meta, f.meta.js_name.as_deref().unwrap_or(&f.id.name))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Dispatch {
+    // A class must expose the same JS entry point as each requirement it implements.
+    aliases: BTreeMap<Rc<FunctionId>, String>,
+}
+
+impl Dispatch {
+    pub fn new(module: &Module) -> Result<Self> {
+        let mut plan = Self::default();
+        for f in module.functions() {
+            if let Some(name) = &f.meta.js_name {
+                if !identifier(name)
+                    || reserved(name)
+                    || name.starts_with("__meta")
+                    || matches!(
+                        name.as_str(),
+                        "constructor" | "__proto__" | "prototype" | "then"
+                    )
+                    || (f.is_init()
+                        && matches!(name.as_str(), "name" | "length" | "caller" | "arguments"))
+                {
+                    return Err(f
+                        .name
+                        .span
+                        .error(format!("invalid JavaScript export name '{name}'")));
+                }
+                plan.aliases.insert(f.id.clone(), name.clone());
+            }
+        }
+        for data in module
+            .types
+            .values()
+            .filter(|d| d.kind == Kind::Class && !d.interfaces.is_empty())
+        {
+            for view in module.interfaces(&data.ty) {
+                let parent = &module.types[module.name(view)];
+                let subst = parent
+                    .type_params
+                    .iter()
+                    .copied()
+                    .zip(module.args(view).iter().copied())
+                    .collect();
+                for req in parent.methods.values() {
+                    let Some(witness) = module.implementation(data, req, &subst) else {
+                        continue;
+                    };
+                    let name = plan.name(req).to_owned();
+                    if let Some(old) = plan.aliases.insert(witness.id.clone(), name.clone())
+                        && name != old
+                    {
+                        return Err(witness.name.span.error(format!("incompatible JavaScript names '{old}' and '{name}' for interface method")));
+                    }
+                }
+            }
+        }
+        plan.validate(module, None, &module.functions)?;
+        for data in module.types.values().filter(|d| !d.meta.external) {
+            plan.validate(module, Some(data), &data.methods)?;
+        }
+        Ok(plan)
+    }
+
+    pub fn name<'a>(&'a self, f: &'a Function) -> &'a str {
+        self.aliases.get(&f.id).map_or(&f.id.name, String::as_str)
+    }
+
+    pub fn exposed(&self, f: &Function) -> bool {
+        f.meta.exported || self.aliases.contains_key(&f.id)
+    }
+
+    fn validate(&self, module: &Module, owner: Option<&Nominal>, scope: &Functions) -> Result<()> {
+        let mut used = BTreeMap::new();
+        for f in scope.values().filter(|f| self.exposed(f)) {
+            let name = self.name(f);
+            if name != f.id.name
+                && (scope.contains_key(name)
+                    || owner.map_or_else(
+                        || module.types.contains_key(name),
+                        |d| d.field(name).is_some(),
+                    ))
+            {
+                return Err(f
+                    .name
+                    .span
+                    .error(format!("duplicate JavaScript export '{name}'")));
+            }
+            if let Some(other) = used.insert(name, &f.id.name)
+                && other != &f.id.name
+            {
+                return Err(f
+                    .name
+                    .span
+                    .error(format!("duplicate JavaScript export '{name}'")));
+            }
+            for other in &scope.overloads(&f.id.name)[..f.id.index] {
+                if self.exposed(other)
+                    && self.name(other) == name
+                    && f.params.len() == other.params.len()
+                    && !f
+                        .params
+                        .iter()
+                        .zip(&other.params)
+                        .any(|(a, b)| disjoint(module, a.ty, b.ty))
+                {
+                    return Err(f.name.span.error(format!(
+                        "JavaScript cannot distinguish overloads of '{}'. Use @jsName(\"...\") to export a separate entry point", f.name.text)));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn groups<'a>(&'a self, functions: &'a [Function]) -> BTreeMap<&'a str, Vec<&'a Function>> {
+        let mut entries = BTreeMap::<_, Vec<_>>::new();
+        for f in functions.iter().filter(|f| self.exposed(f)) {
+            entries.entry(self.name(f)).or_default().push(f);
+        }
+        entries
+    }
+}
+
+impl Generator<'_> {
+    pub(super) fn wrappers(&self, scope: &Functions, w: &mut Writer) {
+        for group in scope.groups().filter(|g| g.len() > 1 && !g[0].is_init()) {
+            let member = group[0].id.owner.is_some();
+            for (name, variants) in self.dispatch.groups(group) {
+                let prefix = if member { "" } else { "export function " };
+                let receiver = if member { "this." } else { "" };
+                w.blank();
+                if !member && let [only] = variants.as_slice() {
+                    w.line(format!("export {{ {} as {name} }};", internal(only)));
+                    continue;
+                }
+                w.open(format!("{prefix}{name}(...__metaArgs)"));
+                for f in variants {
+                    w.line(format!(
+                        "if ({}) return {receiver}{}(...__metaArgs);",
+                        guard(self.module, f),
+                        internal(f)
+                    ));
+                }
+                w.line(format!(
+                    "throw new TypeError(\"No matching overload for {name}\");"
+                ));
+                w.close();
+            }
+        }
+    }
+}

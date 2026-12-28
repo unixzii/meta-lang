@@ -57,6 +57,10 @@ impl<'a> Generator<'a> {
                 .as_ref()
                 .map(|b| format!(" extends {}", self.type_name(b)))
                 .unwrap_or_default();
+            let inits = data.methods.overloads(INIT);
+            if inits.len() > 1 {
+                w.line(format!("const __metaInit_{name} = Symbol();"));
+            }
             w.open_fmt(format_args!("{prefix}class {name}{base}"));
             if data.kind == Kind::Struct {
                 let params = data
@@ -76,30 +80,22 @@ impl<'a> Generator<'a> {
                 for field in &data.fields {
                     w.line_fmt(format_args!("{};", member(&field.meta, &field.name.text)));
                 }
-                let init = data.constructor();
-                let plan = &data.initializers[0];
-                w.open_fmt(format_args!(
-                    "constructor({})",
-                    init.map(params).unwrap_or_default()
-                ));
-                if let Some(f) = init {
-                    self.check_params(f, &mut w);
-                    if let Some((_, args)) = &plan.super_call {
-                        w.line_fmt(format_args!("super({});", self.args(&plan.pool, args)));
-                    }
-                }
-                for (field, expr) in data.fields.iter().zip(&plan.fields) {
-                    let value = self.expr(&plan.pool, expr);
-                    w.line_fmt(format_args!(
-                        "this.{} = {value};",
-                        member(&field.meta, &field.name.text)
+                if inits.len() > 1 {
+                    self.constructors(data, inits, &mut w);
+                } else {
+                    let init = data.constructor();
+                    w.open(format!(
+                        "constructor({})",
+                        init.map(params).unwrap_or_default()
                     ));
+                    self.initialize(data, init, &mut w);
+                    w.close();
                 }
-                if let Some(f) = init {
-                    self.block(&f.pool, &f.body, &mut w);
-                }
+                self.factories(data, inits, &mut w);
             }
-            w.close();
+            if data.kind == Kind::Struct {
+                w.close();
+            }
             for f in data
                 .methods
                 .values()
@@ -116,15 +112,24 @@ impl<'a> Generator<'a> {
                 self.block(&f.pool, &f.body, &mut w);
                 w.close();
             }
+            self.wrappers(&data.methods, &mut w);
             w.close();
             w.blank();
         }
         for f in self.module.functions.values().filter(|f| f.emitted()) {
             w.open_fmt(format_args!(
                 "{}{}function {}({})",
-                export(&f.meta),
+                if overloads::overloaded(self.module, f) {
+                    ""
+                } else {
+                    export(&f.meta)
+                },
                 async_prefix(f.is_async),
-                f.id.name,
+                if overloads::overloaded(self.module, f) {
+                    overloads::internal(f)
+                } else {
+                    self.dispatch.name(f).to_owned()
+                },
                 params(f)
             ));
             self.check_params(f, &mut w);
@@ -132,7 +137,88 @@ impl<'a> Generator<'a> {
             w.close();
             w.blank();
         }
+        self.wrappers(&self.module.functions, &mut w);
         w.finish()
+    }
+
+    fn initialize(&mut self, data: &Nominal, init: Option<&Function>, w: &mut Writer) {
+        let plan = &data.initializers[init.map_or(0, |f| f.id.index)];
+        if let Some(f) = init {
+            self.check_params(f, w);
+        }
+        if let Some((_, args)) = &plan.super_call {
+            w.line(format!("super({});", self.args(&plan.pool, args)));
+        }
+        for (field, expr) in data.fields.iter().zip(&plan.fields) {
+            let value = self.expr(&plan.pool, expr);
+            w.line(format!(
+                "this.{} = {value};",
+                member(&field.meta, &field.name.text)
+            ));
+        }
+        if let Some(f) = init {
+            self.block(&f.pool, &f.body, w);
+        }
+    }
+
+    // Internal calls carry a module-private symbol, the statically resolved
+    // initializer index and the evaluated arguments. Host calls enter by shape.
+    fn constructors(&mut self, data: &Nominal, inits: &[Function], w: &mut Writer) {
+        let name = &data.name.text;
+        w.open("constructor(...__metaArgs)");
+        w.line("let __metaIndex = -1;");
+        w.open(format!("if (__metaArgs[0] === __metaInit_{name})"));
+        w.line("__metaIndex = __metaArgs[1];");
+        w.line("__metaArgs = __metaArgs[2];");
+        w.close();
+        for f in inits
+            .iter()
+            .filter(|f| f.meta.exported && f.meta.js_name.is_none())
+        {
+            w.line(format!(
+                "else if ({}) __metaIndex = {};",
+                overloads::guard(self.module, f),
+                f.id.index
+            ));
+        }
+        for f in inits {
+            w.open(format!("if (__metaIndex === {})", f.id.index));
+            if !f.params.is_empty() {
+                w.line(format!("let [{}] = __metaArgs;", params(f)));
+            }
+            self.initialize(data, Some(f), w);
+            w.line("return;");
+            w.close();
+        }
+        w.line(format!(
+            "throw new TypeError(\"No matching initializer for {name}\");"
+        ));
+        w.close();
+    }
+
+    fn factories(&self, data: &Nominal, inits: &[Function], w: &mut Writer) {
+        let name = &data.name.text;
+        for (entry, group) in self.dispatch.groups(inits) {
+            if entry == INIT {
+                continue;
+            }
+            w.open(format!("static {entry}(...__metaArgs)"));
+            if inits.len() == 1 {
+                w.line(format!("return new {name}(...__metaArgs);"));
+            } else {
+                for f in group {
+                    w.line(format!(
+                        "if ({}) return new {name}(__metaInit_{name}, {}, __metaArgs);",
+                        overloads::guard(self.module, f),
+                        f.id.index
+                    ));
+                }
+                w.line(format!(
+                    "throw new TypeError(\"No matching initializer for {entry}\");"
+                ));
+            }
+            w.close();
+        }
     }
 
     fn check_params(&mut self, f: &Function, w: &mut Writer) {
