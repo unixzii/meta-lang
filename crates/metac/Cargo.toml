@@ -16,3 +16,8 @@ meta-javascript.workspace = true
 
 [lints]
 workspace = true
+
+[[bench]]
+name = "compile"
+harness = false
+test = false

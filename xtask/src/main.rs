@@ -13,6 +13,7 @@ const HELP: &str = "\
 Usage: cargo xtask <task> [options]
 
 Tasks:
+  bench     Benchmark release compilation of multi-file projects
   check     Check formatting, lint the workspace and run Rust tests
   e2e       Compile and exercise generated modules from native hosts
   test      Run check and e2e
@@ -37,6 +38,9 @@ fn run() -> Result<()> {
     env::set_current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())?;
     let mut args = env::args().skip(1);
     match args.next().as_deref() {
+        Some("bench") if args.len() == 0 => {
+            cargo(&["bench", "--locked", "-p", "metac", "--bench", "compile"])
+        }
         Some("check") if args.len() == 0 => check(),
         Some("test") => {
             let options = e2e::Options::parse(args)?;

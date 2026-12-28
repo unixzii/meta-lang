@@ -49,3 +49,12 @@ reports a skipped declaration check when the compiler is unavailable.
 The [architecture guide](docs/architecture.md) documents how to register a
 backend. For a new feature, include the equivalent Meta source and the expected
 observable behavior in the review description.
+
+## Compiler benchmarks
+
+Run `cargo xtask bench` on an idle machine. Each case uses 100 imported files
+with 10,000 functions. The harness reports the median and minimum of nine
+warm release compilations per backend, including loading and teardown. It
+excludes input generation, output writes, and host compilation. Compare the
+output fingerprints as well as the timings. Keep the machine, toolchain, and
+workloads fixed when comparing revisions.
