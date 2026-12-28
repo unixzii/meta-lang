@@ -4,7 +4,28 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Meta — Source-to-Source Compiler</title>
-  <meta name="description" content="Meta is a statically typed language that compiles directly to native source files for JavaScript, Swift, Kotlin, C#, and beyond.">
+  <meta name="description" content="Write shared logic once in Meta, a statically typed language that compiles to every language.">
+  <link rel="canonical" href="https://meta.cy4n.dev/">
+  <link rel="icon" href="./favicon.ico" sizes="16x16 32x32 48x48">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml" sizes="any">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" sizes="180x180">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Meta">
+  <meta property="og:url" content="https://meta.cy4n.dev/">
+  <meta property="og:title" content="Meta — Source-to-Source Compiler">
+  <meta property="og:description" content="Write shared logic once in Meta, a statically typed language that compiles to every language.">
+  <meta property="og:image" content="https://meta.cy4n.dev/og.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The Meta wordmark transitions from smooth black letters on white to pixelated white letters on black.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Meta — Source-to-Source Compiler">
+  <meta name="twitter:description" content="Write shared logic once in Meta, a statically typed language that compiles to every language.">
+  <meta name="twitter:image" content="https://meta.cy4n.dev/og.png">
+  <meta name="twitter:image:alt" content="The Meta wordmark transitions from smooth black letters on white to pixelated white letters on black.">
+
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
@@ -17,6 +38,7 @@
       <span class="topbar-meta">SOURCE-TO-SOURCE COMPILER</span>
       <nav class="topbar-nav" aria-label="Primary">
         <a href="#compare" class="topbar-link">OUTPUT</a>
+        <a href="#demo" class="topbar-link">LIVE DEMO</a>
         <a href="https://github.com/unixzii/meta-lang" target="_blank" rel="noopener noreferrer" class="topbar-link">
           <span>GITHUB</span>
           <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
@@ -131,11 +153,49 @@
       </div>
     </section>
 
-    <!-- 03 CLOSING CTA -->
+    <!-- 03 LIVE DEMO -->
+    <section class="demo" id="demo" aria-label="Live rasterizer demo">
+      <div class="pane-header pane-header-light">
+        <div class="pane-title-group">
+          <span class="pane-index">03</span>
+          <span class="pane-role">LIVE DEMO</span>
+          <a href="https://github.com/unixzii/meta-lang/tree/main/examples/rasterizer" class="pane-filename topbar-link" target="_blank" rel="noopener noreferrer" aria-label="View Rasterizer.meta and example sources on GitHub">
+            <span>Rasterizer.meta</span>
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M7 7h10v10" />
+              <path d="M7 17 17 7" />
+            </svg>
+          </a>
+        </div>
+        <!-- Lucide icons, see lucide-LICENSE.txt -->
+        <div class="demo-controls">
+          <button type="button" id="demo-playback" aria-controls="demo-stage">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <g id="demo-pause-icon">
+                <rect x="14" y="3" width="5" height="18" rx="1" />
+                <rect x="5" y="3" width="5" height="18" rx="1" />
+              </g>
+              <path id="demo-play-icon" d="M5 5a2 2 0 0 1 3.008-1.728l11.997 6.998a2 2 0 0 1 .003 3.458l-12 7A2 2 0 0 1 5 19z" />
+            </svg>
+            <span>PAUSE</span>
+          </button>
+          <button type="button" id="demo-reset" aria-controls="demo-stage">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+              <path d="M3 3v5h5" />
+            </svg>
+            <span>RESET</span>
+          </button>
+        </div>
+      </div>
+      <canvas id="demo-stage" aria-label="Drag the outline points to edit a glyph. Click the raster to change resolution."></canvas>
+    </section>
+
+    <!-- 04 CLOSING CTA -->
     <section class="cta" id="start" aria-label="Get started">
       <div class="cta-inner">
         <div class="cta-index-row">
-          <span class="index-tag">03</span>
+          <span class="index-tag">04</span>
           <span class="index-label">GETTING STARTED</span>
         </div>
 
@@ -194,5 +254,6 @@ metac YourMasterpiece.meta --target swift</code></pre>
   </footer>
 
   <script type="module" src="./app.js"></script>
+  <script type="module" src="./demo.js"></script>
 </body>
 </html>

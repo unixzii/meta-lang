@@ -1,0 +1,127 @@
+import SIMD
+import Collections
+
+enum Curve {
+    case line
+    case quadratic(Int32)
+    case cubic(Int32, Int32)
+}
+
+struct Segment {
+    let start: Int32
+    let end: Int32
+    let curve: Curve
+
+    func sample(points: List<Float64x2>, t: Float64) -> Float64x2 {
+        let a = points[this.start]
+        let b = points[this.end]
+        let u = 1.0 - t
+        return switch this.curve {
+            case .line: lerp(a, b, t)
+            case .quadratic(c): a * (u*u) + points[c] * (2.0*u*t) + b * (t*t)
+            case .cubic(c, d): a * (u*u*u) + points[c] * (3.0*u*u*t)
+                + points[d] * (3.0*u*t*t) + b * (t*t*t)
+        }
+    }
+}
+
+struct Edge {
+    let a: Float64x2
+    let b: Float64x2
+}
+
+// The editor and scan converter share one normalized, y-down coordinate space.
+class Outline {
+    let points: MutableList<Float64x2>
+    let segments: MutableList<Segment>
+    let edges: MutableList<Edge>
+    private let center: Float64x2
+    private let scale: Float64x2
+    private var first: Int32 = 0
+    private var last: Int32 = 0
+
+    init(center: Float64x2, scale: Float64x2, points: MutableList<Float64x2>,
+         segments: MutableList<Segment>, edges: MutableList<Edge>) {
+        this.points = points
+        this.segments = segments
+        this.edges = edges
+        this.center = center
+        this.scale = scale
+    }
+
+    private func add(x: Float64, y: Float64) -> Int32 {
+        let p = splat(0.5) + (Float64x2(x, y) - this.center) * this.scale
+        this.points.add(p)
+        return this.points.size - 1
+    }
+
+    func move(x: Float64, y: Float64) {
+        this.first = this.add(x, y)
+        this.last = this.first
+    }
+
+    private func connect(end: Int32, curve: Curve) {
+        this.segments.add(Segment(this.last, end, curve))
+        this.last = end
+    }
+
+    func line(x: Float64, y: Float64) {
+        this.connect(this.add(x, y), .line)
+    }
+
+    func quad(cx: Float64, cy: Float64, x: Float64, y: Float64) {
+        let c = this.add(cx, cy)
+        this.connect(this.add(x, y), .quadratic(c))
+    }
+
+    func cubic(cx: Float64, cy: Float64, dx: Float64, dy: Float64, x: Float64, y: Float64) {
+        let c = this.add(cx, cy)
+        let d = this.add(dx, dy)
+        this.connect(this.add(x, y), .cubic(c, d))
+    }
+
+    func close() { this.connect(this.first, .line) }
+
+    func close(cx: Float64, cy: Float64, dx: Float64, dy: Float64) {
+        this.connect(this.first, .cubic(this.add(cx, cy), this.add(dx, dy)))
+    }
+
+    func flatten() {
+        this.edges.clear()
+        for s in this.segments {
+            let count = switch s.curve { case .line: 1 case .quadratic: 16 case .cubic: 32 }
+            var a = this.points[s.start]
+            var i = 1
+            while i <= count {
+                let b = s.sample(this.points, Float64(i) / Float64(count))
+                this.edges.add(Edge(a, b))
+                a = b
+                i += 1
+            }
+        }
+    }
+
+    // An anchor carries its adjacent handles. A handle can also move independently.
+    func drag(index: Int32, delta: Float64x2) {
+        let p = this.points[index]
+        let shift = clamp(p + delta, splat(0.01), splat(0.99)) - p
+        this.points[index] = p + shift
+        for s in this.segments {
+            switch s.curve {
+                case .line: continue
+                case .quadratic(c):
+                    if s.start == index || s.end == index {
+                        this.points[c] = clamp(this.points[c] + shift, splat(0.01), splat(0.99))
+                    }
+                case .cubic(c, d):
+                    if s.start == index { this.points[c] = clamp(this.points[c] + shift, splat(0.01), splat(0.99)) }
+                    if s.end == index { this.points[d] = clamp(this.points[d] + shift, splat(0.01), splat(0.99)) }
+            }
+        }
+    }
+}
+
+func outline(x: Float64, y: Float64, extent: Float64) -> Outline {
+    return Outline(Float64x2(x, y), Float64x2(0.81, -0.81) / extent,
+        mutableListOf<Float64x2>(), mutableListOf<Segment>(), mutableListOf<Edge>())
+}

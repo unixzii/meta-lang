@@ -1,0 +1,86 @@
+// Simplified from Inter Bold, SIL OFL 1.1 (see inter-OFL.txt).
+// Font units, y up. Shared endpoints keep closed contours closed while editing.
+import "Outline.meta"
+
+func glyph(index: Int32) -> Outline {
+    if index == 0 {
+        let m = outline(954, 745, 1639)
+        m.move(135, 0)
+        m.line(135, 1490)
+        m.line(603, 1490)
+        m.line(845, 806)
+        m.quad(900, 620, 955, 350)
+        m.quad(1010, 620, 1066, 806)
+        m.line(1304, 1490)
+        m.line(1774, 1490)
+        m.line(1774, 0)
+        m.line(1467, 0)
+        m.line(1467, 703)
+        m.line(1477, 1220)
+        m.quad(1400, 908, 1330, 703)
+        m.line(1083, 0)
+        m.line(826, 0)
+        m.line(575, 703)
+        m.quad(505, 908, 429, 1220)
+        m.line(438, 703)
+        m.line(438, 0)
+        m.close()
+        return m
+    }
+    if index == 1 {
+        let e = outline(612, 555, 1154)
+        e.move(633, -22)
+        e.cubic(289, -22, 81, 199, 81, 553)
+        e.cubic(81, 896, 294, 1132, 618, 1132)
+        e.cubic(885, 1132, 1143, 968, 1143, 565)
+        e.line(1143, 481)
+        e.line(378, 481)
+        e.cubic(383, 295, 485, 204, 638, 204)
+        e.cubic(743, 204, 822, 250, 854, 336)
+        e.line(1126, 285)
+        e.close(1072, 100, 893, -22)
+        e.move(378, 669)
+        e.line(856, 669)
+        e.cubic(849, 815, 760, 906, 621, 906)
+        e.close(476, 906, 387, 809)
+        return e
+    }
+    if index == 2 {
+        let t = outline(367, 684, 1400)
+        t.move(683, 1118)
+        t.line(683, 889)
+        t.line(20, 889)
+        t.line(20, 1118)
+        t.close()
+        t.move(174, 1384)
+        t.line(474, 1384)
+        t.line(474, 327)
+        t.cubic(474, 222, 548, 207, 671, 236)
+        t.line(714, 11)
+        t.quad(604, -16, 520, -16)
+        t.cubic(294, -16, 174, 90, 174, 301)
+        t.close()
+        return t
+    }
+    let a = outline(565, 555, 1154)
+    a.move(440, -22)
+    a.cubic(229, -22, 68, 95, 68, 313)
+    a.cubic(68, 577, 270, 635, 490, 656)
+    a.cubic(696, 677, 761, 683, 761, 761)
+    a.cubic(761, 857, 699, 910, 586, 910)
+    a.cubic(471, 910, 400, 854, 375, 781)
+    a.line(100, 827)
+    a.cubic(157, 1022, 338, 1132, 586, 1132)
+    a.cubic(827, 1132, 1061, 1039, 1061, 753)
+    a.line(1061, 0)
+    a.line(777, 0)
+    a.line(777, 155)
+    a.close(713, 49, 566, -22)
+    a.move(525, 189)
+    a.cubic(666, 189, 763, 282, 763, 400)
+    a.line(763, 521)
+    a.cubic(723, 494, 606, 479, 541, 470)
+    a.cubic(431, 455, 356, 412, 356, 321)
+    a.close(356, 234, 425, 189)
+    return a
+}

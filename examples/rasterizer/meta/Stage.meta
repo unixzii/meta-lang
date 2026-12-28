@@ -1,0 +1,237 @@
+import Collections
+import SIMD
+import "Scanline.meta"
+
+// Grayscale in [0, 1]. Text is centered vertically, with horizontal anchor 0..1.
+export interface Surface {
+    func rect(x: Float64, y: Float64, w: Float64, h: Float64, gray: Float64)
+    func line(x: Float64, y: Float64, x2: Float64, y2: Float64, width: Float64, gray: Float64)
+    func circle(x: Float64, y: Float64, radius: Float64, gray: Float64)
+    func text(value: String, x: Float64, y: Float64, size: Float64, mono: Bool, anchor: Float64, gray: Float64)
+}
+
+func resolution(i: Int32) -> Int32 {
+    return switch i { case 0: 16 case 1: 32 case 2: 64 case 3: 128 default: 256 }
+}
+
+func letter(i: Int32) -> String {
+    return switch i { case 0: "M" case 1: "e" case 2: "t" default: "a" }
+}
+
+struct Panel {
+    let x: Float64
+    let y: Float64
+    let width: Float64
+    let height: Float64
+    let output: Bool
+
+    func margin() -> Float64 { return min(34.0, this.width * 0.05) }
+    func titleHeight() -> Float64 { return min(36.0, this.height * 0.10) }
+    func bar() -> Float64 { return min(56.0, this.height * 0.14) }
+    func side() -> Float64 {
+        return max(1.0, min(this.width - 2.0 * this.margin(), this.height - this.titleHeight() - this.bar() - 24.0))
+    }
+    func origin() -> Float64x2 {
+        return Float64x2(this.x + (this.width - this.side()) * 0.5, this.y + (this.height + this.titleHeight() - this.bar() - this.side()) * 0.5)
+    }
+    func point(p: Float64x2) -> Float64x2 { return this.origin() + p * this.side() }
+    func contains(p: Float64x2) -> Bool {
+        return p.x >= this.x && p.x < this.x + this.width && p.y >= this.y && p.y < this.y + this.height
+    }
+    func inStage(p: Float64x2) -> Bool {
+        return this.contains(p) && p.y > this.y + this.titleHeight() && p.y < this.y + this.height - this.bar()
+    }
+    func count() -> Int32 {
+        if this.output { return 5 }
+        return 4
+    }
+    func pitch() -> Float64 { return min(54.0, (this.width - 2.0 * this.margin()) / Float64(this.count())) }
+    func button(i: Int32) -> Float64 {
+        return this.x + this.width - this.margin() - this.pitch() * (Float64(this.count() - i) - 0.5)
+    }
+    func option(p: Float64x2) -> Int32 {
+        if !this.contains(p) || p.y < this.y + this.height - this.bar() { return -1 }
+        var i = 0
+        while i < this.count() {
+            if p.x >= this.button(i) - this.pitch() * 0.5 && p.x < this.button(i) + this.pitch() * 0.5 { return i }
+            i += 1
+        }
+        return -1
+    }
+
+    func frame(c: Surface, selected: Int32, pointer: Float64x2) {
+        let left = this.x + this.margin()
+        let right = this.x + this.width - this.margin()
+        let top = this.y + this.titleHeight() * 0.5
+        let bottom = this.y + this.height - this.bar() * 0.5
+        var bg = 0.04
+        var ink = 1.0
+        var muted = 0.68
+        var rule = 0.20
+        var title = "VECTOR OUTLINE"
+        var hint = "DRAG POINTS TO EDIT"
+        var label = "GLYPH"
+        if this.output {
+            bg = 1.0
+            ink = 0.04
+            muted = 0.38
+            rule = 0.86
+            title = "RASTER OUTPUT"
+            hint = "CLICK TO CYCLE"
+            label = "RESOLUTION"
+        }
+        c.rect(this.x, this.y, this.width, this.height, bg)
+        c.rect(this.x, this.y + this.titleHeight(), this.width, 1, rule)
+        c.rect(this.x, this.y + this.height - this.bar(), this.width, 1, rule)
+        c.text(title, left, top, 11, true, 0, ink)
+        if this.width >= 330 { c.text(hint, right, top, 10, true, 1, muted) }
+        if this.button(0) - left > 104 { c.text(label, left, bottom, 11, true, 0, muted) }
+        let hover = this.option(pointer)
+        var i = 0
+        while i < this.count() {
+            let x = this.button(i)
+            let h = min(34.0, this.bar() - 8.0)
+            var color = ink
+            if i == selected || i == hover {
+                var fill = rule
+                if i == selected {
+                    fill = ink
+                    color = bg
+                }
+                c.rect(x - this.pitch() * 0.5 + 2, bottom - h * 0.5, this.pitch() - 4, h, fill)
+            }
+            if this.output {
+                c.text(digits(resolution(i)), x, bottom, 13, true, 0.5, color)
+            } else {
+                c.text(letter(i), x, bottom, 21, false, 0.5, color)
+            }
+            i += 1
+        }
+    }
+
+    func grid(c: Surface, n: Int32) {
+        let o = this.origin()
+        let side = this.side()
+        var gray = 0.16
+        var ticks = 8
+        var weight = 0.8
+        if this.output {
+            gray = 0.90
+            ticks = n
+            weight = min(1.35, side / Float64(n) * 0.1)
+            if side / Float64(n) < 4.0 { ticks = 0 }
+        }
+        var i = 0
+        while i <= ticks && ticks > 0 {
+            let d = side * Float64(i) / Float64(ticks)
+            c.line(o.x + d, o.y, o.x + d, o.y + side, weight, gray)
+            c.line(o.x, o.y + d, o.x + side, o.y + d, weight, gray)
+            i += 1
+        }
+        var mark = 0.68
+        if this.output { mark = 0.42 }
+        for dx in listOf(0.0, side) {
+            for dy in listOf(0.0, side) {
+                let x = o.x + dx
+                let y = o.y + dy
+                c.line(x - 5, y, x + 5, y, 1, mark)
+                c.line(x, y - 5, x, y + 5, 1, mark)
+            }
+        }
+    }
+}
+
+func panel(width: Float64, height: Float64, output: Bool) -> Panel {
+    var offset = 0.0
+    if output { offset = 0.5 }
+    if width < 760 && height > width {
+        return Panel(0, height * offset, width, height * 0.5, output)
+    }
+    return Panel(width * offset, 0, width * 0.5, height, output)
+}
+
+func handle(c: Surface, a: Float64x2, b: Float64x2) {
+    c.line(a.x, a.y, b.x, b.y, 1, 0.53)
+    c.circle(b.x, b.y, 3.8, 0.85)
+    c.circle(b.x, b.y, 2.5, 0.04)
+}
+
+func drawOutline(c: Surface, view: Panel, path: Outline, hover: Int32) {
+    let points = path.points
+    for s in path.segments {
+        let a = view.point(points[s.start])
+        let b = view.point(points[s.end])
+        switch s.curve {
+            case .line: continue
+            case .quadratic(i):
+                handle(c, a, view.point(points[i]))
+                handle(c, b, view.point(points[i]))
+            case .cubic(i, j):
+                handle(c, a, view.point(points[i]))
+                handle(c, b, view.point(points[j]))
+        }
+    }
+    for edge in path.edges {
+        let a = view.point(edge.a)
+        let b = view.point(edge.b)
+        c.line(a.x, a.y, b.x, b.y, 2.0, 1)
+    }
+    for s in path.segments {
+        let a = view.point(points[s.start])
+        c.rect(a.x - 4, a.y - 4, 8, 8, 1)
+    }
+    if hover >= 0 {
+        let p = view.point(points[hover])
+        c.circle(p.x, p.y, 9, 1)
+        c.circle(p.x, p.y, 5, 0.04)
+    }
+}
+
+func drawPixels(c: Surface, view: Panel, runs: List<Run>, n: Int32) {
+    let o = view.origin()
+    let unit = view.side() / Float64(n)
+    for run in runs {
+        c.rect(o.x + Float64(run.x) * unit, o.y + Float64(run.y) * unit,
+            Float64(run.width) * unit, unit, 1.0 - 0.96 * Float64(run.coverage))
+    }
+}
+
+func scan(c: Surface, view: Panel, hits: List<Crossing>, y: Float64, row: Int32) {
+    let o = view.origin()
+    let side = view.side()
+    let py = o.y + y * side
+    var ink = 1.0
+    var bg = 0.04
+    var badge = view.x
+    if view.output {
+        bg = 1.0
+        ink = 0.04
+        badge = view.x + view.width - 40
+    }
+    c.rect(view.x, py - 0.5, view.width, 1, ink)
+    var winding = 0
+    var start = 0.0
+    var coverage = 0.0
+    for hit in hits {
+        let x = o.x + hit.x * side
+        if winding == 0 { start = hit.x }
+        winding += hit.direction
+        if winding == 0 {
+            let width = hit.x - start
+            coverage += width
+            var fill = ink
+            if view.output { fill = bg }
+            c.rect(o.x + start * side, py - 1.5, width * side, 3, fill)
+        }
+        if !view.output {
+            c.rect(x - 5, py - 5, 10, 10, ink)
+            c.rect(x - 2, py - 2, 4, 4, bg)
+        }
+    }
+    var label = digits(row)
+    if row < 10 { label = "0" + label }
+    if row < 100 { label = "0" + label }
+    if view.output { label = digits(truncate(coverage * 100.0 + 0.5)) + "%" }
+    c.rect(badge, py - 10, 40, 20, ink)
+    c.text(label, badge + 20, py, 11, true, 0.5, bg)
+}

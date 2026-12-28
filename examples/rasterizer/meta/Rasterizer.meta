@@ -1,0 +1,198 @@
+import Collections
+import SIMD
+import "Glyphs.meta"
+import "Stage.meta"
+
+struct ResetMotion {
+    let start: List<Float64x2>
+    let target: Outline
+}
+
+export class Rasterizer {
+    private var width: Float64 = 0.0
+    private var height: Float64 = 0.0
+    private var selected: Int32 = 3
+    private var level: Int32 = 1
+    private var drawing: Outline? = null
+    private var pixels: List<Run>? = null
+    private var location: Float64x2? = null
+    private var grabbed: Int32 = -1
+    private var offset: Float64x2? = null
+    private var paused: Bool = false
+    private var phase: Float64 = 0.0
+    private var scanY: Float64 = 0.5
+    private var demo: Bool = true
+    private var flex: Float64 = 0.0
+    private var home: ResetMotion? = null
+    private var velocity: Float64 = 0.0
+    private var remaining: Float64 = 0.0
+
+    init() {}
+
+    private func pointer() -> Float64x2 { return this.location ?? splat(-1.0) }
+
+    private func path() -> Outline {
+        if let current = this.drawing { return current }
+        let created = glyph(this.selected)
+        this.drawing = created
+        return created
+    }
+
+    private func hit(view: Panel) -> Int32 {
+        if !view.inStage(this.pointer()) { return -1 }
+        let points = this.path().points
+        var best = 14.0 * 14.0
+        var found = -1
+        var i = 0
+        while i < points.size {
+            let d = lengthSquared(view.point(points[i]) - this.pointer())
+            if d < best {
+                found = i
+                best = d
+            }
+            i += 1
+        }
+        return found
+    }
+
+    func cursor() -> String {
+        if this.grabbed >= 0 { return "grabbing" }
+        let left = panel(this.width, this.height, false)
+        let right = panel(this.width, this.height, true)
+        if this.hit(left) >= 0 { return "grab" }
+        if left.option(this.pointer()) >= 0 ||
+            right.option(this.pointer()) >= 0 || right.inStage(this.pointer()) { return "pointer" }
+        return "default"
+    }
+
+    func reset() {
+        this.demo = false
+        this.grabbed = -1
+        this.home = ResetMotion(this.path().points.snapshot(), glyph(this.selected))
+        this.remaining = 1.0
+        this.velocity = 0.0
+    }
+
+    func onDoubleClick(x: Float64, y: Float64) {
+        if panel(this.width, this.height, false).inStage(Float64x2(x, y)) { this.reset() }
+    }
+
+    func isPaused() -> Bool { return this.paused }
+    func togglePause() { this.paused = !this.paused }
+
+    func onPointerDown(x: Float64, y: Float64) {
+        this.location = Float64x2(x, y)
+        this.demo = false
+        let left = panel(this.width, this.height, false)
+        let right = panel(this.width, this.height, true)
+        let index = left.option(this.pointer())
+        let quality = right.option(this.pointer())
+        if index >= 0 {
+            if index != this.selected {
+                this.selected = index
+                this.drawing = null
+                this.home = null
+                this.pixels = null
+            }
+        } else if quality >= 0 || right.inStage(this.pointer()) {
+            this.level = (this.level + 1) % 5
+            if quality >= 0 { this.level = quality }
+            this.pixels = null
+        } else {
+            this.grabbed = this.hit(left)
+            if this.grabbed >= 0 {
+                this.home = null
+                this.offset = left.point(this.path().points[this.grabbed]) - this.pointer()
+            }
+        }
+    }
+
+    func onPointerMove(x: Float64, y: Float64) {
+        this.location = Float64x2(x, y)
+        let left = panel(this.width, this.height, false)
+        if this.grabbed >= 0 {
+            let path = this.path()
+            let target = (this.pointer() + (this.offset ?? splat(0.0)) - left.origin()) / left.side()
+            path.drag(this.grabbed, target - path.points[this.grabbed])
+            this.pixels = null
+        }
+    }
+
+    func onPointerUp(x: Float64, y: Float64) {
+        this.onPointerMove(x, y)
+        this.grabbed = -1
+    }
+
+    func onPointerCancel() {
+        this.grabbed = -1
+        this.onPointerLeave()
+    }
+
+    func onPointerLeave() { this.location = null }
+
+    func step(seconds: Float64) {
+        let dt = min(1.0 / 30.0, max(0.0, seconds))
+        let path = this.path()
+        if let motion = this.home {
+            // Integrate a damped spring shared by all displaced points.
+            this.velocity += (-240.0 * this.remaining - 21.0 * this.velocity) * dt
+            this.remaining += this.velocity * dt
+            if lengthSquared(Float64x2(this.remaining, this.velocity)) < 0.000001 {
+                this.drawing = motion.target
+                this.home = null
+            } else {
+                var i = 0
+                while i < path.points.size {
+                    path.points[i] = lerp(motion.target.points[i], motion.start[i], this.remaining)
+                    i += 1
+                }
+            }
+            this.pixels = null
+        }
+        let left = panel(this.width, this.height, false)
+        let right = panel(this.width, this.height, true)
+        if left.inStage(this.pointer()) || right.inStage(this.pointer()) {
+            var view = left
+            if right.inStage(this.pointer()) { view = right }
+            this.scanY = min(0.9999, max(0.0, (this.pointer().y - view.origin().y) / view.side()))
+        } else if !this.paused {
+            this.phase += dt
+            let autoY = 0.5 + 0.37 * sine(this.phase * 0.87)
+            this.scanY += (autoY - this.scanY) * dt * 12.0
+            if this.demo {
+                // Move the bowl and both tangent handles together on the initial a.
+                let next = 0.055 * sine(this.phase * 1.6)
+                path.drag(1, Float64x2(next - this.flex, 0))
+                this.flex = next
+                this.pixels = null
+            }
+        }
+    }
+
+    func render(c: Surface, width: Float64, height: Float64) {
+        this.width = width
+        this.height = height
+        let left = panel(width, height, false)
+        let right = panel(width, height, true)
+        let path = this.path()
+        let n = resolution(this.level)
+        if this.pixels == null {
+            path.flatten()
+            this.pixels = rasterize(path.edges, n)
+        }
+        left.frame(c, this.selected, this.pointer())
+        right.frame(c, this.level, this.pointer())
+        left.grid(c, n)
+        var hover = this.grabbed
+        if hover < 0 { hover = this.hit(left) }
+        drawOutline(c, left, path, hover)
+        if let runs = this.pixels { drawPixels(c, right, runs, n) }
+        right.grid(c, n)
+        let row = truncate(this.scanY * Float64(n))
+        let y = (Float64(row) + 0.5) / Float64(n)
+        let hits = mutableListOf<Crossing>()
+        intersect(path.edges, y, hits)
+        scan(c, left, hits, y, row)
+        scan(c, right, hits, y, row)
+    }
+}

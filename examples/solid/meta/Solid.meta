@@ -1,0 +1,558 @@
+// Solid — 1-Bit SIMD Bayer-Dithered 3D Polyhedron.
+// A calm, Swiss-minimalist monochrome 3D sculpture written once in Meta:
+//   - Float32x4: 3D rotation matrix rows, face lighting dot products, and
+//                4-wide SIMD scanline triangle rasterization
+//   - UInt8x16:  4x4 Bayer ordered dithering threshold matrix
+//   - Float64x2: smooth inertial tumble physics & pointer light tracking
+// Requires only two host Canvas primitives: `clear` and `fillRect`.
+
+import Collections
+import SIMD
+import "Math.meta"
+import "Geometry3D.meta"
+
+export interface PixelCanvas {
+    func clear()
+    func fillRect(x: Float64, y: Float64, width: Float64, height: Float64)
+}
+
+// 160 x 160 crisp 1-bit monochrome stage.
+func stageSize() -> Int32 { return 160 }
+
+// Classic 4x4 ordered Bayer matrix packed into a single 16-byte SIMD vector.
+func bayer4x4() -> UInt8x16 {
+    return UInt8x16(
+         0,  8,  2, 10,
+        12,  4, 14,  6,
+         3, 11,  1,  9,
+        15,  7, 13,  5
+    )
+}
+
+struct Rotation3 {
+    let r0: Float32x4
+    let r1: Float32x4
+    let r2: Float32x4
+
+    func transform(v: Float32x4) -> Float32x4 {
+        return Float32x4(
+            dot(this.r0, v),
+            dot(this.r1, v),
+            dot(this.r2, v),
+            Float32(0.0)
+        )
+    }
+}
+
+// Compose yaw (Y), pitch (X), and subtle roll (Z) into 3 SIMD basis rows.
+func makeRotation(yaw: Float64, pitch: Float64, roll: Float64) -> Rotation3 {
+    let cy = mathCos(yaw)
+    let sy = mathSin(yaw)
+    let cx = mathCos(pitch)
+    let sx = mathSin(pitch)
+    let cz = mathCos(roll)
+    let sz = mathSin(roll)
+
+    // R = Rz * Rx * Ry
+    let m00 = cz * cy - sz * sx * sy
+    let m01 = -sz * cx
+    let m02 = cz * sy + sz * sx * cy
+
+    let m10 = sz * cy + cz * sx * sy
+    let m11 = cz * cx
+    let m12 = sz * sy - cz * sx * cy
+
+    let m20 = -cx * sy
+    let m21 = sx
+    let m22 = cx * cy
+
+    return Rotation3(
+        r0: vec3(m00, m01, m02),
+        r1: vec3(m10, m11, m12),
+        r2: vec3(m20, m21, m22)
+    )
+}
+
+struct ScreenVert {
+    let x: Float32
+    let y: Float32
+    let z: Float32
+}
+
+func makePixelBuffer() -> MutableList<UInt8> {
+    let total = stageSize() * stageSize()
+    let buf = mutableListOf<UInt8>()
+    var i = 0
+    while i < total {
+        buf.add(UInt8(0))
+        i += 1
+    }
+    return buf
+}
+
+export class SolidScene {
+    private var shape: SolidShape = .cube
+    private var mesh: Mesh? = null
+    private var pixels: MutableList<UInt8>? = null
+    private var bayer: UInt8x16? = null
+
+    private var time: Float64 = 0.0
+    private var yaw: Float64 = 0.68
+    private var pitch: Float64 = 0.46
+    private var roll: Float64 = 0.08
+    private var velYaw: Float64 = 0.0
+    private var velPitch: Float64 = 0.0
+
+    // Spring-animated scale pop when cycling shapes on click.
+    private var scale: Float64 = 1.0
+    private var scaleVel: Float64 = 0.0
+
+    // Pointer state for drag-to-spin, click-to-morph, and lamp tracking.
+    private var pointerX: Float64 = 0.0
+    private var pointerY: Float64 = 0.0
+    private var lightX: Float64 = -0.35
+    private var lightY: Float64 = -0.45
+    private var dragging: Bool = false
+    private var dragStartX: Float64 = 0.0
+    private var dragStartY: Float64 = 0.0
+    private var dragMoved: Float64 = 0.0
+    private var lastPointerX: Float64 = 0.0
+    private var lastPointerY: Float64 = 0.0
+    private var pointerInside: Bool = false
+
+    private var viewX: Float64 = 0.0
+    private var viewY: Float64 = 0.0
+    private var viewSide: Float64 = 480.0
+
+    // Tight dirty rectangle for O(area) clearing and RLE scanning.
+    private var dirtyMinX: Int32 = 0
+    private var dirtyMaxX: Int32 = 159
+    private var dirtyMinY: Int32 = 0
+    private var dirtyMaxY: Int32 = 159
+
+    init() {}
+
+    private func ensureMesh() -> Mesh {
+        if let m = this.mesh { return m }
+        let created = buildMesh(this.shape)
+        this.mesh = created
+        return created
+    }
+
+    private func ensurePixels() -> MutableList<UInt8> {
+        if let p = this.pixels { return p }
+        let created = makePixelBuffer()
+        this.pixels = created
+        return created
+    }
+
+    private func ensureBayer() -> UInt8x16 {
+        if let b = this.bayer { return b }
+        let created = bayer4x4()
+        this.bayer = created
+        return created
+    }
+
+    private func updateNormalizedPointer(x: Float64, y: Float64) {
+        let side = max(1.0, this.viewSide)
+        this.pointerX = clampF(((x - this.viewX) / side) * 2.0 - 1.0, -1.0, 1.0)
+        this.pointerY = clampF(((y - this.viewY) / side) * 2.0 - 1.0, -1.0, 1.0)
+    }
+
+    func onPointerMove(x: Float64, y: Float64) {
+        this.pointerInside = true
+        this.updateNormalizedPointer(x, y)
+        if this.dragging {
+            let dx = x - this.lastPointerX
+            let dy = y - this.lastPointerY
+            this.dragMoved += mathSqrt(dx * dx + dy * dy)
+            let sensitivity = 2.6 / max(180.0, this.viewSide)
+            let dYaw = dx * sensitivity
+            let dPitch = dy * sensitivity
+            this.yaw += dYaw
+            this.pitch = clampF(this.pitch + dPitch, -1.35, 1.35)
+            // Capture angular velocity for inertial spin on release.
+            this.velYaw = dYaw * 42.0
+            this.velPitch = dPitch * 42.0
+        }
+        this.lastPointerX = x
+        this.lastPointerY = y
+    }
+
+    func onPointerDown(x: Float64, y: Float64) {
+        this.pointerInside = true
+        this.dragging = true
+        this.dragStartX = x
+        this.dragStartY = y
+        this.lastPointerX = x
+        this.lastPointerY = y
+        this.dragMoved = 0.0
+        this.velYaw = 0.0
+        this.velPitch = 0.0
+        this.updateNormalizedPointer(x, y)
+    }
+
+    func onPointerUp(x: Float64, y: Float64) {
+        if this.dragging && this.dragMoved < 6.0 {
+            // Crisp click -> cycle Cube -> Octahedron -> Icosahedron with elastic pop.
+            this.shape = nextShape(this.shape)
+            this.mesh = buildMesh(this.shape)
+            this.scale = 0.84
+            this.scaleVel = 3.6
+            this.velYaw += 1.6
+        }
+        this.dragging = false
+        this.updateNormalizedPointer(x, y)
+    }
+
+    func onPointerLeave() {
+        this.pointerInside = false
+        this.dragging = false
+    }
+
+    func step(dt: Float64) {
+        let safeDt = clampF(dt, 0.0, 0.05)
+        this.time += safeDt
+
+        // Smooth studio lamp tracking toward cursor (returns gently to top-left when idle).
+        var targetLX = -0.38
+        var targetLY = -0.52
+        if this.pointerInside {
+            targetLX = -0.25 + this.pointerX * 0.55
+            targetLY = -0.35 + this.pointerY * 0.55
+        }
+        let lampFollow = clampF(safeDt * 6.5, 0.0, 1.0)
+        this.lightX += (targetLX - this.lightX) * lampFollow
+        this.lightY += (targetLY - this.lightY) * lampFollow
+
+        // Calm cruise rotation blended with drag inertia.
+        if !this.dragging {
+            let damp = clampF(1.0 - safeDt * 2.8, 0.75, 1.0)
+            this.velYaw *= damp
+            this.velPitch *= damp
+
+            let cruiseYaw = 0.34
+            this.yaw += (cruiseYaw + this.velYaw) * safeDt
+            this.pitch += this.velPitch * safeDt
+            // Gently relax pitch back toward calm architectural 3/4 view when idle.
+            let targetPitch = 0.46 + mathSin(this.time * 0.55) * 0.07
+            this.pitch += (targetPitch - this.pitch) * clampF(safeDt * 0.75, 0.0, 1.0)
+        }
+        this.roll = mathSin(this.time * 0.38) * 0.06
+
+        // Elastic scale spring for shape morph click feedback.
+        let springForce = (1.0 - this.scale) * 140.0
+        this.scaleVel = (this.scaleVel + springForce * safeDt) * clampF(1.0 - safeDt * 12.0, 0.5, 1.0)
+        this.scale = clampF(this.scale + this.scaleVel * safeDt, 0.65, 1.25)
+    }
+
+    private func markDirty(x: Int32, y: Int32) {
+        if x < this.dirtyMinX { this.dirtyMinX = x }
+        if x > this.dirtyMaxX { this.dirtyMaxX = x }
+        if y < this.dirtyMinY { this.dirtyMinY = y }
+        if y > this.dirtyMaxY { this.dirtyMaxY = y }
+    }
+
+    private func clearDirtyBuffer(buf: MutableList<UInt8>) {
+        let n = stageSize()
+        let x0 = max(0, this.dirtyMinX)
+        let x1 = min(n - 1, this.dirtyMaxX)
+        let y0 = max(0, this.dirtyMinY)
+        let y1 = min(n - 1, this.dirtyMaxY)
+        var y = y0
+        while y <= y1 {
+            let rowBase = y * n
+            var x = x0
+            while x <= x1 {
+                buf[rowBase + x] = UInt8(0)
+                x += 1
+            }
+            y += 1
+        }
+        this.dirtyMinX = n
+        this.dirtyMaxX = -1
+        this.dirtyMinY = n
+        this.dirtyMaxY = -1
+    }
+
+    // 4-wide SIMD scanline triangle rasterizer with UInt8x16 4x4 Bayer dithering.
+    private func rasterizeTriangle(
+        buf: MutableList<UInt8>,
+        bayer: UInt8x16,
+        v0: ScreenVert,
+        v1: ScreenVert,
+        v2: ScreenVert,
+        inkLevel: Int32
+    ) {
+        let n = stageSize()
+        let minXF = min(Float64(v0.x), min(Float64(v1.x), Float64(v2.x)))
+        let maxXF = max(Float64(v0.x), max(Float64(v1.x), Float64(v2.x)))
+        let minYF = min(Float64(v0.y), min(Float64(v1.y), Float64(v2.y)))
+        let maxYF = max(Float64(v0.y), max(Float64(v1.y), Float64(v2.y)))
+
+        let x0 = floorIntInRange(minXF, 0, n - 1)
+        let x1 = floorIntInRange(maxXF + 1.0, 0, n - 1)
+        let y0 = floorIntInRange(minYF, 0, n - 1)
+        let y1 = floorIntInRange(maxYF + 1.0, 0, n - 1)
+        if x0 > x1 || y0 > y1 { return }
+
+        // Edge equations: E(x, y) = a*x + b*y + c.
+        // Screen Y points down; normalize sign so interior pixels have E >= 0.
+        var a0 = v1.y - v2.y
+        var b0 = v2.x - v1.x
+        var c0 = v1.x * v2.y - v2.x * v1.y
+
+        var a1 = v2.y - v0.y
+        var b1 = v0.x - v2.x
+        var c1 = v2.x * v0.y - v0.x * v2.y
+
+        var a2 = v0.y - v1.y
+        var b2 = v1.x - v0.x
+        var c2 = v0.x * v1.y - v1.x * v0.y
+
+        let area = a2 * v2.x + b2 * v2.y + c2
+        if area < Float32(0.0) {
+            a0 = -a0; b0 = -b0; c0 = -c0
+            a1 = -a1; b1 = -b1; c1 = -c1
+            a2 = -a2; b2 = -b2; c2 = -c2
+        }
+
+        let a0v = splat(a0)
+        let a1v = splat(a1)
+        let a2v = splat(a2)
+        let laneOff = Float32x4(Float32(0.5), Float32(1.5), Float32(2.5), Float32(3.5))
+        let xStartAligned = (x0 / 4) * 4
+
+        this.markDirty(x0, y0)
+        this.markDirty(x1, y1)
+
+        var y = y0
+        while y <= y1 {
+            let py = Float32(y) + Float32(0.5)
+            let rowBase = y * n
+            let bayerRow = (y % 4) * 4
+            let rowC0 = splat(b0 * py + c0)
+            let rowC1 = splat(b1 * py + c1)
+            let rowC2 = splat(b2 * py + c2)
+
+            var x = xStartAligned
+            while x <= x1 {
+                let px = splat(Float32(x)) + laneOff
+                let e0 = a0v * px + rowC0
+                let e1 = a1v * px + rowC1
+                let e2 = a2v * px + rowC2
+
+                // Evaluate all 4 horizontal pixels from SIMD edge functions.
+                var lane = 0
+                while lane < 4 {
+                    let gx = x + lane
+                    if gx >= x0 && gx <= x1 {
+                        if e0[lane] >= Float32(0.0) && e1[lane] >= Float32(0.0) && e2[lane] >= Float32(0.0) {
+                            let threshold = Int32(bayer[bayerRow + (gx % 4)])
+                            if inkLevel > threshold {
+                                buf[rowBase + gx] = UInt8(1)
+                            }
+                        }
+                    }
+                    lane += 1
+                }
+                x += 4
+            }
+            y += 1
+        }
+    }
+
+    // Crisp 1-pixel Bresenham architectural edge line into the same 1-bit grid.
+    private func rasterizeEdge(buf: MutableList<UInt8>, ax: Float32, ay: Float32, bx: Float32, by: Float32) {
+        let n = stageSize()
+        var x0 = floorIntInRange(Float64(ax) + 0.5, 0, n - 1)
+        var y0 = floorIntInRange(Float64(ay) + 0.5, 0, n - 1)
+        let x1 = floorIntInRange(Float64(bx) + 0.5, 0, n - 1)
+        let y1 = floorIntInRange(Float64(by) + 0.5, 0, n - 1)
+
+        this.markDirty(min(x0, x1), min(y0, y1))
+        this.markDirty(max(x0, x1), max(y0, y1))
+
+        let dx = absI(x1 - x0)
+        let dy = -absI(y1 - y0)
+        var sx = -1
+        if x0 < x1 { sx = 1 }
+        var sy = -1
+        if y0 < y1 { sy = 1 }
+        var err = dx + dy
+
+        while true {
+            buf[y0 * n + x0] = UInt8(1)
+            if x0 == x1 && y0 == y1 { break }
+            let e2 = 2 * err
+            if e2 >= dy {
+                if x0 == x1 { break }
+                err += dy
+                x0 += sx
+            }
+            if e2 <= dx {
+                if y0 == y1 { break }
+                err += dx
+                y0 += sy
+            }
+        }
+    }
+
+    // Soft floating 1-bit Bayer ground shadow anchoring the sculpture in white space.
+    private func rasterizeShadow(buf: MutableList<UInt8>, bayer: UInt8x16, bob: Float64) {
+        let n = stageSize()
+        let cx = Float32(80.0)
+        let cy = Float32(144.0)
+        let rx = Float32((30.0 - bob * 3.5) * this.scale)
+        let ry = Float32((5.8 - bob * 0.6) * this.scale)
+        let invRx2 = splat(Float32(1.0) / (rx * rx))
+        let invRy2 = splat(Float32(1.0) / (ry * ry))
+        let one4 = splat(Float32(1.0))
+        let zero4 = splat(Float32(0.0))
+        let laneOff = Float32x4(Float32(0.5), Float32(1.5), Float32(2.5), Float32(3.5))
+
+        let x0 = floorIntInRange(Float64(cx - rx - 1.0), 0, n - 1)
+        let x1 = floorIntInRange(Float64(cx + rx + 1.0), 0, n - 1)
+        let y0 = floorIntInRange(Float64(cy - ry - 1.0), 0, n - 1)
+        let y1 = floorIntInRange(Float64(cy + ry + 1.0), 0, n - 1)
+
+        this.markDirty(x0, y0)
+        this.markDirty(x1, y1)
+
+        let xStart = (x0 / 4) * 4
+        var y = y0
+        while y <= y1 {
+            let dy = Float32(y) + Float32(0.5) - cy
+            let dyTerm = splat(dy * dy) * invRy2
+            let rowBase = y * n
+            let bayerRow = (y % 4) * 4
+            var x = xStart
+            while x <= x1 {
+                let dx = splat(Float32(x)) + laneOff - splat(cx)
+                let r2 = dx * dx * invRx2 + dyTerm
+                let density = clamp(one4 - r2, zero4, one4) * Float32(4.2)
+                var lane = 0
+                while lane < 4 {
+                    let gx = x + lane
+                    if gx >= x0 && gx <= x1 {
+                        let threshold = Float32(Int32(bayer[bayerRow + (gx % 4)])) + Float32(0.6)
+                        if density[lane] > threshold {
+                            buf[rowBase + gx] = UInt8(1)
+                        }
+                    }
+                    lane += 1
+                }
+                x += 4
+            }
+            y += 1
+        }
+    }
+
+    func render(canvas: PixelCanvas, width: Float64, height: Float64) {
+        let n = stageSize()
+        let margin = min(width, height) * 0.08
+        let side = max(64.0, min(width, height) - margin * 2.0)
+        let cell = side / Float64(n)
+        let originX = (width - side) * 0.5
+        let originY = (height - side) * 0.5
+
+        this.viewX = originX
+        this.viewY = originY
+        this.viewSide = side
+
+        canvas.clear()
+
+        let buf = this.ensurePixels()
+        let bayer = this.ensureBayer()
+        let currentMesh = this.ensureMesh()
+        this.clearDirtyBuffer(buf)
+
+        // Subtle calm floating bob.
+        let bob = mathSin(this.time * 1.45) * 0.045
+        this.rasterizeShadow(buf, bayer, bob)
+
+        // Transform all 3D vertices via SIMD Rotation3 + perspective projection.
+        let rot = makeRotation(this.yaw, this.pitch, this.roll)
+        let lightDir = vec3Normalize(vec3(this.lightX, -this.lightY, 0.92))
+        let focal = Float32(198.0 * this.scale)
+        let camDist = Float32(3.65)
+        let cx = Float32(80.0)
+        let cy = Float32(69.0 - bob * 38.0)
+
+        let projected = mutableListOf<ScreenVert>()
+        let worldVerts = mutableListOf<Float32x4>()
+        for v in currentMesh.vertices {
+            let rv = rot.transform(v)
+            worldVerts.add(rv)
+            let invZ = focal / (camDist - rv.z)
+            projected.add(ScreenVert(
+                x: cx + rv.x * invZ,
+                y: cy - rv.y * invZ,
+                z: rv.z
+            ))
+        }
+
+        // Rasterize front-facing convex facets + their crisp outer edges.
+        for face in currentMesh.faces {
+            let p0 = projected[face.a]
+            let p1 = projected[face.b]
+            let p2 = projected[face.c]
+
+            // Perspective-accurate back-face culling: check view vector against rotated face normal.
+            let rn = rot.transform(face.normal)
+            let viewVec = vec3(0.0, 0.0, Float64(camDist)) - worldVerts[face.a]
+            if dot(rn, viewVec) <= Float32(0.0) {
+                continue
+            }
+
+            // Lambertian shading mapped to crisp 1..14 Bayer ink levels (never muddy, never vanished).
+            let ndotl = clampF(Float64(dot(rn, lightDir)), -1.0, 1.0)
+            let brightness = clampF(0.54 + ndotl * 0.48, 0.08, 0.96)
+            let inkLevel = floorIntInRange((1.0 - brightness) * 16.0, 1, 14)
+
+            this.rasterizeTriangle(buf, bayer, p0, p1, p2, inkLevel)
+            if face.d >= 0 {
+                let p3 = projected[face.d]
+                this.rasterizeTriangle(buf, bayer, p0, p2, p3, inkLevel)
+                // Draw only the 4 real quad perimeter edges (no diagonal!).
+                this.rasterizeEdge(buf, p0.x, p0.y, p1.x, p1.y)
+                this.rasterizeEdge(buf, p1.x, p1.y, p2.x, p2.y)
+                this.rasterizeEdge(buf, p2.x, p2.y, p3.x, p3.y)
+                this.rasterizeEdge(buf, p3.x, p3.y, p0.x, p0.y)
+            } else {
+                this.rasterizeEdge(buf, p0.x, p0.y, p1.x, p1.y)
+                this.rasterizeEdge(buf, p1.x, p1.y, p2.x, p2.y)
+                this.rasterizeEdge(buf, p2.x, p2.y, p0.x, p0.y)
+            }
+        }
+
+        // Emit horizontal RLE black spans from the dirty region to the host Canvas.
+        let y0 = max(0, this.dirtyMinY)
+        let y1 = min(n - 1, this.dirtyMaxY)
+        let x0 = max(0, this.dirtyMinX)
+        let x1 = min(n - 1, this.dirtyMaxX)
+
+        var y = y0
+        while y <= y1 {
+            let rowBase = y * n
+            let drawY = originY + Float64(y) * cell
+            var runStart: Int32 = -1
+            var x = x0
+            while x <= x1 {
+                if buf[rowBase + x] != UInt8(0) {
+                    if runStart < 0 { runStart = x }
+                } else if runStart >= 0 {
+                    let spanW = Float64(x - runStart) * cell + 0.2
+                    canvas.fillRect(originX + Float64(runStart) * cell, drawY, spanW, cell + 0.2)
+                    runStart = -1
+                }
+                x += 1
+            }
+            if runStart >= 0 {
+                let spanW = Float64(x1 + 1 - runStart) * cell + 0.2
+                canvas.fillRect(originX + Float64(runStart) * cell, drawY, spanW, cell + 0.2)
+            }
+            y += 1
+        }
+    }
+}

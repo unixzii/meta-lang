@@ -1,0 +1,85 @@
+import Collections
+import SIMD
+import "Outline.meta"
+import "Numbers.meta"
+
+struct Crossing {
+    let x: Float64
+    let direction: Int32
+}
+
+// Include the lower endpoint only, so a shared vertex is counted exactly once.
+func intersect(edges: List<Edge>, y: Float64, hits: MutableList<Crossing>) {
+    hits.clear()
+    for edge in edges {
+        let a = edge.a
+        let b = edge.b
+        if (a.y > y) == (b.y > y) { continue }
+        let x = a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y))
+        var i = hits.size
+        while i > 0 && hits[i - 1].x > x { i -= 1 }
+        var direction = 1
+        if a.y > b.y { direction = -1 }
+        hits.insert(i, Crossing(x, direction))
+    }
+}
+
+// Integrate the horizontal overlap of each nonzero-winding span with four
+// adjacent pixel columns. Four vertical samples complete one row.
+func accumulate(hits: List<Crossing>, row: MutableList<Float32x4>, n: Int32) {
+    var winding = 0
+    var start = 0.0
+    for hit in hits {
+        if winding == 0 { start = hit.x * Float64(n) }
+        winding += hit.direction
+        if winding != 0 { continue }
+        let end = hit.x * Float64(n)
+        var i = truncate(start) / 4
+        while i < row.size && Float64(i * 4) < end {
+            if Float64(i * 4) >= start && Float64(i * 4 + 4) <= end {
+                row[i] = row[i] + splat(Float32(0.25))
+                i += 1
+                continue
+            }
+            let left = splat(Float32(i * 4)) + Float32x4(0, 1, 2, 3)
+            let lo = simdMax(left, splat(Float32(start)))
+            let hi = simdMin(left + splat(Float32(1)), splat(Float32(end)))
+            row[i] = row[i] + simdMax(hi - lo, splat(Float32(0))) * Float32(0.25)
+            i += 1
+        }
+    }
+}
+
+struct Run {
+    let x: Int32
+    let y: Int32
+    let width: Int32
+    let coverage: Float32
+}
+
+func rasterize(edges: List<Edge>, n: Int32) -> List<Run> {
+    let hits = mutableListOf<Crossing>()
+    let runs = mutableListOf<Run>()
+    let row = mutableListOf<Float32x4>()
+    var y = 0
+    while y < n {
+        row.clear()
+        while row.size < n / 4 { row.add(splat(Float32(0))) }
+        var sample = 0
+        while sample < 4 {
+            intersect(edges, (Float64(y * 4 + sample) + 0.5) / Float64(n * 4), hits)
+            accumulate(hits, row, n)
+            sample += 1
+        }
+        var x = 0
+        while x < n {
+            let start = x
+            let coverage = row[x / 4][x % 4]
+            x += 1
+            while x < n && row[x / 4][x % 4] == coverage { x += 1 }
+            if coverage > 0 { runs.add(Run(start, y, x - start, coverage)) }
+        }
+        y += 1
+    }
+    return runs
+}

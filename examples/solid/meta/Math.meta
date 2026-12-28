@@ -1,0 +1,48 @@
+// Minimal native math bindings via conditional compilation.
+
+#if swift
+@native("sin(_:)", module: "Foundation")
+external func mathSin(x: Float64) -> Float64
+
+@native("cos(_:)", module: "Foundation")
+external func mathCos(x: Float64) -> Float64
+
+@native("sqrt(_:)", module: "Foundation")
+external func mathSqrt(x: Float64) -> Float64
+#elseif js
+@native("Math.sin")
+external func mathSin(x: Float64) -> Float64
+
+@native("Math.cos")
+external func mathCos(x: Float64) -> Float64
+
+@native("Math.sqrt")
+external func mathSqrt(x: Float64) -> Float64
+#endif
+
+func clampF(value: Float64, low: Float64, high: Float64) -> Float64 {
+    if value < low { return low }
+    if value > high { return high }
+    return value
+}
+
+func absI(value: Int32) -> Int32 {
+    if value < 0 { return -value }
+    return value
+}
+
+func floorIntInRange(value: Float64, low: Int32, high: Int32) -> Int32 {
+    if value <= Float64(low) { return low }
+    if value >= Float64(high) { return high }
+    var lo = low
+    var hi = high
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if Float64(mid) <= value {
+            lo = mid
+        } else {
+            hi = mid - 1
+        }
+    }
+    return lo
+}

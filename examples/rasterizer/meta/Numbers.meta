@@ -1,0 +1,15 @@
+#if swift
+@native("Int32(_:)")
+external func truncate(x: Float64) -> Int32
+@native("String(_:)")
+external func digits(x: Int32) -> String
+@native("sin(_:)", module: "Foundation")
+external func sine(x: Float64) -> Float64
+#elseif js
+@native("Math.trunc")
+external func truncate(x: Float64) -> Int32
+@native("String")
+external func digits(x: Int32) -> String
+@native("Math.sin")
+external func sine(x: Float64) -> Float64
+#endif

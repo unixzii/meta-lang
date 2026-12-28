@@ -1,0 +1,172 @@
+// Platonic polyhedron definitions (Cube, Octahedron, Icosahedron)
+// with SIMD Float32x4 vertices, outward-oriented polygon faces, and clean real edges
+// (no internal triangulation diagonals on square faces).
+
+import Collections
+import SIMD
+import "Math.meta"
+
+// 3D vector helpers stored in Float32x4 (x, y, z, 0).
+func vec3(x: Float64, y: Float64, z: Float64) -> Float32x4 {
+    return Float32x4(Float32(x), Float32(y), Float32(z), Float32(0.0))
+}
+
+func vec3Cross(a: Float32x4, b: Float32x4) -> Float32x4 {
+    return Float32x4(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+        Float32(0.0)
+    )
+}
+
+func vec3Normalize(v: Float32x4) -> Float32x4 {
+    let len = mathSqrt(Float64(lengthSquared(v)))
+    if len < 0.000001 {
+        return vec3(0.0, 0.0, 1.0)
+    }
+    return v / Float32(len)
+}
+
+struct Face {
+    // 3 vertices for triangles, 4 vertices for quads (d == -1 for triangles).
+    let a: Int32
+    let b: Int32
+    let c: Int32
+    let d: Int32
+    let normal: Float32x4
+}
+
+struct Mesh {
+    let vertices: List<Float32x4>
+    let faces: List<Face>
+}
+
+func makeTriFace(verts: List<Float32x4>, i0: Int32, i1: Int32, i2: Int32) -> Face {
+    let v0 = verts[i0]
+    let v1 = verts[i1]
+    let v2 = verts[i2]
+    let n = vec3Normalize(vec3Cross(v1 - v0, v2 - v0))
+    let center = (v0 + v1 + v2) / Float32(3.0)
+    if dot(n, center) < Float32(0.0) {
+        return Face(a: i0, b: i2, c: i1, d: -1, normal: -n)
+    }
+    return Face(a: i0, b: i1, c: i2, d: -1, normal: n)
+}
+
+func makeQuadFace(verts: List<Float32x4>, i0: Int32, i1: Int32, i2: Int32, i3: Int32) -> Face {
+    let v0 = verts[i0]
+    let v1 = verts[i1]
+    let v2 = verts[i2]
+    let v3 = verts[i3]
+    let n = vec3Normalize(vec3Cross(v1 - v0, v2 - v0))
+    let center = (v0 + v1 + v2 + v3) * Float32(0.25)
+    if dot(n, center) < Float32(0.0) {
+        return Face(a: i0, b: i3, c: i2, d: i1, normal: -n)
+    }
+    return Face(a: i0, b: i1, c: i2, d: i3, normal: n)
+}
+
+func buildCube() -> Mesh {
+    let s = 0.62
+    let verts = listOf(
+        vec3(-s, -s, -s), // 0
+        vec3( s, -s, -s), // 1
+        vec3( s,  s, -s), // 2
+        vec3(-s,  s, -s), // 3
+        vec3(-s, -s,  s), // 4
+        vec3( s, -s,  s), // 5
+        vec3( s,  s,  s), // 6
+        vec3(-s,  s,  s)  // 7
+    )
+    let faces = listOf(
+        makeQuadFace(verts, 4, 5, 6, 7), // front
+        makeQuadFace(verts, 1, 0, 3, 2), // back
+        makeQuadFace(verts, 0, 4, 7, 3), // left
+        makeQuadFace(verts, 5, 1, 2, 6), // right
+        makeQuadFace(verts, 3, 7, 6, 2), // top
+        makeQuadFace(verts, 0, 1, 5, 4)  // bottom
+    )
+    return Mesh(vertices: verts, faces: faces)
+}
+
+func buildOctahedron() -> Mesh {
+    let r = 0.98
+    let verts = listOf(
+        vec3( 0.0,  r, 0.0), // 0 top
+        vec3( 0.0, -r, 0.0), // 1 bottom
+        vec3(  r, 0.0, 0.0), // 2 +x
+        vec3( -r, 0.0, 0.0), // 3 -x
+        vec3(0.0, 0.0,  r),  // 4 +z
+        vec3(0.0, 0.0, -r)   // 5 -z
+    )
+    let faces = listOf(
+        makeTriFace(verts, 0, 4, 2),
+        makeTriFace(verts, 0, 2, 5),
+        makeTriFace(verts, 0, 5, 3),
+        makeTriFace(verts, 0, 3, 4),
+        makeTriFace(verts, 1, 2, 4),
+        makeTriFace(verts, 1, 5, 2),
+        makeTriFace(verts, 1, 3, 5),
+        makeTriFace(verts, 1, 4, 3)
+    )
+    return Mesh(vertices: verts, faces: faces)
+}
+
+func buildIcosahedron() -> Mesh {
+    let phi = (1.0 + mathSqrt(5.0)) * 0.5
+    let scale = 0.96 / mathSqrt(1.0 + phi * phi)
+    let a = scale
+    let b = phi * scale
+
+    let verts = listOf(
+        vec3(-a,  b, 0.0), vec3( a,  b, 0.0), vec3(-a, -b, 0.0), vec3( a, -b, 0.0),
+        vec3(0.0, -a,  b), vec3(0.0,  a,  b), vec3(0.0, -a, -b), vec3(0.0,  a, -b),
+        vec3( b, 0.0, -a), vec3( b, 0.0,  a), vec3(-b, 0.0, -a), vec3(-b, 0.0,  a)
+    )
+    let faces = listOf(
+        makeTriFace(verts, 0, 11, 5),
+        makeTriFace(verts, 0, 5, 1),
+        makeTriFace(verts, 0, 1, 7),
+        makeTriFace(verts, 0, 7, 10),
+        makeTriFace(verts, 0, 10, 11),
+        makeTriFace(verts, 1, 5, 9),
+        makeTriFace(verts, 5, 11, 4),
+        makeTriFace(verts, 11, 10, 2),
+        makeTriFace(verts, 10, 7, 6),
+        makeTriFace(verts, 7, 1, 8),
+        makeTriFace(verts, 3, 9, 4),
+        makeTriFace(verts, 3, 4, 2),
+        makeTriFace(verts, 3, 2, 6),
+        makeTriFace(verts, 3, 6, 8),
+        makeTriFace(verts, 3, 8, 9),
+        makeTriFace(verts, 4, 9, 5),
+        makeTriFace(verts, 2, 4, 11),
+        makeTriFace(verts, 6, 2, 10),
+        makeTriFace(verts, 8, 6, 7),
+        makeTriFace(verts, 9, 8, 1)
+    )
+    return Mesh(vertices: verts, faces: faces)
+}
+
+enum SolidShape {
+    case cube
+    case octahedron
+    case icosahedron
+}
+
+func nextShape(shape: SolidShape) -> SolidShape {
+    return switch shape {
+        case .cube: .octahedron
+        case .octahedron: .icosahedron
+        case .icosahedron: .cube
+    }
+}
+
+func buildMesh(shape: SolidShape) -> Mesh {
+    return switch shape {
+        case .cube: buildCube()
+        case .octahedron: buildOctahedron()
+        case .icosahedron: buildIcosahedron()
+    }
+}

@@ -1,0 +1,5 @@
+target/
+generated/
+website/dist/
+examples/*/web/gen/
+examples/*/swift/
