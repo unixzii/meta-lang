@@ -80,7 +80,7 @@ The Swift geometry binding requires CoreGraphics.
 
 ## Project guide
 
-- [Language guide](docs/language.md) covers the implemented subset and its limits.
+- [A tour of Meta](docs/language-tour.md) walks you through building a word game.
 - [Native bindings](docs/bindings.md) describes `#if`, `@native`, and construction.
 - [Compiler architecture](docs/architecture.md) explains the frontend, typed IR,
   standard library, and backend extension points.
