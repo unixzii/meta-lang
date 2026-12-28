@@ -1,0 +1,88 @@
+export enum State<T> {
+    case idle
+    case loaded(T)
+    case pair(T, T)
+    case page(index: Int32, T, cached: Bool)
+}
+
+export enum Problem {
+    case offline, response(status: Int32, message: String)
+}
+
+export func describe(input: Result<State<Int32>, Problem>) -> String {
+    return switch input {
+        case .ok(.idle): "idle"
+        case .ok(.loaded(0)): "empty"
+        case .ok(.page(index: 0, _, cached: true)): "cached"
+        case .ok: "ready"
+        case .err(.response(404, "é")): "exact"
+        case .err(.response(status, message)) where status >= 500: message
+        case .err(.response): "other"
+        case .err(.offline): "offline"
+    }
+}
+
+export func make(value: Int32?) -> Result<State<Int32>, Problem> {
+    return switch value {
+        case null: .err(.offline)
+        case -1: .err(.response(status: 404, message: "é"))
+        default: .ok(.pair(value ?? 0, 2))
+    }
+}
+
+inline func choose<T>(state: State<T>, fallback: T) -> T {
+    return switch state {
+        case .loaded(item): item
+        case .pair(_, second): second
+        default: fallback
+    }
+}
+
+export func pick(item: Int32) -> Int32 {
+    let state = State.pair(0, 2)
+    return choose(State<Int32>.idle, item) + choose(state, 0)
+}
+
+export func equal(a: Result<State<Int32>, Problem>, b: Result<State<Int32>, Problem>) -> Bool {
+    return a == b
+}
+
+export class Probe {
+    var subjects: Int32 = 0
+    var guards: Int32 = 0
+    var effects: Int32 = 0
+    var state: State<Int32> = .idle
+
+    private func next() -> State<Int32> {
+        this.subjects += 1
+        return this.state
+    }
+
+    private func accept(x: Int32) -> Bool {
+        this.guards += 1
+        return x > 0
+    }
+
+    private func record(x: Int32) -> Int32 {
+        this.effects += 1
+        return x
+    }
+
+    func run() -> Int32 {
+        return switch this.next() {
+            case .pair(x, y) where this.accept(x): this.record(x + y)
+            case .pair(_, y): this.record(y)
+            case .loaded(x) where this.accept(x): this.record(x)
+            default: 0
+        }
+    }
+
+    func first() -> Int32 {
+        if case .pair(x, _) = this.state {
+            return x
+        } else if case .loaded(x) = this.state {
+            return x
+        }
+        return 0
+    }
+}
