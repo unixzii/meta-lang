@@ -1,0 +1,629 @@
+use crate::ast::*;
+use crate::lexer::{Token, TokenKind as K, lex};
+use crate::{Result, Span};
+
+/// Parse a single source file for one registered target.
+pub fn parse(file: usize, source: &str, target: &str) -> Result<Module> {
+    Parser {
+        tokens: lex(file, source, target)?,
+        pos: 0,
+        source,
+        depth: 0,
+    }
+    .module()
+}
+
+struct Parser<'a> {
+    tokens: Vec<Token>,
+    pos: usize,
+    source: &'a str,
+    depth: usize,
+}
+
+impl Parser<'_> {
+    fn current(&self) -> &Token {
+        &self.tokens[self.pos]
+    }
+
+    fn at(&self, kind: K) -> bool {
+        self.current().kind == kind
+    }
+
+    fn eat(&mut self, kind: K) -> bool {
+        if !self.at(kind) {
+            return false;
+        }
+        self.pos += 1;
+        true
+    }
+
+    fn expect(&mut self, kind: K) -> Result<()> {
+        if self.eat(kind) {
+            return Ok(());
+        }
+        Err(self.current().span.error(format!(
+            "expected '{}', found '{}'",
+            kind.spelling(),
+            self.current().kind.spelling()
+        )))
+    }
+
+    fn ident(&mut self) -> Result<Ident> {
+        self.expect(K::Ident)?;
+        Ok(self.previous_ident())
+    }
+
+    fn previous_ident(&self) -> Ident {
+        let t = &self.tokens[self.pos - 1];
+        Ident {
+            text: t.text.clone(),
+            span: t.span,
+        }
+    }
+
+    fn end(&self) -> Span {
+        self.tokens[self.pos - 1].span
+    }
+
+    fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        if self.depth >= 64 {
+            return Err(self.current().span.error("syntax nesting limit exceeded"));
+        }
+        self.depth += 1;
+        let result = parse(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn list<T>(&mut self, end: K, parse: impl Fn(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+        let mut result = Vec::new();
+        while !self.at(end) {
+            result.push(parse(self)?);
+            if !self.eat(K::Comma) {
+                break;
+            }
+        }
+        self.expect(end)?;
+        Ok(result)
+    }
+
+    fn module(&mut self) -> Result<Module> {
+        let mut module = Module::default();
+        while !self.at(K::Eof) {
+            if self.eat(K::Import) {
+                if !self.eat(K::String) {
+                    self.expect(K::Ident)?;
+                }
+                module.imports.push(self.previous_ident());
+            } else {
+                let modifiers = self.modifiers()?;
+                let kind = self.current().kind;
+                match kind {
+                    K::Func => {
+                        let external = modifiers.external;
+                        module
+                            .items
+                            .push(self.function(modifiers, external, false)?);
+                    }
+                    K::Struct | K::Class | K::Interface | K::Enum => {
+                        self.pos += 1;
+                        let name = self.ident()?;
+                        let generics = self.generics()?;
+                        let kind = if kind == K::Enum {
+                            self.expect(K::LBrace)?;
+                            let mut cases = Vec::new();
+                            while !self.eat(K::RBrace) {
+                                self.expect(K::Case)?;
+                                cases.push(self.ident()?);
+                                while self.eat(K::Comma) {
+                                    cases.push(self.ident()?);
+                                }
+                                self.eat(K::Semi);
+                            }
+                            ItemKind::Enum(cases)
+                        } else {
+                            ItemKind::Nominal(self.nominal(kind, modifiers.external)?)
+                        };
+                        module.items.push(Item {
+                            name,
+                            modifiers,
+                            generics,
+                            kind,
+                        });
+                    }
+                    _ => return Err(self.current().span.error("expected a declaration")),
+                }
+            }
+            self.eat(K::Semi);
+        }
+        Ok(module)
+    }
+
+    fn modifiers(&mut self) -> Result<Modifiers> {
+        let mut result = Modifiers::default();
+        loop {
+            let token = self.current();
+            let duplicate = match token.kind {
+                K::At => {
+                    self.pos += 1;
+                    let name = self.ident()?;
+                    self.expect(K::LParen)?;
+                    self.expect(K::String)?;
+                    let value = self.previous_ident();
+                    let mut options = Vec::new();
+                    while self.eat(K::Comma) && !self.at(K::RParen) {
+                        let key = self.ident()?;
+                        self.expect(K::Colon)?;
+                        if !self.eat(K::String) {
+                            self.expect(K::Ident)?;
+                        }
+                        options.push((key, self.previous_ident()));
+                    }
+                    self.expect(K::RParen)?;
+                    result.attributes.push(Attribute {
+                        name,
+                        value,
+                        options,
+                    });
+                    continue;
+                }
+                K::Export => std::mem::replace(&mut result.export, true),
+                K::External => std::mem::replace(&mut result.external, true),
+                K::Inline => std::mem::replace(&mut result.inline, true),
+                K::Open => std::mem::replace(&mut result.open, true),
+                K::Override => std::mem::replace(&mut result.overriding, true),
+                K::Private | K::Protected => {
+                    let access = if token.kind == K::Private {
+                        Access::Private
+                    } else {
+                        Access::Protected
+                    };
+                    std::mem::replace(&mut result.access, access) != Access::Public
+                }
+                _ => break,
+            };
+            if duplicate {
+                return Err(token.span.error("duplicate or conflicting modifier"));
+            }
+            self.pos += 1;
+        }
+        Ok(result)
+    }
+
+    fn generics(&mut self) -> Result<Vec<TypeParameter>> {
+        if !self.eat(K::Lt) {
+            return Ok(Vec::new());
+        }
+        if self.at(K::Gt) {
+            return Err(self.current().span.error("expected a type parameter"));
+        }
+        self.list(K::Gt, |p| {
+            let name = p.ident()?;
+            let bound = if p.eat(K::Colon) { Some(p.ty()?) } else { None };
+            Ok(TypeParameter { name, bound })
+        })
+    }
+
+    fn ty(&mut self) -> Result<Type> {
+        let name = self.ident()?;
+        let args = if self.eat(K::Lt) {
+            self.nested(Self::type_args)?
+        } else {
+            Vec::new()
+        };
+        Ok(Type {
+            name,
+            args,
+            optional: self.eat(K::Question),
+        })
+    }
+
+    fn type_args(&mut self) -> Result<Vec<Type>> {
+        if self.at(K::Gt) {
+            return Err(self.current().span.error("expected a type argument"));
+        }
+        self.list(K::Gt, Self::ty)
+    }
+
+    fn nominal(&mut self, keyword: K, external: bool) -> Result<Nominal> {
+        let kind = match keyword {
+            K::Class => Kind::Class,
+            K::Interface => Kind::Interface,
+            _ => Kind::Struct,
+        };
+        let mut bases = Vec::new();
+        if self.eat(K::Colon) {
+            bases.push(self.ty()?);
+            while self.eat(K::Comma) {
+                bases.push(self.ty()?);
+            }
+        }
+        let mut fields = Vec::new();
+        let mut methods = Vec::new();
+        if !external || self.at(K::LBrace) {
+            self.expect(K::LBrace)?;
+            while !self.eat(K::RBrace) {
+                let modifiers = self.modifiers()?;
+                if self.at(K::Func) || self.at(K::Init) {
+                    methods.push(self.function(
+                        modifiers,
+                        external || kind == Kind::Interface,
+                        true,
+                    )?);
+                } else {
+                    let mutable = self.eat(K::Var);
+                    if !mutable {
+                        self.expect(K::Let)?;
+                    }
+                    let name = self.ident()?;
+                    self.expect(K::Colon)?;
+                    let ty = self.ty()?;
+                    let initial = if self.eat(K::Assign) {
+                        Some(self.expr()?)
+                    } else {
+                        None
+                    };
+                    fields.push(Field {
+                        name,
+                        modifiers,
+                        mutable,
+                        ty,
+                        initial,
+                    });
+                }
+                self.eat(K::Semi);
+            }
+        }
+        Ok(Nominal {
+            kind,
+            bases,
+            fields,
+            methods,
+        })
+    }
+
+    fn function(&mut self, modifiers: Modifiers, external: bool, member: bool) -> Result<Item> {
+        let initializer = member && self.eat(K::Init);
+        let name = if initializer {
+            self.previous_ident()
+        } else {
+            self.expect(K::Func)?;
+            self.ident()?
+        };
+        let generics = self.generics()?;
+        self.expect(K::LParen)?;
+        let mut params = Vec::new();
+        let mut variadic = false;
+        while !self.at(K::RParen) {
+            let name = self.ident()?;
+            self.expect(K::Colon)?;
+            params.push(Param {
+                name,
+                ty: self.ty()?,
+            });
+            variadic = self.eat(K::Ellipsis);
+            if variadic || !self.eat(K::Comma) {
+                break;
+            }
+        }
+        self.expect(K::RParen)?;
+        let result = if !initializer && self.eat(K::Arrow) {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        let super_args = if initializer && self.eat(K::Colon) {
+            self.expect(K::Super)?;
+            Some(self.arguments()?)
+        } else {
+            None
+        };
+        let body = if external { None } else { Some(self.block()?) };
+        let kind = ItemKind::Function(Function {
+            initializer,
+            variadic,
+            params,
+            result,
+            super_args,
+            body,
+        });
+        Ok(Item {
+            name,
+            generics,
+            modifiers,
+            kind,
+        })
+    }
+
+    fn block(&mut self) -> Result<Block> {
+        self.expect(K::LBrace)?;
+        self.nested(|p| {
+            let mut block = Vec::new();
+            while !p.eat(K::RBrace) {
+                block.push(p.statement()?);
+            }
+            Ok(block)
+        })
+    }
+
+    fn statement(&mut self) -> Result<Stmt> {
+        let start = self.current().span;
+        let kind = match self.current().kind {
+            K::Let | K::Var => {
+                let mutable = self.at(K::Var);
+                self.pos += 1;
+                let name = self.ident()?;
+                let ty = if self.eat(K::Colon) {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                self.expect(K::Assign)?;
+                let value = self.expr()?;
+                StmtKind::Local {
+                    name,
+                    mutable,
+                    ty,
+                    value,
+                }
+            }
+            K::Return => {
+                self.pos += 1;
+                let no_value = matches!(
+                    self.current().kind,
+                    K::RBrace | K::Semi | K::Case | K::Default
+                ) || self.source[start.end..self.current().span.start]
+                    .contains('\n');
+                StmtKind::Return(if no_value { None } else { Some(self.expr()?) })
+            }
+            K::If => {
+                self.pos += 1;
+                let binding = if self.eat(K::Let) {
+                    let name = self.ident()?;
+                    self.expect(K::Assign)?;
+                    Some(name)
+                } else {
+                    None
+                };
+                let condition = self.expr()?;
+                let yes = self.block()?;
+                let no = if !self.eat(K::Else) {
+                    Vec::new()
+                } else if self.at(K::If) {
+                    vec![self.nested(Self::statement)?]
+                } else {
+                    self.block()?
+                };
+                StmtKind::If {
+                    binding,
+                    condition,
+                    yes,
+                    no,
+                }
+            }
+            K::While => {
+                self.pos += 1;
+                StmtKind::While(self.expr()?, self.block()?)
+            }
+            K::For => {
+                self.pos += 1;
+                let name = self.ident()?;
+                self.expect(K::In)?;
+                StmtKind::For(name, self.expr()?, self.block()?)
+            }
+            K::Switch => {
+                self.pos += 1;
+                let expr = self.expr()?;
+                self.expect(K::LBrace)?;
+                let mut arms = Vec::new();
+                while !self.eat(K::RBrace) {
+                    let span = self.current().span;
+                    let pattern = if self.eat(K::Default) {
+                        None
+                    } else {
+                        self.expect(K::Case)?;
+                        self.eat(K::Dot);
+                        Some(self.ident()?)
+                    };
+                    let binding = if self.eat(K::LParen) {
+                        let name = self.ident()?;
+                        self.expect(K::RParen)?;
+                        Some(name)
+                    } else {
+                        None
+                    };
+                    self.expect(K::Colon)?;
+                    let body = self.nested(|p| {
+                        let mut body = Vec::new();
+                        while !matches!(p.current().kind, K::Case | K::Default | K::RBrace) {
+                            body.push(p.statement()?);
+                        }
+                        Ok(body)
+                    })?;
+                    arms.push(Arm {
+                        span,
+                        pattern,
+                        binding,
+                        body,
+                    });
+                }
+                StmtKind::Switch(expr, arms)
+            }
+            K::Break => {
+                self.pos += 1;
+                StmtKind::Break
+            }
+            K::Continue => {
+                self.pos += 1;
+                StmtKind::Continue
+            }
+            _ => {
+                let target = self.expr()?;
+                let op = match self.current().kind {
+                    K::Assign => Some(None),
+                    K::PlusEq => Some(Some(Binary::Add)),
+                    K::MinusEq => Some(Some(Binary::Sub)),
+                    K::StarEq => Some(Some(Binary::Mul)),
+                    K::SlashEq => Some(Some(Binary::Div)),
+                    K::PercentEq => Some(Some(Binary::Rem)),
+                    _ => None,
+                };
+                if let Some(op) = op {
+                    self.pos += 1;
+                    StmtKind::Assign {
+                        target,
+                        op,
+                        value: self.expr()?,
+                    }
+                } else {
+                    StmtKind::Expr(target)
+                }
+            }
+        };
+        self.eat(K::Semi);
+        Ok(Stmt {
+            span: start.through(self.end()),
+            kind,
+        })
+    }
+
+    fn arguments(&mut self) -> Result<Vec<Argument>> {
+        self.expect(K::LParen)?;
+        self.list(K::RParen, |p| {
+            let label = if p.at(K::Ident) && p.tokens[p.pos + 1].kind == K::Colon {
+                let label = p.ident()?;
+                p.pos += 1;
+                Some(label)
+            } else {
+                None
+            };
+            Ok(Argument {
+                label,
+                value: p.expr()?,
+            })
+        })
+    }
+
+    fn expr(&mut self) -> Result<Expr> {
+        self.expression(0)
+    }
+
+    fn expression(&mut self, min_bp: u8) -> Result<Expr> {
+        self.nested(|p| p.pratt(min_bp))
+    }
+
+    fn pratt(&mut self, min_bp: u8) -> Result<Expr> {
+        let token = self.current().clone();
+        let start = token.span;
+        let kind = match token.kind {
+            K::Ident => ExprKind::Name(token.text),
+            K::Integer => ExprKind::Integer(token.text),
+            K::Float => ExprKind::Float(token.text),
+            K::True | K::False => ExprKind::Bool(token.kind == K::True),
+            K::String => ExprKind::String(token.text),
+            K::Null => ExprKind::Null,
+            K::This => ExprKind::This,
+            K::Super => ExprKind::Super,
+            K::LParen => {
+                self.pos += 1;
+                let inner = self.expr()?;
+                self.expect(K::RParen)?;
+                return self.postfix(inner, min_bp);
+            }
+            K::Bang | K::Minus => {
+                self.pos += 1;
+                let op = if token.kind == K::Bang {
+                    Unary::Not
+                } else {
+                    Unary::Negate
+                };
+                let inner = self.expression(15)?;
+                let expr = Expr {
+                    span: start.through(inner.span),
+                    kind: ExprKind::Unary(op, Box::new(inner)),
+                };
+                return self.postfix(expr, min_bp);
+            }
+            _ => return Err(start.error("expected an expression")),
+        };
+        self.pos += 1;
+        self.postfix(Expr { span: start, kind }, min_bp)
+    }
+
+    fn postfix(&mut self, mut expr: Expr, min_bp: u8) -> Result<Expr> {
+        // Bound left-associated chains as well as recursive parser depth.
+        for _ in 0..128 {
+            let start = expr.span;
+            let kind = if self.eat(K::Dot) {
+                ExprKind::Member(Box::new(expr), self.ident()?)
+            } else if self.eat(K::LBracket) {
+                let index = self.expr()?;
+                self.expect(K::RBracket)?;
+                ExprKind::Index(Box::new(expr), Box::new(index))
+            } else if let Some(types) = self.call_types(&expr) {
+                ExprKind::Call {
+                    callee: Box::new(expr),
+                    types,
+                    args: self.arguments()?,
+                }
+            } else if let Some((op, left, right)) = infix(self.current().kind) {
+                if left < min_bp {
+                    return Ok(expr);
+                }
+                self.pos += 1;
+                ExprKind::Binary(op, Box::new(expr), Box::new(self.expression(right)?))
+            } else {
+                return Ok(expr);
+            };
+            expr = Expr {
+                span: start.through(self.end()),
+                kind,
+            };
+        }
+        Err(expr.span.error("expression chain limit exceeded"))
+    }
+
+    // Only commit to explicit type arguments if the entire call prefix matches.
+    // Otherwise '<' belongs to a comparison.
+    fn call_types(&mut self, expr: &Expr) -> Option<Vec<Type>> {
+        if self.at(K::LParen) {
+            return Some(Vec::new());
+        }
+        if !matches!(expr.kind, ExprKind::Name(_) | ExprKind::Member(..))
+            || !self.at(K::Lt)
+            || self.current().span.start != expr.span.end
+        {
+            return None;
+        }
+        let saved = self.pos;
+        self.pos += 1;
+        if let Ok(types) = self.nested(Self::type_args)
+            && self.at(K::LParen)
+        {
+            return Some(types);
+        }
+        self.pos = saved;
+        None
+    }
+}
+
+fn infix(kind: K) -> Option<(Binary, u8, u8)> {
+    use Binary::*;
+    Some(match kind {
+        K::Coalesce => (Coalesce, 1, 1),
+        K::Or => (Or, 2, 3),
+        K::And => (And, 4, 5),
+        K::Eq => (Eq, 6, 7),
+        K::Ne => (Ne, 6, 7),
+        K::Lt => (Lt, 8, 9),
+        K::Le => (Le, 8, 9),
+        K::Gt => (Gt, 8, 9),
+        K::Ge => (Ge, 8, 9),
+        K::Plus => (Add, 10, 11),
+        K::Minus => (Sub, 10, 11),
+        K::Star => (Mul, 12, 13),
+        K::Slash => (Div, 12, 13),
+        K::Percent => (Rem, 12, 13),
+        _ => return None,
+    })
+}

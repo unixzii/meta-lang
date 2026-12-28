@@ -1,0 +1,40 @@
+//! Library entry point shared by the CLI and integration tests.
+mod loader;
+
+use meta_backend::{Backend, Output};
+use meta_syntax::{Diagnostic, Source};
+use std::path::Path;
+
+/// Register additional targets here. Neither syntax nor analysis knows the set
+/// of available targets.
+pub fn backends() -> Vec<Box<dyn Backend>> {
+    vec![
+        Box::new(meta_javascript::JavaScript),
+        Box::new(meta_swift::Swift),
+    ]
+}
+
+pub fn compile(input: &Path, name: &str, backend: &dyn Backend) -> Result<Vec<Output>, String> {
+    if !meta_backend::identifier(name) {
+        return Err(format!(
+            "invalid module name '{name}', use --module with an identifier"
+        ));
+    }
+    let mut loader = loader::Loader::new(backend.name());
+    loader.load(input)?;
+    let mut outputs = generate(&loader.module.items, &loader.sources, name, backend)?;
+    loader.attach_companions(&mut outputs);
+    Ok(outputs)
+}
+
+fn generate(
+    items: &[meta_syntax::ast::Item],
+    sources: &[Source],
+    name: &str,
+    backend: &dyn Backend,
+) -> Result<Vec<Output>, String> {
+    let render = |error: Diagnostic| error.render(sources);
+    let mut module = meta_sema::analyze(items, backend.name()).map_err(render)?;
+    meta_ir::expand_inline(&mut module).map_err(render)?;
+    backend.generate(&module, name).map_err(render)
+}

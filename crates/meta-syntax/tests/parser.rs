@@ -1,0 +1,111 @@
+use meta_syntax::ast::{Binary, ExprKind, ItemKind, StmtKind};
+use meta_syntax::{Source, parse};
+
+#[test]
+fn nested_directives_keep_original_locations() {
+    let input = r#"#if other
+not Meta
+#elseif future
+#if other
+not Meta
+#else
+export func selected() -> Int32 { return 1 }
+#endif
+#else
+bad
+#endif"#;
+    let module = parse(3, input, "future").unwrap();
+    assert_eq!(module.items.len(), 1);
+    let item = &module.items[0];
+    assert!(item.modifiers.export);
+    assert_eq!(item.name.span.file, 3);
+    assert_eq!(item.name.span.start, input.find("selected").unwrap());
+}
+
+#[test]
+fn strings_and_comments_do_not_start_directives() {
+    let source = r##"/*
+#if hidden
+*/
+func s() -> String { return "#if swift // literal" }
+"##;
+    let module = parse(0, source, "js").unwrap();
+    assert_eq!(module.items.len(), 1);
+}
+
+#[test]
+fn malformed_conditions_are_diagnostics() {
+    for source in [
+        "#if swift\n",
+        "#else",
+        "#endif",
+        "#if x\n#else\n#else\n#endif",
+        "#if",
+    ] {
+        assert!(parse(0, source, "x").is_err(), "{source}");
+    }
+}
+
+#[test]
+fn operator_precedence_is_structural() {
+    let module = parse(0, "func f() -> Int32 { return 2 + 3 * 4 }", "t").unwrap();
+    let ItemKind::Function(f) = &module.items[0].kind else {
+        panic!()
+    };
+    let StmtKind::Return(Some(value)) = &f.body.as_ref().unwrap()[0].kind else {
+        panic!()
+    };
+    let ExprKind::Binary(Binary::Add, _, rhs) = &value.kind else {
+        panic!()
+    };
+    assert!(matches!(rhs.kind, ExprKind::Binary(Binary::Mul, _, _)));
+}
+
+#[test]
+fn generic_calls_do_not_consume_comparison_operators() {
+    let source = "func f(x: Int32, y: Int32) -> Bool { return x<y && y>id<Int32>(x) }";
+    parse(0, source, "t").unwrap();
+}
+
+#[test]
+fn malformed_unicode_and_truncated_source_have_carets() {
+    for source in [
+        r#"func f() { return "\u{d800}" }"#,
+        "func f(",
+        "func f() {\n",
+        "func f() { /*",
+    ] {
+        let err = parse(0, source, "t").unwrap_err();
+        let rendered = err.render(&[Source {
+            path: "test.meta".into(),
+            text: source.into(),
+        }]);
+        assert!(rendered.contains('^'), "{rendered}");
+    }
+}
+
+#[test]
+fn columns_count_scalars_instead_of_utf8_bytes() {
+    let source = "func f() { \"\u{e9}\" $ }";
+    let err = parse(0, source, "t").unwrap_err();
+    let rendered = err.render(&[Source {
+        path: "u.meta".into(),
+        text: source.into(),
+    }]);
+    assert!(rendered.starts_with("u.meta:1:16:"), "{rendered}");
+}
+
+#[test]
+fn parser_limits_recursion() {
+    let source = format!(
+        "func f() {{ return {}1{} }}",
+        "(".repeat(120),
+        ")".repeat(120)
+    );
+    assert!(
+        parse(0, &source, "t")
+            .unwrap_err()
+            .message
+            .contains("limit")
+    );
+}

@@ -1,0 +1,13 @@
+[package]
+name = "meta-ir"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license-file.workspace = true
+
+[dependencies]
+meta-syntax.workspace = true
+
+[lints]
+workspace = true

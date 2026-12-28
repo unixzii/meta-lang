@@ -1,0 +1,32 @@
+// Rect preserves the sign of each dimension. Swift's standardized width
+// property would lose that information, so bind the stored dimensions.
+#if swift
+@native("CoreGraphics.CGRect")
+external struct Rect {
+    init(x: Float64, y: Float64, width: Float64, height: Float64)
+
+    @native("origin.x", as: "CGFloat")
+    let x: Float64
+    @native("origin.y", as: "CGFloat")
+    let y: Float64
+    @native("size.width", as: "CGFloat")
+    let width: Float64
+    @native("size.height", as: "CGFloat")
+    let height: Float64
+}
+#else
+export struct Rect {
+    let x: Float64
+    let y: Float64
+    let width: Float64
+    let height: Float64
+}
+#endif
+
+inline func signedArea(rect: Rect) -> Float64 {
+    return rect.width * rect.height
+}
+
+inline func translated(rect: Rect, dx: Float64, dy: Float64) -> Rect {
+    return Rect(x: rect.x + dx, y: rect.y + dy, width: rect.width, height: rect.height)
+}

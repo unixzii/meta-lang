@@ -1,0 +1,51 @@
+# Contributing to Meta
+
+Please read the [project license](LICENSE) before contributing. Use English for
+code, comments, diagnostics, fixtures, and documentation. Prefer small changes
+with a regression test that explains the observable behavior.
+
+## Environment
+
+- Rust 1.88 or newer with rustfmt and Clippy.
+- Node.js 22 or newer and TypeScript for the JavaScript host suite.
+- A Swift 6 toolchain on macOS with CoreGraphics for the complete Swift suite.
+
+The compiler and the repository tools are Rust workspace members. Use Cargo
+from the repository root. Keep Cargo.lock in sync with workspace metadata.
+
+## Development commands
+
+```sh
+cargo run -p metac -- examples/Cells.meta -t js --check
+cargo test -p meta-syntax
+cargo test -p meta-sema
+cargo test -p metac
+cargo xtask check
+cargo xtask e2e --target js --require-tsc
+cargo xtask e2e --target swift --optimized
+cargo xtask test --require-tsc
+```
+
+`cargo xtask check` runs rustfmt in check mode, Clippy with warnings denied,
+and all workspace tests. Format only code you change. Use `--tsc /path/to/tsc`
+if TypeScript is installed outside PATH. Without `--require-tsc` the runner
+reports a skipped declaration check when the compiler is unavailable.
+
+## Making changes
+
+1. For a syntax change, add parser tests, including invalid input and original
+   source positions. Update the keyword table instead of comparing keyword
+   strings throughout the compiler.
+2. For a semantic change, test the typed result or diagnostic. Include a case
+   with user-defined types when adding a language convention.
+3. For a backend change, add a native consumer in `tests/hosts/`. Verify the
+   public API from a separate module. Avoid assertions that rely only on
+   generated source formatting.
+4. Keep `stdlib/` exclusively for Meta source. Put hand-written host primitives
+   in `runtime/<backend>/`. Build output belongs in an ignored directory.
+5. Document any change to public behavior and check both supported targets.
+   Do not commit build products or generated declarations.
+
+The [architecture guide](docs/architecture.md) documents how to register a
+backend. For a new feature, include the equivalent Meta source and the expected
+observable behavior in the review description.

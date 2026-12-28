@@ -1,0 +1,39 @@
+// Each host exposes its own open base class and callback names.
+#if swift
+@native("Host.NativeView", storage: arc, construction: direct)
+#elseif js
+@native("NativeView", module: "./Host.mjs", storage: gc)
+#endif
+external open class NativeView {
+    protected init(context: Int32)
+
+    #if swift
+    @native("layout(_:)")
+    #elseif js
+    @native("layout")
+    #endif
+    protected open func onLayout(width: Int32)
+
+    #if swift
+    @native("resize(to:)")
+    #elseif js
+    @native("resize")
+    #endif
+    protected func setContentWidth(width: Int32)
+}
+
+export class MyView: NativeView {
+    private var padding: Int32 = 8
+
+    init(context: Int32): super(context) {}
+
+    func setPadding(value: Int32) {
+        this.padding = max(0, value)
+    }
+
+    protected override func onLayout(width: Int32) {
+        super.onLayout(width)
+        let available = max(0, width)
+        this.setContentWidth(available - 2 * min(this.padding, available / 2))
+    }
+}

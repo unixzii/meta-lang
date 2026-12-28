@@ -1,0 +1,34 @@
+export interface Source<T> {
+    func read() -> T
+}
+
+export interface Cell<E>: Source<E> {
+    func write(value: E)
+}
+
+export class Box<Item>: Cell<Item> {
+    private var value: Item
+
+    init(initial: Item) {
+        this.value = initial
+    }
+
+    func read() -> Item {
+        return this.value
+    }
+
+    func write(value: Item) {
+        this.value = value
+    }
+}
+
+export func readThroughAlias<T>(cell: Cell<T>, value: T) -> T {
+    let source: Source<T> = cell
+    cell.write(value)
+    return source.read()
+}
+
+export func demo() -> Int32 {
+    let box = Box(1)
+    return readThroughAlias(box, 42)
+}

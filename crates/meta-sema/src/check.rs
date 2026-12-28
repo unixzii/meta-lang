@@ -1,0 +1,667 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use meta_ir::*;
+use meta_syntax::{
+    Result, Span,
+    ast::{self, ExprKind as E, ItemKind, StmtKind as S},
+};
+
+use crate::{assignable, reference, types};
+
+pub fn bodies(module: &mut Module, items: &[ast::Item]) -> Result<()> {
+    for item in items.iter().filter(|i| !i.modifiers.external) {
+        let name = &item.name.text;
+        match &item.kind {
+            ItemKind::Function(decl) => {
+                let mut ctx = Checker::new(module, None, Some(&module.functions[name]));
+                let body = ctx.function(decl)?;
+                module.functions.get_mut(name).unwrap().body = body;
+            }
+            ItemKind::Nominal(decl) => {
+                let data = &module.types[name];
+                if data.kind == Kind::Interface {
+                    continue;
+                }
+                let mut fields = Vec::new();
+                let mut super_args = None;
+                let mut init_offset = 0;
+                if data.kind == Kind::Class {
+                    let mut ctx = Checker::new(module, Some(data), data.constructor());
+                    ctx.initializing = true;
+                    let init = decl.methods.iter().find_map(|item| match &item.kind {
+                        ItemKind::Function(f) if f.initializer => Some(f),
+                        _ => None,
+                    });
+                    if let Some(args) = init.and_then(|f| f.super_args.as_ref()) {
+                        let parent = &module.types[data.base.as_ref().unwrap()];
+                        let constructor = parent.constructor().unwrap();
+                        ctx.simple(args.iter().map(|a| &a.value))?;
+                        super_args = Some(ctx.arguments(
+                            args,
+                            &constructor.params,
+                            &Substitution::new(),
+                            item.name.span,
+                        )?);
+                    }
+                    let body = init.and_then(|f| f.body.as_deref()).unwrap_or_default();
+                    // Move initializations into the IR's field list. Backends can then
+                    // satisfy either Swift's pre-super or JavaScript's post-super rule.
+                    for (syntax, field) in decl.fields.iter().zip(&data.fields) {
+                        let expr = match &syntax.initial {
+                            Some(expr) => expr,
+                            None => {
+                                let Some(ast::Stmt {
+                                    kind:
+                                        S::Assign {
+                                            target,
+                                            value,
+                                            op: None,
+                                        },
+                                    ..
+                                }) = body.get(init_offset)
+                                else {
+                                    return Err(field.name.span.error("field needs an initializer or a leading assignment in init"));
+                                };
+                                if !matches!(&target.kind, E::Member(obj, n) if matches!(obj.kind, E::This) && n.text == field.name.text)
+                                {
+                                    return Err(target.span.error(format!(
+                                        "expected initialization of 'this.{}' in declaration order",
+                                        field.name.text
+                                    )));
+                                }
+                                init_offset += 1;
+                                value
+                            }
+                        };
+                        ctx.simple([expr])?;
+                        fields.push(ctx.expected(expr, &field.ty)?);
+                    }
+                }
+                let mut methods = Vec::new();
+                for method in &decl.methods {
+                    let ItemKind::Function(f) = &method.kind else {
+                        unreachable!()
+                    };
+                    let key = if f.initializer {
+                        INIT
+                    } else {
+                        &method.name.text
+                    };
+                    let sig = &data.methods[key];
+                    let mut ctx = Checker::new(module, Some(data), Some(sig));
+                    let body = if f.initializer {
+                        ctx.initializing = true;
+                        ctx.block(&f.body.as_ref().unwrap()[init_offset..])?
+                    } else {
+                        ctx.function(f)?
+                    };
+                    methods.push((key, body));
+                }
+                let data = module.types.get_mut(name).unwrap();
+                for (field, initial) in data.fields.iter_mut().zip(fields) {
+                    field.initial = Some(initial);
+                }
+                for (key, body) in methods {
+                    let f = data.methods.get_mut(key).unwrap();
+                    f.body = body;
+                    if f.is_init() {
+                        f.super_args = super_args.take();
+                    }
+                }
+            }
+            ItemKind::Enum(_) => {}
+        }
+    }
+    Ok(())
+}
+
+pub(crate) struct Checker<'a> {
+    pub module: &'a Module,
+    pub owner: Option<&'a Nominal>,
+    pub generics: &'a [String],
+    pub locals: BTreeMap<String, (Ty, bool)>,
+    pub initializing: bool,
+    pub(crate) function: Option<&'a Function>,
+    loop_depth: usize,
+    switch_depth: usize,
+}
+
+impl<'a> Checker<'a> {
+    fn new(module: &'a Module, owner: Option<&'a Nominal>, function: Option<&'a Function>) -> Self {
+        let mut locals = BTreeMap::new();
+        if let Some(f) = function {
+            for p in &f.params {
+                locals.insert(p.name.text.clone(), (p.ty.clone(), false));
+            }
+        }
+        let generics = owner
+            .map(|t| t.generics.as_slice())
+            .or_else(|| function.map(|f| f.generics.as_slice()))
+            .unwrap_or_default();
+        Self {
+            module,
+            owner,
+            function,
+            generics,
+            locals,
+            initializing: false,
+            loop_depth: 0,
+            switch_depth: 0,
+        }
+    }
+
+    fn function(&mut self, decl: &ast::Function) -> Result<Block> {
+        let f = self.function.unwrap();
+        let body = self.block(decl.body.as_ref().unwrap())?;
+        if f.result != Ty::Unit && !returns(&body) {
+            return Err(f.name.span.error("not all paths return a value"));
+        }
+        Ok(body)
+    }
+
+    fn value_constructor(&self, callee: &ast::Expr) -> bool {
+        let E::Name(name) = &callee.kind else {
+            return false;
+        };
+        self.module
+            .types
+            .get(name)
+            .is_some_and(|ty| ty.kind == Kind::Struct && !ty.meta.external)
+    }
+
+    /// Parameter reads, constants and pure record construction can be reordered
+    /// around a host initializer. Calls into arbitrary user code cannot.
+    fn simple<'s>(&self, items: impl IntoIterator<Item = &'s ast::Expr>) -> Result<()> {
+        let mut pending: Vec<_> = items.into_iter().collect();
+        while let Some(expr) = pending.pop() {
+            match &expr.kind {
+                E::Integer(_) | E::Float(_) | E::Bool(_) | E::String(_) | E::Null | E::Name(_) => {}
+                E::Unary(_, arg) => pending.push(arg),
+                E::Call { callee, args, .. } if self.value_constructor(callee) => {
+                    pending.extend(args.iter().map(|a| &a.value));
+                }
+                _ => {
+                    return Err(expr.span.error(
+                        "initializers require constants, parameters or value construction",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn bind(&mut self, name: &Ident, ty: Ty, mutable: bool) -> Result<()> {
+        types::check_name(name)?;
+        if self.locals.contains_key(&name.text) {
+            return Err(name.span.error(format!("duplicate local '{}'", name.text)));
+        }
+        self.locals.insert(name.text.clone(), (ty, mutable));
+        Ok(())
+    }
+
+    fn scoped(&mut self, body: &[ast::Stmt], local: Option<(&Ident, Ty)>) -> Result<Block> {
+        let saved = self.locals.clone();
+        if let Some((name, ty)) = local {
+            self.bind(name, ty, false)?;
+        }
+        let result = self.block(body)?;
+        self.locals = saved;
+        Ok(result)
+    }
+
+    fn block(&mut self, body: &[ast::Stmt]) -> Result<Block> {
+        let mut result = Vec::new();
+        let mut terminated = false;
+        for stmt in body {
+            let span = stmt.span;
+            if terminated {
+                return Err(span.error("unreachable statement"));
+            }
+            let checked = match &stmt.kind {
+                S::Local {
+                    name,
+                    mutable,
+                    ty,
+                    value,
+                } => {
+                    let value = if let Some(annotation) = ty {
+                        let ty = types::value_type(self.module, self.generics, annotation)?;
+                        self.expected(value, &ty)?
+                    } else {
+                        self.expr(value, None)?
+                    };
+                    if value.ty == Ty::Unit {
+                        return Err(span.error("a local cannot hold Unit"));
+                    }
+                    self.bind(name, value.ty.clone(), *mutable)?;
+                    Stmt::Local {
+                        name: name.text.clone(),
+                        mutable: *mutable,
+                        ty: value.ty.clone(),
+                        value,
+                    }
+                }
+                S::Assign { target, op, value } => self.assignment(target, *op, value)?,
+                S::Expr(expr) => {
+                    let value = self.expr(expr, None)?;
+                    if !matches!(value.node, Node::Call { .. }) {
+                        return Err(span.error("expected a call or assignment"));
+                    }
+                    Stmt::Expr(value)
+                }
+                S::Return(value) => {
+                    let expected = &self.function.unwrap().result;
+                    match value {
+                        Some(expr) if *expected != Ty::Unit => {
+                            Stmt::Return(Some(self.expected(expr, expected)?))
+                        }
+                        None if *expected == Ty::Unit => Stmt::Return(None),
+                        _ => return Err(span.error(format!("expected return type {expected}"))),
+                    }
+                }
+                S::If {
+                    binding,
+                    condition,
+                    yes,
+                    no,
+                } => {
+                    let condition = if binding.is_some() {
+                        self.expr(condition, None)?
+                    } else {
+                        self.expected(condition, &Ty::Bool)?
+                    };
+                    let local = if let Some(name) = binding {
+                        let Ty::Optional(inner) = &condition.ty else {
+                            return Err(condition.span.error("if let requires a nullable value"));
+                        };
+                        Some((name, *inner.clone()))
+                    } else {
+                        None
+                    };
+                    Stmt::If {
+                        binding: binding.as_ref().map(|n| n.text.clone()),
+                        condition,
+                        yes: self.scoped(yes, local)?,
+                        no: self.scoped(no, None)?,
+                    }
+                }
+                S::While(condition, body) => {
+                    let condition = self.expected(condition, &Ty::Bool)?;
+                    self.loop_depth += 1;
+                    let body = self.scoped(body, None)?;
+                    self.loop_depth -= 1;
+                    Stmt::While(condition, body)
+                }
+                S::For(name, collection, body) => {
+                    let collection = self.expr(collection, None)?;
+                    // Iteration is a structural convention available to any type.
+                    let iterator = self.method(collection, "iterator", &[], span)?;
+                    let temp = format!("__metaIterator{}", span.start);
+                    let local = Expr {
+                        span,
+                        ty: iterator.ty.clone(),
+                        node: Node::Local(temp.clone()),
+                    };
+                    let condition = self.method(local.clone(), "hasNext", &[], span)?;
+                    if condition.ty != Ty::Bool {
+                        return Err(span.error("hasNext must return Bool"));
+                    }
+                    let next = self.method(local, "next", &[], span)?;
+                    if next.ty == Ty::Unit {
+                        return Err(span.error("next must return a value"));
+                    }
+                    result.push(Stmt::Local {
+                        name: temp,
+                        mutable: false,
+                        ty: iterator.ty.clone(),
+                        value: iterator,
+                    });
+                    self.loop_depth += 1;
+                    let mut body = self.scoped(body, Some((name, next.ty.clone())))?;
+                    self.loop_depth -= 1;
+                    body.insert(
+                        0,
+                        Stmt::Local {
+                            name: name.text.clone(),
+                            mutable: false,
+                            ty: next.ty.clone(),
+                            value: next,
+                        },
+                    );
+                    Stmt::While(condition, body)
+                }
+                S::Switch(value, arms) => self.switch(value, arms)?,
+                S::Break if self.loop_depth > 0 && self.switch_depth == 0 => Stmt::Break,
+                S::Continue if self.loop_depth > 0 => Stmt::Continue,
+                _ => return Err(span.error("invalid loop control statement")),
+            };
+            terminated = matches!(checked, Stmt::Break | Stmt::Continue)
+                || returns(std::slice::from_ref(&checked));
+            result.push(checked);
+        }
+        Ok(result)
+    }
+
+    fn switch(&mut self, value: &ast::Expr, arms: &[ast::Arm]) -> Result<Stmt> {
+        let value = self.expr(value, None)?;
+        let mut pending: BTreeSet<String> = match &value.ty {
+            Ty::Named(n, _) if self.module.types[n].kind == Kind::Enum => {
+                self.module.types[n].cases.iter().cloned().collect()
+            }
+            Ty::Result(..) => ["ok".into(), "err".into()].into_iter().collect(),
+            _ => return Err(value.span.error("switch requires an enum or Result")),
+        };
+        let mut checked = Vec::new();
+        self.switch_depth += 1;
+        for arm in arms {
+            if pending.is_empty() {
+                return Err(arm.span.error("unreachable case"));
+            }
+            let pattern = arm.pattern.as_ref().map(|n| n.text.clone());
+            if let Some(case) = &pattern {
+                if !pending.remove(case) {
+                    return Err(arm.span.error("duplicate or unknown case"));
+                }
+            } else {
+                pending.clear();
+            }
+            let local = match (&arm.binding, &value.ty, pattern.as_deref()) {
+                (None, _, _) => None,
+                (Some(name), Ty::Result(ok, err), Some(case)) => Some((
+                    name,
+                    if case == "ok" {
+                        *ok.clone()
+                    } else {
+                        *err.clone()
+                    },
+                )),
+                _ => return Err(arm.span.error("only Result cases have a payload")),
+            };
+            checked.push(Arm {
+                pattern,
+                binding: arm.binding.as_ref().map(|n| n.text.clone()),
+                body: self.scoped(&arm.body, local)?,
+            });
+        }
+        self.switch_depth -= 1;
+        if !pending.is_empty() {
+            return Err(value.span.error(format!(
+                "non-exhaustive switch, missing {}",
+                pending.into_iter().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        Ok(Stmt::Switch(value, checked))
+    }
+
+    fn assignment(
+        &self,
+        target: &ast::Expr,
+        op: Option<Binary>,
+        value: &ast::Expr,
+    ) -> Result<Stmt> {
+        if let E::Index(obj, idx) = &target.kind {
+            if op.is_some() {
+                return Err(target
+                    .span
+                    .error("compound subscript assignment is unsupported"));
+            }
+            let receiver = self.expr(obj, None)?;
+            let args = [
+                ast::Argument {
+                    label: None,
+                    value: *idx.clone(),
+                },
+                ast::Argument {
+                    label: None,
+                    value: value.clone(),
+                },
+            ];
+            return Ok(Stmt::Expr(self.method(
+                receiver,
+                "set",
+                &args,
+                target.span,
+            )?));
+        }
+        let target = self.expr(target, None)?;
+        let mutable = match &target.node {
+            Node::Local(n) => self.locals[n].1,
+            Node::Field {
+                owner,
+                name,
+                receiver,
+            } => {
+                if op.is_some() && !matches!(receiver.node, Node::This | Node::Local(_)) {
+                    return Err(target
+                        .span
+                        .error("compound assignment requires a stable receiver"));
+                }
+                self.module.types[owner].field(name).unwrap().mutable
+            }
+            _ => false,
+        };
+        if !mutable {
+            return Err(target.span.error("cannot assign to an immutable value"));
+        }
+        let value = self.expected(value, &target.ty)?;
+        let value = if let Some(op) = op {
+            self.binary(op, target.clone(), value, target.span)?
+        } else {
+            value
+        };
+        Ok(Stmt::Assign { target, value })
+    }
+
+    pub fn expected(&self, expr: &ast::Expr, expected: &Ty) -> Result<Expr> {
+        let actual = self.expr(expr, Some(expected))?;
+        self.coerce(actual, expected)
+    }
+
+    pub fn bound<'t>(&'t self, ty: &'t Ty) -> &'t Ty {
+        if let Ty::Param(name) = ty
+            && let Some(bound) = self.function.and_then(|f| f.bounds.get(name))
+        {
+            return bound;
+        }
+        ty
+    }
+
+    pub fn coerce(&self, actual: Expr, expected: &Ty) -> Result<Expr> {
+        if &actual.ty == expected {
+            return Ok(actual);
+        }
+        if assignable(&actual.ty, expected, self.module)
+            || assignable(self.bound(&actual.ty), expected, self.module)
+        {
+            return Ok(Expr {
+                span: actual.span,
+                ty: expected.clone(),
+                node: Node::Coerce(Box::new(actual)),
+            });
+        }
+        Err(actual
+            .span
+            .error(format!("expected {expected}, found {}", actual.ty)))
+    }
+
+    pub fn expr(&self, expr: &ast::Expr, hint: Option<&Ty>) -> Result<Expr> {
+        let span = expr.span;
+        let (ty, node) = match &expr.kind {
+            E::Name(name) => {
+                let (ty, _) = self
+                    .locals
+                    .get(name)
+                    .ok_or_else(|| span.error(format!("unknown value '{name}'")))?;
+                (ty.clone(), Node::Local(name.clone()))
+            }
+            E::This if self.initializing => {
+                return Err(span.error("cannot publish this during initialization"));
+            }
+            E::This => {
+                let data = self.owner.ok_or_else(|| span.error("missing receiver"))?;
+                (data.ty(), Node::This)
+            }
+            E::Super => return Err(span.error("super requires a direct method call")),
+            E::Null => {
+                let Some(ty @ Ty::Optional(_)) = hint else {
+                    return Err(span.error("null requires a nullable type"));
+                };
+                (ty.clone(), Node::Null)
+            }
+            E::Integer(n) if hint.map(Ty::required) != Some(&Ty::F64) => (
+                Ty::I32,
+                Node::Int(
+                    n.parse()
+                        .map_err(|_| span.error("integer literal outside Int32 range"))?,
+                ),
+            ),
+            E::Integer(n) | E::Float(n) => {
+                let value: f64 = n
+                    .parse()
+                    .map_err(|_| span.error("invalid floating-point literal"))?;
+                if !value.is_finite() {
+                    return Err(span.error("floating-point literal must be finite"));
+                }
+                (Ty::F64, Node::Float(value))
+            }
+            E::String(s) => (Ty::Text, Node::Text(s.clone())),
+            E::Bool(b) => (Ty::Bool, Node::Bool(*b)),
+            E::Unary(Unary::Negate, rhs)
+                if matches!(&rhs.kind, E::Integer(n) if n == "2147483648")
+                    && hint.map(Ty::required) != Some(&Ty::F64) =>
+            {
+                (Ty::I32, Node::Int(i32::MIN))
+            }
+            E::Unary(op, inner) => {
+                let inner = self.expr(inner, hint)?;
+                if !matches!(
+                    (op, &inner.ty),
+                    (Unary::Negate, Ty::F64 | Ty::I32) | (Unary::Not, Ty::Bool)
+                ) {
+                    return Err(span.error("invalid unary operand"));
+                }
+                (inner.ty.clone(), Node::Unary(*op, Box::new(inner)))
+            }
+            E::Binary(op, lhs, rhs) => {
+                let numeric_hint = hint.filter(|t| {
+                    t.required().numeric()
+                        && matches!(
+                            op,
+                            Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem
+                        )
+                });
+                let (a, b) = if matches!(lhs.kind, E::Null) {
+                    let b = self.expr(rhs, None)?;
+                    (self.expr(lhs, Some(&b.ty))?, b)
+                } else if matches!(lhs.kind, E::Integer(_)) && !matches!(rhs.kind, E::Null) {
+                    let b = self.expr(rhs, numeric_hint)?;
+                    (self.expr(lhs, Some(&b.ty))?, b)
+                } else {
+                    let a = self.expr(lhs, numeric_hint)?;
+                    let b = self.expr(
+                        rhs,
+                        Some(if *op == Binary::Coalesce {
+                            a.ty.required()
+                        } else {
+                            &a.ty
+                        }),
+                    )?;
+                    (a, b)
+                };
+                return self.binary(*op, a, b, span);
+            }
+            E::Call {
+                callee,
+                args,
+                types,
+            } => return self.call(callee, types, args, span, hint),
+            E::Member(obj, member) => return self.member(obj, member, span),
+            E::Index(obj, index) => {
+                let receiver = self.expr(obj, None)?;
+                let arg = ast::Argument {
+                    label: None,
+                    value: *index.clone(),
+                };
+                return self.method(receiver, "get", &[arg], span);
+            }
+        };
+        Ok(Expr { span, ty, node })
+    }
+
+    fn comparable(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Bool | Ty::I32 | Ty::F64 | Ty::Text => true,
+            Ty::Named(n, args) if args.is_empty() => {
+                let data = &self.module.types[n];
+                data.kind == Kind::Enum
+                    || (data.kind == Kind::Struct
+                        && (!data.meta.external || !data.fields.is_empty())
+                        && data.fields.iter().all(|f| self.comparable(&f.ty)))
+            }
+            _ => false,
+        }
+    }
+
+    fn binary(&self, op: Binary, a: Expr, b: Expr, span: Span) -> Result<Expr> {
+        use Binary::*;
+        let ty = match op {
+            Coalesce if matches!(a.ty, Ty::Optional(_)) && a.ty.required() == &b.ty => b.ty.clone(),
+            Eq | Ne
+                if a.ty == b.ty
+                    && (self.comparable(&a.ty)
+                        || matches!(a.node, Node::Null)
+                        || matches!(b.node, Node::Null)) =>
+            {
+                Ty::Bool
+            }
+            And | Or if a.ty == Ty::Bool && b.ty == Ty::Bool => Ty::Bool,
+            Lt | Le | Gt | Ge if a.ty == b.ty && (a.ty.numeric() || a.ty == Ty::Text) => Ty::Bool,
+            Add if a.ty == Ty::Text && b.ty == Ty::Text => Ty::Text,
+            Add | Sub | Mul | Div if a.ty.numeric() && a.ty == b.ty => a.ty.clone(),
+            Rem if a.ty == Ty::I32 && b.ty == Ty::I32 => Ty::I32,
+            _ => {
+                let tip = if reference(&a.ty, self.module) {
+                    ", use sameIdentity for references"
+                } else {
+                    ""
+                };
+                return Err(span.error(format!("invalid operands {} and {}{tip}", a.ty, b.ty)));
+            }
+        };
+        Ok(Expr {
+            span,
+            ty,
+            node: Node::Binary(op, Box::new(a), Box::new(b)),
+        })
+    }
+
+    pub fn access(&self, owner: &Nominal, meta: &Metadata, span: Span) -> Result<()> {
+        if self
+            .function
+            .is_some_and(|f| f.inline && f.meta.access != Access::Private)
+            && meta.access != Access::Public
+        {
+            return Err(span.error("inline expansion would expose a non-public member"));
+        }
+        if meta.access == Access::Public
+            || self.owner.is_some_and(|t| {
+                t.name.text == owner.name.text
+                    || (meta.access == Access::Protected
+                        && t.base.as_ref() == Some(&owner.name.text))
+            })
+        {
+            Ok(())
+        } else {
+            Err(span.error("member is not accessible here"))
+        }
+    }
+}
+
+fn returns(block: &[Stmt]) -> bool {
+    match block.last() {
+        Some(Stmt::Return(_)) => true,
+        Some(Stmt::If { yes, no, .. }) => returns(yes) && returns(no),
+        Some(Stmt::Switch(_, arms)) => arms.iter().all(|arm| returns(&arm.body)),
+        _ => false,
+    }
+}

@@ -1,0 +1,281 @@
+use super::*;
+
+impl Generator<'_> {
+    pub fn arguments(&mut self, args: &[Expr], labels: &[String]) -> String {
+        args.iter()
+            .enumerate()
+            .map(|(i, expr)| labeled(labels.get(i).map_or("_", String::as_str), self.expr(expr)))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    pub fn expr(&mut self, expr: &Expr) -> String {
+        match &expr.node {
+            Node::Int(n) => format!("Int32({n})"),
+            Node::Float(n) => format!("Double({n:?})"),
+            Node::Bool(value) => value.to_string(),
+            Node::Text(value) => quote(value),
+            Node::Null => format!("(Optional<{}>.none)", self.ty(expr.ty.required())),
+            Node::Local(n) => ident(n),
+            Node::This => "self".into(),
+            Node::Super => "super".into(),
+            Node::Case(name) => format!("{}.{}", self.ty(&expr.ty), ident(name)),
+            Node::Coerce(inner)
+                if matches!(inner.ty, Ty::Param(_)) && matches!(expr.ty, Ty::Optional(_)) =>
+            {
+                self.features.optional = true;
+                format!("__metaLift({})", self.expr(inner))
+            }
+            Node::Coerce(inner) => self.coerce(inner, &expr.ty),
+            Node::Field {
+                receiver,
+                owner,
+                name,
+            } => {
+                let f = self.module.types[owner].field(name).unwrap();
+                let r = self.expr(receiver);
+                let field = self.field(f, &r);
+                let parameters = &self.module.types[owner].generics;
+                if needs_flatten(&f.ty, parameters, &receiver.ty.args()) {
+                    format!("({field} ?? nil)")
+                } else {
+                    field
+                }
+            }
+            Node::Call {
+                target,
+                receiver,
+                args,
+                types,
+            } => match target {
+                Target::Construct => self.construct(&expr.ty, args),
+                Target::Function(id) => {
+                    let f = self.module.function(id);
+                    let prefix = receiver
+                        .as_ref()
+                        .map(|r| format!("{}.", self.expr(r)))
+                        .unwrap_or_default();
+                    let params = self.arguments(args, &self.labels(f));
+                    let call = format!("{prefix}{}({params})", self.function_name(f));
+                    let generics = id
+                        .owner
+                        .as_ref()
+                        .map_or(&f.generics, |n| &self.module.types[n].generics);
+                    // Swift preserves Optional<Optional<T>> while Meta has one null.
+                    // Supply the unflattened result context before discarding a layer.
+                    if needs_flatten(&f.result, generics, &types.iter().collect::<Vec<_>>()) {
+                        format!("(({call} as Optional<{}>) ?? nil)", self.ty(&expr.ty))
+                    } else if !f.generics.is_empty() && f.result != Ty::Unit {
+                        format!("({call} as {})", self.ty(&expr.ty))
+                    } else {
+                        call
+                    }
+                }
+                Target::Builtin(op) => {
+                    let r = receiver.as_ref().map(|r| self.expr(r)).unwrap_or_default();
+                    self.builtin(*op, r, args, &expr.ty)
+                }
+            },
+            Node::Unary(op, inner) => {
+                let inner = self.expr(inner);
+                match op {
+                    Unary::Negate if expr.ty == Ty::I32 => format!("(Int32(0) &- {inner})"),
+                    Unary::Negate => format!("(-{inner})"),
+                    Unary::Not => format!("(!{inner})"),
+                }
+            }
+            Node::Binary(op @ (Binary::Eq | Binary::Ne), lhs, rhs)
+                if matches!(lhs.node, Node::Null) || matches!(rhs.node, Node::Null) =>
+            {
+                // A typed nil-to-optional comparison would require Wrapped:
+                // Equatable. Swift's nil literal pattern works for every T.
+                let value = if matches!(lhs.node, Node::Null) {
+                    rhs
+                } else {
+                    lhs
+                };
+                format!("({} {} nil)", self.expr(value), operator(*op))
+            }
+            Node::Binary(op, lhs, rhs) => {
+                let l = self.expr(lhs);
+                let r = self.expr(rhs);
+                self.binary(*op, &lhs.ty, l, r)
+            }
+            Node::Scope(bindings, body) => {
+                // A nonescaping closure keeps temporaries within lazy operands.
+                let params = bindings
+                    .iter()
+                    .map(|(name, arg)| format!("{name}: {}", self.ty(&arg.ty)))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let args = bindings
+                    .iter()
+                    .map(|(_, arg)| self.expr(arg))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "({{ ({params}) -> {} in {} }})({args})",
+                    self.ty(&expr.ty),
+                    self.expr(body)
+                )
+            }
+        }
+    }
+
+    fn coerce(&mut self, inner: &Expr, to: &Ty) -> String {
+        let value = self.expr(inner);
+        if let (Ty::Named(from, _), Ty::Named(name, args)) = (inner.ty.required(), to.required())
+            && from != name
+            && !args.is_empty()
+            && self.module.types[from].kind == Kind::Interface
+            && self.module.types[name].kind == Kind::Interface
+        {
+            // Swift can pair associated types by position when directly casting
+            // a refined existential. Open it in a generic function instead.
+            self.features.upcasts.insert(name.clone());
+            if matches!(inner.ty, Ty::Optional(_)) {
+                return format!("{value}.map {{ __metaAs{name}($0) }}");
+            }
+            if matches!(to, Ty::Optional(_)) {
+                return format!("Optional.some(__metaAs{name}({value}))");
+            }
+            return format!("__metaAs{name}({value})");
+        }
+        format!("({value} as {})", self.ty(to))
+    }
+
+    fn field(&mut self, field: &Field, receiver: &str) -> String {
+        let path = native_name(&field.meta, &field.name.text);
+        let read = format!("{receiver}.{}", ident(path));
+        if let Some(attr) = &field.meta.native
+            && option(attr, "as").is_some()
+        {
+            format!("{}({read})", self.ty(&field.ty))
+        } else {
+            read
+        }
+    }
+
+    fn construct(&mut self, ty: &Ty, args: &[Expr]) -> String {
+        let data = &self.module.types[ty.name()];
+        let labels = if let Some(f) = data.constructor() {
+            self.labels(f)
+        } else {
+            data.fields.iter().map(|f| f.name.text.clone()).collect()
+        };
+        let values = args
+            .iter()
+            .zip(labels)
+            .map(|(arg, label)| {
+                let mut value = self.expr(arg);
+                if let Some(field) = data.field(&label)
+                    && let Some(attr) = &field.meta.native
+                    && let Some(native) = option(attr, "as")
+                {
+                    value = format!("{native}({value})");
+                }
+                labeled(&label, value)
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{}({values})", self.ty(ty))
+    }
+
+    fn binary(&mut self, op: Binary, ty: &Ty, l: String, r: String) -> String {
+        use Binary::*;
+        let token = operator(op);
+        match op {
+            Add | Sub | Mul if *ty == Ty::I32 => format!("({l} &{token} {r})"),
+            Div | Rem if *ty == Ty::I32 => {
+                self.features.arithmetic = true;
+                let name = if op == Div { "Div" } else { "Rem" };
+                format!("__meta{name}({l}, {r})")
+            }
+            Eq | Ne if matches!(ty, Ty::Named(n, _) if self.module.types[n].kind == Kind::Struct) =>
+            {
+                let t = self.ty(ty);
+                let eq = self.equality(ty, "a", "b");
+                let not = if op == Ne { "!" } else { "" };
+                format!("({not}({{ (a: {t}, b: {t}) in {eq} }})({l}, {r}))")
+            }
+            Eq | Ne if *ty == Ty::Text => {
+                let not = if op == Ne { "!" } else { "" };
+                format!("({not}{l}.utf8.elementsEqual({r}.utf8))")
+            }
+            Lt | Gt | Le | Ge if *ty == Ty::Text => {
+                // Keep evaluation left-to-right even when reversing the comparison.
+                let test = match op {
+                    Lt => "a.utf8.lexicographicallyPrecedes(b.utf8)",
+                    Gt => "b.utf8.lexicographicallyPrecedes(a.utf8)",
+                    Le => "!b.utf8.lexicographicallyPrecedes(a.utf8)",
+                    _ => "!a.utf8.lexicographicallyPrecedes(b.utf8)",
+                };
+                format!("({{ (a: String, b: String) in {test} }})({l}, {r})")
+            }
+            _ => format!("({l} {token} {r})"),
+        }
+    }
+
+    fn equality(&mut self, ty: &Ty, lhs: &str, rhs: &str) -> String {
+        if let Ty::Named(n, _) = ty
+            && self.module.types[n].kind == Kind::Struct
+        {
+            let fields = &self.module.types[n].fields;
+            if fields.is_empty() {
+                return "true".into();
+            }
+            return fields
+                .iter()
+                .map(|f| {
+                    let l = self.field(f, lhs);
+                    let r = self.field(f, rhs);
+                    self.equality(&f.ty, &l, &r)
+                })
+                .collect::<Vec<_>>()
+                .join(" && ");
+        }
+        if *ty == Ty::Text {
+            format!("{lhs}.utf8.elementsEqual({rhs}.utf8)")
+        } else {
+            format!("{lhs} == {rhs}")
+        }
+    }
+
+    fn builtin(&mut self, op: Builtin, r: String, args: &[Expr], ty: &Ty) -> String {
+        use Builtin::*;
+        let values = self.arguments(args, &[]);
+        match op {
+            Min => format!("Swift.min({values})"),
+            Max => format!("Swift.max({values})"),
+            ToFloat => format!("Double({values})"),
+            SameIdentity => format!("({} === {})", self.expr(&args[0]), self.expr(&args[1])),
+            IsEmpty => format!("{r}.isEmpty"),
+            ScalarCount => format!("Int32({r}.unicodeScalars.count)"),
+            Utf8Count => format!("Int32({r}.utf8.count)"),
+            StartsWith => format!("{r}.utf8.starts(with: {values}.utf8)"),
+            EndsWith => format!("{r}.utf8.reversed().starts(with: {values}.utf8.reversed())"),
+            Contains | SliceScalars => {
+                self.features.text = true;
+                let name = if op == Contains { "Contains" } else { "Slice" };
+                format!("__meta{name}({r}, {values})")
+            }
+            Ok | Err => {
+                let tag = if op == Ok { "ok" } else { "err" };
+                format!("{}.{tag}({values})", self.ty(ty))
+            }
+        }
+    }
+}
+
+fn needs_flatten(result: &Ty, names: &[String], arguments: &[&Ty]) -> bool {
+    let Ty::Optional(inner) = result else {
+        return false;
+    };
+    let Ty::Param(name) = inner.as_ref() else {
+        return false;
+    };
+    names
+        .iter()
+        .zip(arguments)
+        .any(|(n, arg)| n == name && matches!(arg, Ty::Optional(_)))
+}

@@ -1,0 +1,480 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::types::*;
+use meta_ir::*;
+use meta_syntax::{
+    Result,
+    ast::{self, ItemKind},
+};
+
+fn metadata(
+    item: &ast::Modifiers,
+    name: &Ident,
+    target: &str,
+    parent: Option<&Metadata>,
+) -> Result<Metadata> {
+    check_name(name)?;
+    let external = item.external || parent.is_some_and(|m| m.external);
+    let exported =
+        item.export || (parent.is_some_and(|m| m.exported) && item.access != Access::Private);
+    if parent.is_some() && (item.external || item.export) {
+        return Err(name
+            .span
+            .error("members inherit external and export from their declaring type"));
+    }
+    if parent.is_none() && (item.access != Access::Public || item.overriding) {
+        return Err(name
+            .span
+            .error("member modifier on a top-level declaration"));
+    }
+    if item.open && (!external || item.access == Access::Private) {
+        return Err(name
+            .span
+            .error("only non-private external classes and methods can be open"));
+    }
+    if item.inline && (external || item.overriding) {
+        return Err(name
+            .span
+            .error("an inline function cannot be external or override a method"));
+    }
+    if item.external && item.export {
+        return Err(name
+            .span
+            .error("external declarations already belong to the host"));
+    }
+    let mut native = None;
+    for attr in &item.attributes {
+        if attr.name.text != "native" || !external {
+            return Err(attr
+                .name
+                .span
+                .error("only @native on external declarations is supported"));
+        }
+        if native.is_some() {
+            return Err(attr.name.span.error("duplicate @native binding"));
+        }
+        let mut keys = BTreeSet::new();
+        for (key, _) in &attr.options {
+            if !keys.insert(&key.text) {
+                return Err(key.span.error("duplicate @native option"));
+            }
+        }
+        native = Some(attr.clone());
+    }
+    if item.external && native.is_none() {
+        return Err(name.span.error(format!(
+            "missing @native binding for '{}' on target '{target}'",
+            name.text
+        )));
+    }
+    Ok(Metadata {
+        exported,
+        external,
+        access: item.access,
+        open: item.open,
+        native,
+    })
+}
+
+pub fn collect(items: &[ast::Item], target: &str) -> Result<Module> {
+    let mut module = Module::default();
+    let mut names = BTreeSet::new();
+    for item in items {
+        let name = &item.name;
+        if builtin(&name.text) || !names.insert(&name.text) {
+            return Err(name
+                .span
+                .error(format!("duplicate or reserved declaration '{}'", name.text)));
+        }
+        if matches!(item.kind, ItemKind::Function(_)) {
+            continue;
+        }
+        let meta = metadata(&item.modifiers, name, target, None)?;
+        let mut cases = Vec::new();
+        let kind = match &item.kind {
+            ItemKind::Enum(values) => {
+                if values.is_empty() || meta.external {
+                    return Err(name.span.error("expected a nonempty Meta enum"));
+                }
+                for value in values {
+                    check_name(value)?;
+                    if cases.contains(&value.text) {
+                        return Err(value.span.error("duplicate enum case"));
+                    }
+                    cases.push(value.text.clone());
+                }
+                Kind::Enum
+            }
+            ItemKind::Nominal(decl) => match decl.kind {
+                ast::Kind::Class => Kind::Class,
+                ast::Kind::Struct => Kind::Struct,
+                ast::Kind::Interface => Kind::Interface,
+            },
+            _ => unreachable!(),
+        };
+        if item.modifiers.inline || (kind != Kind::Class && meta.open) {
+            return Err(name.span.error("invalid modifier or inheritance on type"));
+        }
+        if (!item.generics.is_empty() && kind == Kind::Enum)
+            || (kind == Kind::Interface && meta.external)
+        {
+            return Err(name
+                .span
+                .error("generic enums and external interfaces are not supported"));
+        }
+        module.types.insert(
+            name.text.clone(),
+            Nominal {
+                name: name.clone(),
+                meta,
+                kind,
+                base: None,
+                cases,
+                interfaces: vec![],
+                generics: item.generics.iter().map(|p| p.name.text.clone()).collect(),
+                fields: Vec::new(),
+                methods: BTreeMap::new(),
+            },
+        );
+    }
+    for item in items {
+        let name = &item.name.text;
+        match &item.kind {
+            ItemKind::Function(decl) => {
+                let f = signature(&module, item, decl, None, target)?;
+                module.functions.insert(name.clone(), f);
+            }
+            ItemKind::Nominal(decl) => {
+                let owner = &module.types[name];
+                generic_params(&item.generics, &module)?;
+                if let Some(bound) = item.generics.iter().find_map(|p| p.bound.as_ref()) {
+                    return Err(bound
+                        .name
+                        .span
+                        .error("interface bounds are supported on functions only"));
+                }
+                let mut base = None;
+                let mut interfaces = Vec::new();
+                for syntax in &decl.bases {
+                    let ty = value_type(&module, &owner.generics, syntax)?;
+                    let span = syntax.name.span;
+                    let Ty::Named(n, args) = &ty else {
+                        return Err(span.error("expected a class or interface"));
+                    };
+                    let parent = &module.types[n];
+                    if parent.kind == Kind::Interface
+                        && matches!(owner.kind, Kind::Class | Kind::Interface)
+                        && !owner.meta.external
+                    {
+                        if interfaces.contains(&ty) {
+                            return Err(span.error("duplicate interface"));
+                        }
+                        interfaces.push(ty);
+                    } else if parent.meta.open
+                        && owner.kind == Kind::Class
+                        && !owner.meta.external
+                        && args.is_empty()
+                        && base.is_none()
+                        && interfaces.is_empty()
+                    {
+                        base = Some(n.clone());
+                    } else {
+                        return Err(span.error(
+                            "expected an interface or one leading external open base class",
+                        ));
+                    }
+                }
+                let owner = module.types.get_mut(name).unwrap();
+                owner.base = base;
+                owner.interfaces = interfaces;
+                let owner = &module.types[name];
+                let mut fields = Vec::new();
+                let mut methods = BTreeMap::new();
+                let mut members = BTreeSet::new();
+                for field in &decl.fields {
+                    let meta = metadata(&field.modifiers, &field.name, target, Some(&owner.meta))?;
+                    if field.modifiers.inline
+                        || field.modifiers.overriding
+                        || meta.open
+                        || (owner.kind == Kind::Interface && meta.access != Access::Public)
+                    {
+                        return Err(field.name.span.error("invalid field modifier"));
+                    }
+                    if owner.kind == Kind::Struct
+                        && (field.mutable || meta.access != Access::Public)
+                    {
+                        return Err(field
+                            .name
+                            .span
+                            .error("struct fields must be visible let bindings"));
+                    }
+                    if field.initial.is_some() && (owner.meta.external || owner.kind != Kind::Class)
+                    {
+                        return Err(field
+                            .name
+                            .span
+                            .error("only Meta classes may provide field initializers"));
+                    }
+                    if !members.insert(&field.name.text) {
+                        return Err(field.name.span.error("duplicate member"));
+                    }
+                    let ty = value_type(&module, &owner.generics, &field.ty)?;
+                    fields.push(Field {
+                        name: field.name.clone(),
+                        meta,
+                        mutable: field.mutable,
+                        ty,
+                        initial: None,
+                    });
+                }
+                for method in &decl.methods {
+                    let ItemKind::Function(decl) = &method.kind else {
+                        unreachable!()
+                    };
+                    if !members.insert(&method.name.text) {
+                        return Err(method.name.span.error("duplicate member"));
+                    }
+                    let f = signature(&module, method, decl, Some(owner), target)?;
+                    methods.insert(f.id.name.clone(), f);
+                }
+                let owner = module.types.get_mut(name).unwrap();
+                owner.fields = fields;
+                owner.methods = methods;
+            }
+            ItemKind::Enum(_) => {}
+        }
+    }
+    Ok(module)
+}
+
+fn signature(
+    module: &Module,
+    item: &ast::Item,
+    decl: &ast::Function,
+    owner: Option<&Nominal>,
+    target: &str,
+) -> Result<Function> {
+    let meta = metadata(&item.modifiers, &item.name, target, owner.map(|t| &t.meta))?;
+    let span = item.name.span;
+    let generics = generic_params(&item.generics, module)?;
+    if !generics.is_empty() && owner.is_some() {
+        return Err(span.error("only top-level Meta functions support generic parameters"));
+    }
+    if decl.variadic && (!item.modifiers.external || owner.is_some() || decl.params.len() != 1) {
+        return Err(span.error("variadic arguments require a single-parameter external function"));
+    }
+    if owner.is_some_and(|t| t.kind == Kind::Interface)
+        && (item.modifiers.inline
+            || item.modifiers.overriding
+            || decl.initializer
+            || meta.access != Access::Public)
+    {
+        return Err(span.error("an interface requires public instance member signatures"));
+    }
+    if meta.open && !owner.is_some_and(|t| t.meta.open) {
+        return Err(span.error("an open method requires an open class"));
+    }
+    if decl.initializer {
+        if item.modifiers.inline || meta.open || item.modifiers.overriding {
+            return Err(span.error("initializers cannot be inline, open or overriding"));
+        }
+        if let Some(t) = owner {
+            if t.kind == Kind::Struct && !meta.external {
+                return Err(span.error("Meta structs have a memberwise initializer"));
+            }
+            if decl.super_args.is_some() != t.base.is_some() {
+                return Err(span.error("only a derived initializer must delegate to super"));
+            }
+        }
+    }
+    let type_params = owner.map_or(generics.as_slice(), |t| &t.generics);
+    let mut params = Vec::new();
+    let mut names = BTreeSet::new();
+    for param in &decl.params {
+        check_name(&param.name)?;
+        if !names.insert(&param.name.text) {
+            return Err(param.name.span.error("duplicate parameter"));
+        }
+        let ty = value_type(module, type_params, &param.ty)?;
+        params.push(Param {
+            name: param.name.clone(),
+            ty,
+        });
+    }
+    let result = decl
+        .result
+        .as_ref()
+        .map(|ty| resolve(module, type_params, ty))
+        .transpose()?
+        .unwrap_or(Ty::Unit);
+    let mut bounds = BTreeMap::new();
+    for parameter in &item.generics {
+        let generic = &parameter.name;
+        if let Some(syntax) = &parameter.bound {
+            let bound = value_type(module, &generics, syntax)?;
+            if !matches!(&bound, Ty::Named(n, _) if module.types[n].kind == Kind::Interface) {
+                return Err(syntax
+                    .name
+                    .span
+                    .error("a type parameter bound must be an interface"));
+            }
+            if bound.contains_param(&generic.text) {
+                return Err(syntax
+                    .name
+                    .span
+                    .error("recursive type parameter bounds are unsupported"));
+            }
+            bounds.insert(generic.text.clone(), bound);
+        }
+        if !params.iter().any(|p| p.ty.contains_param(&generic.text))
+            && !result.contains_param(&generic.text)
+        {
+            return Err(generic.span.error("unused function type parameter"));
+        }
+    }
+    let id = FunctionId {
+        owner: owner.map(|t| t.name.text.clone()),
+        name: if decl.initializer {
+            INIT.to_owned()
+        } else {
+            item.name.text.clone()
+        },
+    };
+    Ok(Function {
+        name: item.name.clone(),
+        id,
+        meta,
+        generics,
+        bounds,
+        inline: item.modifiers.inline,
+        overrides: item.modifiers.overriding,
+        variadic: decl.variadic,
+        params,
+        result,
+        super_args: None,
+        body: Vec::new(),
+    })
+}
+
+pub(crate) fn public_type(module: &Module, ty: &Ty, name: &Ident) -> Result<()> {
+    if let Ty::Named(n, _) = ty {
+        let data = &module.types[n];
+        if !data.meta.external && !data.meta.exported {
+            return Err(name.span.error(format!(
+                "exported signature refers to non-exported type '{n}'"
+            )));
+        }
+    }
+    for arg in ty.args() {
+        public_type(module, arg, name)?;
+    }
+    Ok(())
+}
+
+pub fn validate(module: &Module) -> Result<()> {
+    crate::interfaces::validate(module)?;
+    for ty in module.types.values() {
+        let base = ty.base.as_ref().map(|b| &module.types[b]);
+        if let Some(parent) = base
+            && (ty.constructor().is_none()
+                || parent
+                    .constructor()
+                    .is_none_or(|f| f.meta.access == Access::Private))
+        {
+            return Err(ty
+                .name
+                .span
+                .error("inheritance requires an accessible base initializer and explicit init"));
+        }
+        for field in &ty.fields {
+            let name = &field.name.text;
+            if base.is_some_and(|t| t.field(name).is_some() || t.methods.contains_key(name)) {
+                return Err(field
+                    .name
+                    .span
+                    .error("fields cannot shadow inherited members"));
+            }
+            if field.meta.exported {
+                public_type(module, &field.ty, &field.name)?;
+            }
+            if ty.kind == Kind::Struct {
+                check_layout(module, &field.ty, &mut vec![&ty.name.text], &field.name)?;
+            }
+        }
+        for f in ty.methods.values().filter(|f| !f.is_init()) {
+            if base.is_some_and(|t| t.field(&f.id.name).is_some()) {
+                return Err(f.name.span.error("method conflicts with inherited field"));
+            }
+            let inherited = base.and_then(|t| t.methods.get(&f.id.name));
+            match inherited {
+                None if f.overrides => {
+                    return Err(f.name.span.error("no inherited method to override"));
+                }
+                Some(parent) if !parent.meta.open || !f.overrides => {
+                    return Err(f
+                        .name
+                        .span
+                        .error("overriding requires an open method and explicit override"));
+                }
+                Some(parent)
+                    if parent.result != f.result
+                        || parent
+                            .params
+                            .iter()
+                            .map(|p| &p.ty)
+                            .ne(f.params.iter().map(|p| &p.ty))
+                        || f.meta.access == Access::Private
+                        || (parent.meta.access == Access::Public
+                            && f.meta.access != Access::Public) =>
+                {
+                    return Err(f
+                        .name
+                        .span
+                        .error("override does not match the inherited signature or access"));
+                }
+                _ => {}
+            }
+        }
+    }
+    for f in module.functions().filter(|f| f.meta.exported) {
+        public_type(module, &f.result, &f.name)?;
+        for bound in f.bounds.values() {
+            public_type(module, bound, &f.name)?;
+        }
+        for p in &f.params {
+            public_type(module, &p.ty, &p.name)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_layout<'a>(
+    module: &'a Module,
+    ty: &'a Ty,
+    stack: &mut Vec<&'a str>,
+    name: &Ident,
+) -> Result<()> {
+    match ty {
+        Ty::Optional(t) => check_layout(module, t, stack, name)?,
+        Ty::Named(n, args) if module.types[n].kind == Kind::Struct => {
+            if stack.contains(&n.as_str()) {
+                return Err(name.span.error("recursive struct layout"));
+            }
+            for arg in args {
+                check_layout(module, arg, stack, name)?;
+            }
+            let data = &module.types[n];
+            stack.push(n);
+            for field in &data.fields {
+                check_layout(module, &field.ty, stack, name)?;
+            }
+            stack.pop();
+        }
+        Ty::Result(a, b) => {
+            check_layout(module, a, stack, name)?;
+            check_layout(module, b, stack, name)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}

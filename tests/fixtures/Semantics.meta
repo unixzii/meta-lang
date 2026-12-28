@@ -1,0 +1,107 @@
+import "../../examples/Algorithms.meta"
+
+export enum Problem {
+    case missing, negative
+}
+
+export struct Pair<A, B> {
+    let first: A
+    let second: B
+}
+
+export func arithmetic(a: Int32, b: Int32) -> Int32 {
+    return a * b + a / b - a % b + -a
+}
+
+export func parseValue(value: Int32?) -> Result<Int32, Problem> {
+    if let number = value {
+        if number < 0 { return err(Problem.negative) }
+        return ok(number)
+    }
+    return err(Problem.missing)
+}
+
+export func explain(value: Int32?) -> String {
+    switch parseValue(value) {
+        case ok(number):
+            if number == 0 { return "zero" }
+            return "positive"
+        case err(reason):
+            switch reason {
+                case missing: return "missing"
+                case negative: return "negative"
+            }
+    }
+}
+
+export func unicodeProbe(value: String) -> Bool {
+    return value.scalarCount == 3 && value.utf8Count == 11
+        && value.sliceScalars(1, 2) == "\u{200d}"
+        && value.startsWith("\u{1f469}")
+        && value.endsWith("\u{1f4bb}")
+        && value.contains("\u{200d}")
+        && "\u{e000}" < "\u{10000}"
+        && "e\u{301}" != "\u{e9}"
+}
+
+class Counter {
+    var count: Int32 = 0
+
+    func next() -> Int32 {
+        this.count += 1
+        return this.count
+    }
+}
+
+inline func twice(value: Int32) -> Int32 {
+    return value + value
+}
+
+inline func reverse(a: Int32, b: Int32) -> Int32 {
+    return b * 10 + a
+}
+
+inline func ignore(x: Int32) -> Bool {
+    return true
+}
+
+export func evaluation() -> Int32 {
+    let counter = Counter()
+    let value = twice(counter.next())
+    if false && ignore(counter.next()) { return -1 }
+    if !ignore(counter.next()) { return -2 }
+    let order = reverse(counter.next(), counter.next())
+    return value * 1000 + order * 10 + counter.count
+}
+
+export func pair(a: Int32, b: String) -> Pair<Int32, String> {
+    return Pair(a, b)
+}
+
+export func isSquare(size: Size) -> Bool {
+    return size == Size(size.height, size.width)
+}
+
+func lift<T>(value: T) -> T? {
+    return value
+}
+
+export func optionalResult(x: Int32?) -> Int32 {
+    return lift<Int32?>(x) ?? 17
+}
+
+export func missingRecord(pair: Pair<Int32, String>?) -> Bool {
+    return pair == null
+}
+
+export func extreme(a: Float64, b: Float64) -> Float64 {
+    return max(a, b)
+}
+
+export func repeatedCondition() -> Int32 {
+    let counter = Counter()
+    while twice(counter.next()) < 6 {
+        if counter.count > 4 { break }
+    }
+    return counter.count
+}

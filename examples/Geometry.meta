@@ -1,0 +1,9 @@
+import Geometry
+
+export func scaledArea(rect: Rect, scale: Float64) -> Float64 {
+    return signedArea(rect) * scale
+}
+
+export func move(rect: Rect, dx: Float64, dy: Float64) -> Rect {
+    return translated(rect, dx, dy)
+}

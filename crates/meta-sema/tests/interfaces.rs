@@ -1,0 +1,126 @@
+use meta_ir::Module;
+use meta_syntax::Result;
+
+fn check(source: &str) -> Result<Module> {
+    let module = meta_syntax::parse(0, source, "test")?;
+    meta_sema::analyze(&module.items, "test")
+}
+
+#[test]
+fn collection_names_have_no_special_meaning() {
+    let error = check("func foo(x: List<Int32>) {}").unwrap_err();
+    assert!(error.message.contains("unknown type 'List'"));
+    check("struct List { let flag: Bool } func map(x: List) -> Bool { return x.flag }").unwrap();
+}
+
+#[test]
+fn generic_interface_inheritance_and_implicit_upcasts() {
+    check(
+        r#"
+        interface Source<T> { func read() -> T }
+        interface Cell<E>: Source<E> { func write(value: E) }
+        class Box<Item>: Cell<Item> {
+            private var value: Item
+            init(initial: Item) { this.value = initial }
+            func read() -> Item { return this.value }
+            func write(value: Item) { this.value = value }
+        }
+        func read<T>(s: Source<T>) -> T { return s.read() }
+        func use() -> Int32 {
+            let box: Cell<Int32> = Box(1)
+            let source: Source<Int32> = box
+            box.write(42)
+            return read(source)
+        }
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn rejects_invalid_requirements_and_substitutions() {
+    for (source, message) in [
+        ("interface A: B {} interface B: A {}", "cycle"),
+        ("interface A { func f() } class B: A {}", "missing method"),
+        (
+            "interface A<T> { func f() -> T } class B: A<Bool> { func f() -> Int32 { return 1 } }",
+            "does not satisfy",
+        ),
+        (
+            "interface A<T> {} interface B<T>: A<T> {} func f(v: B<Int32>) -> A<Bool> { return v }",
+            "expected A<Bool>",
+        ),
+        (
+            "interface A { var x: Bool } class B: A { let x: Bool = true }",
+            "does not satisfy",
+        ),
+        (
+            "interface A { func read() } interface B: A { func write() } func f(x: A) { x.write() }",
+            "unknown method",
+        ),
+        (
+            "interface A {} func f() -> A { return A() }",
+            "cannot construct",
+        ),
+    ] {
+        let err = check(source).unwrap_err();
+        assert!(err.message.contains(message), "{source}: {err}");
+    }
+}
+
+#[test]
+fn indexing_and_iteration_use_ordinary_methods() {
+    check(
+        r#"
+        interface Cursor<T> {
+            func hasNext() -> Bool
+            func next() -> T
+        }
+        interface Shelf<T> {
+            func iterator() -> Cursor<T>
+            func get(slot: String) -> T
+            func set(slot: String, item: T)
+        }
+        func rotate<T>(items: Shelf<T>) {
+            for item in items { items["a"] = items["b"] }
+        }
+    "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn generic_function_bounds_are_checked_at_definition_and_call() {
+    for (source, reason) in [
+        ("func read<T: Int32>(x: T) {}", "must be an interface"),
+        (
+            "interface A {} func read<T: A>(x: T) { x.missing() }",
+            "unknown method",
+        ),
+        (
+            "interface A {} func read<T: A>(x: T) {} func f() { read(1) }",
+            "does not satisfy",
+        ),
+        (
+            "interface A {} export func read<T: A>(x: T) {}",
+            "non-exported type",
+        ),
+        ("interface A<X> {} func read<T: A<T>>(x: T) {}", "recursive"),
+    ] {
+        let err = check(source).unwrap_err();
+        assert!(err.message.contains(reason), "{source}: {err}");
+    }
+}
+
+#[test]
+fn distinct_generic_arguments_cannot_be_conflated() {
+    check(
+        r#"
+        interface Reader<K, V> { func get(key: K) -> V }
+        interface Item<V, K>: Reader<K, V> {}
+        func read<K, V>(access: Reader<K, V>, key: K) -> V { return access[key] }
+        func use(item: Item<Int32, String>) { let n = read(item, "count"); let result = n + 1 }
+    "#,
+    )
+    .unwrap();
+}

@@ -1,0 +1,231 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use meta_backend::{Backend, Output};
+use meta_ir::Module;
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(source: &str) -> Self {
+        static ID: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "metac-test-{}-{}",
+            std::process::id(),
+            ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&dir).unwrap();
+        let project = Self(dir);
+        project.file("Test.meta", source);
+        project
+    }
+
+    fn file(&self, name: &str, source: &str) {
+        fs::write(self.0.join(name), source).unwrap();
+    }
+
+    fn compile(&self, target: &str) -> Result<String, String> {
+        let backend = metac::backends()
+            .into_iter()
+            .find(|b| b.name() == target)
+            .unwrap();
+        metac::compile(&self.0.join("Test.meta"), "Test", backend.as_ref())
+            .map(|files| files.into_iter().next().unwrap().contents)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_metac"));
+        command.current_dir(&self.0).arg("Test.meta");
+        command
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        fs::remove_dir_all(&self.0).unwrap();
+    }
+}
+
+#[test]
+fn native_bindings_are_target_local() {
+    let p = Project::new("#if swift\n@native(\"Host.Base\")\n#endif\nexternal class Base");
+    assert!(p.compile("swift").unwrap().contains("import Host"));
+    let err = p.compile("js").unwrap_err();
+    assert!(
+        err.contains("Test.meta:4:16:") && err.contains("target 'js'"),
+        "{err}"
+    );
+}
+
+#[test]
+fn target_specific_options_are_checked() {
+    let p = Project::new("@native(\"Base\", module: \"./host.mjs\") external class Base");
+    assert!(p.compile("js").unwrap().contains("from \"./host.mjs\""));
+    assert!(
+        p.compile("swift")
+            .unwrap_err()
+            .contains("unsupported @native option")
+    );
+    let p = Project::new("@native(\"Host.run\") external func run()");
+    assert!(p.compile("swift").unwrap_err().contains("callable name"));
+}
+
+#[test]
+fn inline_arguments_are_hygienic_and_evaluated_once() {
+    let p = Project::new(
+        r#"
+        @native("nextValue") external func next() -> Int32
+        inline func double(x: Int32) -> Int32 { return x + x }
+        export inline func evaluate() -> Int32 { return double(next()) }
+    "#,
+    );
+    for target in ["swift", "js"] {
+        let generated = p.compile(target).unwrap();
+        assert_eq!(generated.matches("nextValue()").count(), 1, "{generated}");
+        assert!(!generated.contains("double("));
+        assert!(
+            !generated.contains("=>") && !generated.contains(" in "),
+            "{generated}"
+        );
+        assert!(generated.contains("= nextValue()"), "{generated}");
+        assert!(generated.contains("evaluate("));
+    }
+}
+
+#[test]
+fn inline_cycles_are_diagnostics() {
+    let p = Project::new(
+        "inline func a() -> Int32 { return b() } inline func b() -> Int32 { return a() }",
+    );
+    assert!(p.compile("js").unwrap_err().contains("recursive inline"));
+    let p = Project::new("inline func a() -> Int32 { let n = 1; return n }");
+    assert!(p.compile("swift").unwrap_err().contains("one expression"));
+}
+
+#[test]
+fn imports_are_relative_and_deduplicated() {
+    let p = Project::new(
+        "import \"Types.meta\"\nimport \"./Types.meta\"\nexport func make() -> Point { return Point(42) }",
+    );
+    p.file("Types.meta", "export struct Point { let x: Int32 }");
+    for target in ["swift", "js"] {
+        let first = p.compile(target).unwrap();
+        assert_eq!(first, p.compile(target).unwrap());
+        assert!(first.contains(" Point "));
+    }
+}
+
+#[test]
+fn a_read_only_view_blocks_mutators_by_normal_lookup() {
+    let p = Project::new("import Collections\nfunc change(x: List<Int32>) { x.add(5) }");
+    assert!(
+        p.compile("swift")
+            .unwrap_err()
+            .contains("unknown method 'add'")
+    );
+    let p =
+        Project::new("import Collections\nfunc change(x: Map<String, Bool>) { x[\"a\"] = true }");
+    assert!(
+        p.compile("js")
+            .unwrap_err()
+            .contains("unknown method 'set'")
+    );
+}
+
+#[test]
+fn check_and_failure_leave_output_untouched() {
+    let p = Project::new("export func number() -> Int32 { return 1 }");
+    assert!(
+        p.command()
+            .args(["-t", "js", "--check"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!p.0.join("generated").exists());
+    assert!(p.command().args(["-t", "js"]).status().unwrap().success());
+    let path = p.0.join("generated/Test.mjs");
+    let prior = fs::read(&path).unwrap();
+    p.file("Test.meta", "func bad() { missing() }");
+    assert!(
+        !p.command()
+            .args(["-t", "js"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&path).unwrap(), prior);
+    assert!(
+        !p.command()
+            .args(["-t", "unknown"])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
+#[test]
+fn a_backend_can_supply_a_new_condition_without_changing_the_front_end() {
+    struct TestBackend;
+    impl Backend for TestBackend {
+        fn name(&self) -> &'static str {
+            "future"
+        }
+        fn generate(&self, module: &Module, _: &str) -> meta_syntax::Result<Vec<Output>> {
+            assert!(module.functions.contains_key("selected"));
+            Ok(vec![])
+        }
+    }
+    let p = Project::new("#if future\nfunc selected() {}\n#else\ninvalid\n#endif");
+    metac::compile(&p.0.join("Test.meta"), "Test", &TestBackend).unwrap();
+}
+
+#[test]
+fn standard_library_is_source_only() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib");
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.file_name().unwrap().to_string_lossy().starts_with('.') {
+            assert_eq!(path.extension().unwrap(), "meta");
+        }
+    }
+}
+
+#[test]
+fn native_member_collisions_and_invalid_storage_are_diagnostics() {
+    let p = Project::new(r#"@native("Host", storage: arc) external class Host"#);
+    assert!(p.compile("js").unwrap_err().contains("storage: gc"));
+    p.compile("swift").unwrap();
+
+    let p = Project::new(
+        r#"@native("Host") external class Host {
+        @native("width") let x: Int32
+        @native("width") let y: Int32
+    }"#,
+    );
+    for target in ["js", "swift"] {
+        assert!(
+            p.compile(target)
+                .unwrap_err()
+                .contains("duplicate native member")
+        );
+    }
+}
+
+#[test]
+fn initializer_and_inline_visibility_cannot_leak_private_state() {
+    let p = Project::new("class C { init() { publish(this) } } func publish(c: C) {}");
+    assert!(p.compile("js").unwrap_err().contains("publish this"));
+    let p = Project::new(
+        "class C { private let n: Int32 = 0; inline func get() -> Int32 { return this.n } }",
+    );
+    assert!(
+        p.compile("swift")
+            .unwrap_err()
+            .contains("non-public member")
+    );
+}

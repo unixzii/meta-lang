@@ -1,0 +1,32 @@
+export struct Size {
+    let width: Int32
+    let height: Int32
+}
+
+export func inset(size: Size, padding: Int32) -> Size {
+    let p = max(0, padding)
+    let w = max(0, size.width)
+    let h = max(0, size.height)
+    return Size(
+        width: w - 2 * min(p, w / 2),
+        height: h - 2 * min(p, h / 2)
+    )
+}
+
+export func sumTo(n: Int32) -> Int32 {
+    var i = 0
+    var total = 0
+    while i < n {
+        i += 1
+        total += i
+    }
+    return total
+}
+
+export func countScalars(text: String) -> Int32 {
+    return text.scalarCount
+}
+
+export func equalText(lhs: String, rhs: String) -> Bool {
+    return lhs == rhs
+}

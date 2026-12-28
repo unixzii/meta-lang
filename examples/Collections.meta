@@ -1,0 +1,36 @@
+import Collections
+
+export func listProbe() -> Int32 {
+    let write = mutableListOf(1)
+    let read: List<Int32> = write
+    write.add(2)
+    let snapshot = read.snapshot()
+    write.add(3)
+    if !sameIdentity(read, write) { return -1 }
+    return read.size * 10 + snapshot.size
+}
+
+export func mapProbe() -> String {
+    let write = mutableMapOf<String, Int32>()
+    let read: Map<String, Int32> = write
+    write["\u{e9}"] = 1
+    write["e\u{301}"] = 2
+    write.put("last", 3)
+    write.put("\u{e9}", 4)
+    write.remove("last")
+    write.put("last", 5)
+
+    var order = ""
+    for entry in read {
+        order += entry.key
+    }
+    return order
+}
+
+export func firstOr<T>(values: List<T>, fallback: T) -> T {
+    return values.getOrNull(0) ?? fallback
+}
+
+export func lookupOr(values: Map<String, Int32?>, key: String) -> Int32 {
+    return values[key] ?? 33
+}

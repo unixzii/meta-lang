@@ -1,0 +1,106 @@
+use meta_syntax::parse;
+
+fn rejects(source: &str, message: &str) {
+    let module = parse(0, source, "js").unwrap();
+    let err = meta_sema::analyze(&module.items, "js").unwrap_err();
+    assert!(err.message.contains(message), "{source}: {err}");
+}
+
+#[test]
+fn checks_exported_surfaces() {
+    rejects(
+        "struct Hidden {} export func leak() -> Hidden { return Hidden() }",
+        "non-exported type",
+    );
+    rejects("export struct S { var x: Int32 }", "visible let");
+    rejects("func f(x: Missing) {}", "unknown type");
+    rejects("func f() {} func f() {}", "duplicate");
+    rejects(
+        "struct A { let b: B } struct B { let a: A? }",
+        "recursive struct",
+    );
+}
+
+#[test]
+fn checks_control_flow() {
+    rejects(
+        "func f() -> Int32 { if true { return 1 } }",
+        "not all paths",
+    );
+    rejects("func f() { break }", "loop control");
+    rejects("func f() { return 1 }", "return type");
+    rejects("func f() { if 1 { return } }", "expected Bool");
+    rejects("func f() { return; f() }", "unreachable");
+    rejects(
+        "enum A { case a, b } func f(x: A) { switch x { case a: } }",
+        "missing b",
+    );
+}
+
+#[test]
+fn checks_values_and_assignments() {
+    rejects("func f() { let x = 42; x += 1 }", "immutable");
+    rejects("func f(x: String) -> Int32 { return x }", "expected Int32");
+    rejects("func f() -> Int32 { return 2147483648 }", "outside Int32");
+    rejects("func f() { let a = null }", "nullable");
+    rejects(
+        "func f(x: Bool) {} func g() { f(y: true) }",
+        "argument label",
+    );
+    rejects("func f() -> Int32 { return 1.5 + 1 }", "expected Int32");
+}
+
+#[test]
+fn checks_bindings_and_inheritance() {
+    rejects("external class Missing", "missing @native");
+    rejects(
+        "@native(\"A\") @native(\"B\") external class Base",
+        "duplicate @native",
+    );
+    rejects(
+        "@native(\"B\") external class Base {} class C: Base {}",
+        "open base",
+    );
+    rejects("class C { override func f() {} }", "no inherited method");
+    rejects("class C { let x: Int32 }", "needs an initializer");
+    rejects(
+        "class C { init() { this.f() } func f() {} }",
+        "during initialization",
+    );
+    let base = "@native(\"B\") external open class Base { init() open func f() -> Int32 }";
+    rejects(
+        &format!(
+            "{base} class C: Base {{ init(): super() {{}} func f() -> Int32 {{ return 1 }} }}"
+        ),
+        "explicit override",
+    );
+    rejects(
+        &format!("{base} class C: Base {{ init(): super() {{}} override func f() {{}} }}"),
+        "does not match",
+    );
+}
+
+#[test]
+fn checks_generic_arity_and_invariance() {
+    rejects(
+        "struct Pair<A, B> {} func f(x: Pair<Bool>) {}",
+        "2 type argument",
+    );
+    rejects("func empty<T>() {}", "unused function type");
+    rejects(
+        "struct Box<T> { let item: T } func f(b: Box<Int32>) -> Box<Bool> { return b }",
+        "expected Box<Bool>",
+    );
+}
+
+#[test]
+fn infers_parameters_from_the_declared_interface() {
+    let source = r#"
+        interface Reader<T> { func read() -> T }
+        class NumberReader: Reader<Int32> { func read() -> Int32 { return 1 } }
+        func read<T>(source: Reader<T>) -> T { return source.read() }
+        func check() { let result = read(NumberReader()) }
+    "#;
+    let ast = parse(0, source, "js").unwrap();
+    meta_sema::analyze(&ast.items, "js").unwrap();
+}

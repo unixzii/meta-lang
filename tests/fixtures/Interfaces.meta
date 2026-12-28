@@ -1,0 +1,72 @@
+// This fixture deliberately has no library imports. Indexed access,
+// iteration and generic inference are conventions for arbitrary user types.
+export interface Access<K, V> {
+    func get(key: K) -> V
+}
+
+export interface Slot<V, K>: Access<K, V> {
+    func set(key: K, value: V)
+}
+
+export interface Resettable {
+    func reset()
+}
+
+class Cursor<T> {
+    private let item: T
+    private var pending: Bool = true
+
+    init(item: T) {
+        this.item = item
+    }
+
+    func hasNext() -> Bool {
+        return this.pending
+    }
+
+    func next() -> T {
+        this.pending = false
+        return this.item
+    }
+}
+
+class Single<T>: Slot<T, String>, Resettable {
+    private let initial: T
+    private var current: T
+
+    init(value: T) {
+        this.initial = value
+        this.current = value
+    }
+
+    func get(key: String) -> T { return this.current }
+    func set(key: String, value: T) { this.current = value }
+    func reset() { this.current = this.initial }
+    func iterator() -> Cursor<T> { return Cursor<T>(this.current) }
+}
+
+func fetch<K, V>(source: Access<K, V>, key: K) -> V {
+    return source[key]
+}
+
+inline func identity<T>(value: T) -> T { return value }
+
+export func boundedRead<T: Access<String, Int32>>(value: T) -> Int32 {
+    return value["item"]
+}
+
+export func probe() -> Int32 {
+    let storage = Single(5)
+    let slot: Slot<Int32, String> = storage
+    let read: Access<String, Int32> = slot
+    let reset: Resettable = storage
+    slot["item"] = 9
+    let first = fetch(storage, "item")
+    if first != boundedRead(storage) { return -1 }
+    var score = 0
+    for item in storage {
+        score += identity(item)
+    }
+    reset.reset()
+    return first * 100 + score * 10 + read["item"]
+}
