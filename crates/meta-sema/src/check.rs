@@ -1,5 +1,6 @@
 mod closures;
 mod coverage;
+mod overloads;
 mod patterns;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -655,6 +656,9 @@ impl<'a> Checker<'a> {
             }
             E::Unary(op, inner) => {
                 let inner = self.expr(inner, hint)?;
+                if *op == Unary::Negate && self.has_operator(inner.ty, Operator::Negate) {
+                    return self.operator_call(inner, Operator::Negate, &[], span);
+                }
                 if !matches!(
                     (op, inner.ty),
                     (Unary::Negate, Ty::F64 | Ty::I32) | (Unary::Not, Ty::BOOL)
@@ -690,6 +694,11 @@ impl<'a> Checker<'a> {
                     (self.expr(lhs, Some(&b.ty))?, b)
                 } else {
                     let a = self.expr(lhs, numeric_hint)?;
+                    if let Some(operator) = Operator::arithmetic(*op)
+                        && self.has_operator(a.ty, operator)
+                    {
+                        return self.operator_call(a, operator, &[*rhs], span);
+                    }
                     let b = self.expr(
                         rhs,
                         Some(&if *op == Binary::Coalesce {

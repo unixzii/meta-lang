@@ -464,15 +464,27 @@ impl Checker<'_> {
         }
         let subst = substitute_receiver(self.module, owner, &instantiated);
         let args = self.arguments(args, &f.params, &subst, span)?;
+        Ok(self.invoke_method(receiver, f, &subst, args, span))
+    }
+
+    pub(crate) fn invoke_method(
+        &self,
+        receiver: Expr,
+        f: &Function,
+        subst: &Substitution,
+        args: Vec<Expr>,
+        span: Span,
+    ) -> Expr {
+        let owner = &self.module.types[f.id.owner.as_ref().unwrap()];
         let types = owner.type_params.iter().map(|n| subst[n]).collect();
-        Ok(self.invoke(
+        self.invoke(
             span,
-            self.module.tcx.substitute(f.result, &subst),
+            self.module.tcx.substitute(f.result, subst),
             Target::Function(f.id.clone()),
             Some(receiver),
             args,
             types,
-        ))
+        )
     }
 
     fn construct(

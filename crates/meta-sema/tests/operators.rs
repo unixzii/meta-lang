@@ -139,3 +139,96 @@ fn rejects_inherited_conflicts_after_substitution() {
         "conflicting operator bindings",
     );
 }
+
+#[test]
+fn arithmetic_uses_the_left_operand_and_preserves_builtin_rules() {
+    let source = r#"
+        struct Vector {
+            let x: Int32
+            @operator("+") func plus(rhs: Vector) -> Vector { return Vector(this.x + rhs.x) }
+            @operator("-") func minus(rhs: Vector) -> Vector { return Vector(this.x - rhs.x) }
+            @operator("-") func negated() -> Vector { return Vector(-this.x) }
+            @operator("*") func scale(n: Int32) -> Vector { return Vector(this.x * n) }
+            @operator("*") func product(rhs: Vector) -> Int32 { return this.x * rhs.x }
+            @operator("/") func divide(n: Int32) -> Vector { return Vector(this.x / n) }
+            @operator("%") func remainder(n: Int32) -> Vector { return Vector(this.x % n) }
+        }
+    "#;
+    check(&format!(
+        "{source} func f(a: Vector, b: Vector) -> Int32 {{
+        let v = -a + b * 2 - a / 3 % 2
+        return v * a
+    }}"
+    ))
+    .unwrap();
+    rejects(
+        &format!("{source} func f(v: Vector) {{ let x = 2 * v }}"),
+        "invalid operands",
+    );
+    rejects(
+        &format!("{source} func f(v: Vector) {{ let x = v * true }}"),
+        "no matching operator",
+    );
+    rejects(
+        &format!("{source} func f(v: Vector) {{ var x = v x += v }}"),
+        "invalid operands",
+    );
+}
+
+#[test]
+fn conversion_ranking_uses_static_types_and_diagnoses_ties() {
+    let source = r#"
+        interface View {}
+        interface Other {}
+        class Button: View, Other {}
+        interface Ops {
+            @operator("+") func optional(v: Button?) -> Int32
+            @operator("+") func view(v: View) -> Bool
+            @operator("-") func object(v: View) -> Bool
+            @operator("-") func button(v: Button) -> String
+            @operator("*") func multiply(v: Float64) -> String
+            @operator("*") func scale(v: Int32) -> Bool
+            @operator("/") func viaView(v: View) -> Bool
+            @operator("/") func viaOther(v: Other) -> Bool
+            @operator("%") func number(v: Int32?) -> Bool
+            @operator("%") func text(v: String?) -> Bool
+        }
+    "#;
+    check(&format!(
+        "{source} func f(o: Ops, b: Button, v: View) {{
+        let a: Bool = o + b
+        let c: String = o - b
+        let d: Bool = o - v
+        let e: Bool = o * -2
+        let g: String = o * 2.0
+        let large: String = o * 2147483648
+        let minimum: Bool = o * -2147483648
+        let h: Int32 = o + null
+    }}"
+    ))
+    .unwrap();
+    for expr in ["o / Button()", "o % null"] {
+        rejects(
+            &format!("{source} func f(o: Ops) -> Bool {{ return {expr} }}"),
+            "ambiguous operator",
+        );
+    }
+}
+
+#[test]
+fn specialization_can_make_distinct_declarations_ambiguous() {
+    let source = r#"
+        interface Sink<T> {
+            @operator("+") func typed(v: T) -> Bool
+            @operator("+") func text(v: String) -> String
+        }
+    "#;
+    check(&format!(
+        "{source} func f(s: Sink<Int32>) -> String {{ return s + \"x\" }}"
+    ))
+    .unwrap();
+    rejects(
+        &format!("{source} func f(s: Sink<String>) -> String {{ return s + \"x\" }}"),
+        "ambiguous operator",
+    );
+}

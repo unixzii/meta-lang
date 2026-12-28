@@ -1,5 +1,5 @@
 //! Overloadable syntax. Operators resolve to ordinary calls before emission.
-use crate::{FunctionId, Ty};
+use crate::{Binary, FunctionId, Ty};
 use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -15,6 +15,17 @@ pub enum Operator {
 }
 
 impl Operator {
+    pub fn arithmetic(binary: Binary) -> Option<Self> {
+        Some(match binary {
+            Binary::Add => Self::Add,
+            Binary::Sub => Self::Subtract,
+            Binary::Mul => Self::Multiply,
+            Binary::Div => Self::Divide,
+            Binary::Rem => Self::Remainder,
+            _ => return None,
+        })
+    }
+
     pub fn spelling(self) -> &'static str {
         match self {
             Self::IndexGet => "[]",
