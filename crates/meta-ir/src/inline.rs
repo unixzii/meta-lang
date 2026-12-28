@@ -37,11 +37,20 @@ pub fn expand_inline(module: &mut Module) -> Result<()> {
         ..Default::default()
     };
     for function in module.functions().filter(|f| f.inline) {
-        let [Stmt::Return(Some(body))] = function.body.as_slice() else {
-            return Err(function
-                .name
-                .span
-                .error("an inline function must return one expression"));
+        let body = match function.body.as_slice() {
+            [Stmt::Return(Some(value))] => *value,
+            // A forwarding setter is a single Unit call after operator resolution.
+            [Stmt::Expr(call)]
+                if function.result == crate::Ty::UNIT
+                    && function.pool.nodes[*call].ty == crate::Ty::UNIT =>
+            {
+                *call
+            }
+            _ => {
+                return Err(function.name.span.error(
+                    "an inline function must return one expression or forward one Unit call",
+                ));
+            }
         };
         pass.templates.insert(
             function.id.clone(),
@@ -57,7 +66,7 @@ pub fn expand_inline(module: &mut Module) -> Result<()> {
                     .as_ref()
                     .map(|n| module.types[n].type_params.clone())
                     .unwrap_or_else(|| function.type_params.clone()),
-                body: *body,
+                body,
                 pool: function.pool.clone(),
             }),
         );

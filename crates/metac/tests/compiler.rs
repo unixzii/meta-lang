@@ -570,3 +570,57 @@ fn prelude_is_an_ordinary_idempotent_import() {
         assert!(p.compile("js").unwrap_err().contains("unknown function"));
     }
 }
+
+#[test]
+fn inline_subscripts_preserve_native_targets_and_evaluate_arguments_once() {
+    let p = Project::new(
+        r#"
+        @native("Backing") external class Storage {
+            @operator("[]")
+            @native("readSlot")
+            func read(index: Int32) -> Int32
+            @operator("[]=")
+            #if swift
+            @native("writeSlot(at:value:)")
+            #elseif js
+            @native("writeSlot")
+            #endif
+            func write(index: Int32, value: Int32)
+        }
+        class Wrapper {
+            let backing: Storage
+            init(value: Storage) { this.backing = value }
+            @operator("[]") inline func load(i: Int32) -> Int32 { return this.backing[i] }
+            @operator("[]=") inline func save(i: Int32, x: Int32) { this.backing[i] = x }
+        }
+        @native("nextStorage") external func storage() -> Storage
+        @native("nextIndex") external func index() -> Int32
+        @native("nextValue") external func value() -> Int32
+        export func run() -> Int32 {
+            Wrapper(storage())[index()] = value()
+            return Wrapper(storage())[0]
+        }
+    "#,
+    );
+    for target in ["js", "swift"] {
+        let code = p.compile(target).unwrap();
+        assert!(
+            !code.contains(".save(") && !code.contains(".load("),
+            "{code}"
+        );
+        assert_eq!(code.matches("nextStorage()").count(), 2, "{code}");
+        assert_eq!(code.matches("nextIndex()").count(), 1, "{code}");
+        assert_eq!(code.matches("nextValue()").count(), 1, "{code}");
+        assert_eq!(code.matches(".readSlot(").count(), 1, "{code}");
+        assert_eq!(code.matches(".writeSlot(").count(), 1, "{code}");
+        assert!(code.find("nextStorage()") < code.find("nextIndex()"));
+        assert!(code.find("nextIndex()") < code.find("nextValue()"));
+        if target == "swift" {
+            assert!(code.contains(".writeSlot(at: "), "{code}");
+        }
+    }
+    reject_on_both(
+        "func read() -> Int32 { return 1 } inline func discard() { read() }",
+        "one Unit call",
+    );
+}
