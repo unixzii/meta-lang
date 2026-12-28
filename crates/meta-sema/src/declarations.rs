@@ -13,7 +13,7 @@ fn metadata(
     target: &str,
     parent: Option<&Metadata>,
 ) -> Result<Metadata> {
-    check_name(name)?;
+    check_spelling(&name.text, name.span)?;
     let external = item.external || parent.is_some_and(|m| m.external);
     let exported =
         item.export || (parent.is_some_and(|m| m.exported) && item.access != Access::Private);
@@ -76,12 +76,15 @@ fn metadata(
     })
 }
 
-pub fn collect(items: &[ast::Item], target: &str) -> Result<Module> {
-    let mut module = Module::default();
+pub fn collect(items: &[ast::Item], symbols: Interner, target: &str) -> Result<Module> {
+    let mut module = Module {
+        symbols,
+        ..Default::default()
+    };
     let mut names = BTreeSet::new();
     for item in items {
-        let name = &item.name;
-        if builtin(&name.text) || !names.insert(&name.text) {
+        let name = &item.name.spelling(&module.symbols);
+        if builtin(&name.text) || !names.insert(item.name.symbol) {
             return Err(name
                 .span
                 .error(format!("duplicate or reserved declaration '{}'", name.text)));
@@ -97,7 +100,8 @@ pub fn collect(items: &[ast::Item], target: &str) -> Result<Module> {
                     return Err(name.span.error("expected a nonempty Meta enum"));
                 }
                 for value in values {
-                    check_name(value)?;
+                    let value = &value.spelling(&module.symbols);
+                    check_spelling(&value.text, value.span)?;
                     if cases.contains(&value.text) {
                         return Err(value.span.error("duplicate enum case"));
                     }
@@ -131,18 +135,22 @@ pub fn collect(items: &[ast::Item], target: &str) -> Result<Module> {
                 base: None,
                 cases,
                 interfaces: vec![],
-                generics: item.generics.iter().map(|p| p.name.text.clone()).collect(),
+                generics: item
+                    .generics
+                    .iter()
+                    .map(|p| module.symbols[p.name.symbol].to_owned())
+                    .collect(),
                 fields: Vec::new(),
                 methods: BTreeMap::new(),
             },
         );
     }
     for item in items {
-        let name = &item.name.text;
+        let name = &module.symbols[item.name.symbol];
         match &item.kind {
             ItemKind::Function(decl) => {
                 let f = signature(&module, item, decl, None, target)?;
-                module.functions.insert(name.clone(), f);
+                module.functions.insert(name.to_owned(), f);
             }
             ItemKind::Nominal(decl) => {
                 let owner = &module.types[name];
@@ -192,7 +200,12 @@ pub fn collect(items: &[ast::Item], target: &str) -> Result<Module> {
                 let mut methods = BTreeMap::new();
                 let mut members = BTreeSet::new();
                 for field in &decl.fields {
-                    let meta = metadata(&field.modifiers, &field.name, target, Some(&owner.meta))?;
+                    let meta = metadata(
+                        &field.modifiers,
+                        &field.name.spelling(&module.symbols),
+                        target,
+                        Some(&owner.meta),
+                    )?;
                     if field.modifiers.inline
                         || field.modifiers.overriding
                         || meta.open
@@ -215,12 +228,12 @@ pub fn collect(items: &[ast::Item], target: &str) -> Result<Module> {
                             .span
                             .error("only Meta classes may provide field initializers"));
                     }
-                    if !members.insert(&field.name.text) {
+                    if !members.insert(field.name.symbol) {
                         return Err(field.name.span.error("duplicate member"));
                     }
                     let ty = value_type(&module, &owner.generics, &field.ty)?;
                     fields.push(Field {
-                        name: field.name.clone(),
+                        name: field.name.spelling(&module.symbols),
                         meta,
                         mutable: field.mutable,
                         ty,
@@ -231,7 +244,7 @@ pub fn collect(items: &[ast::Item], target: &str) -> Result<Module> {
                     let ItemKind::Function(decl) = &method.kind else {
                         unreachable!()
                     };
-                    if !members.insert(&method.name.text) {
+                    if !members.insert(method.name.symbol) {
                         return Err(method.name.span.error("duplicate member"));
                     }
                     let f = signature(&module, method, decl, Some(owner), target)?;
@@ -254,7 +267,12 @@ fn signature(
     owner: Option<&Nominal>,
     target: &str,
 ) -> Result<Function> {
-    let meta = metadata(&item.modifiers, &item.name, target, owner.map(|t| &t.meta))?;
+    let meta = metadata(
+        &item.modifiers,
+        &item.name.spelling(&module.symbols),
+        target,
+        owner.map(|t| &t.meta),
+    )?;
     let span = item.name.span;
     let generics = generic_params(&item.generics, module)?;
     if !generics.is_empty() && owner.is_some() {
@@ -291,13 +309,13 @@ fn signature(
     let mut params = Vec::new();
     let mut names = BTreeSet::new();
     for param in &decl.params {
-        check_name(&param.name)?;
-        if !names.insert(&param.name.text) {
+        check_name(&param.name, &module.symbols)?;
+        if !names.insert(param.name.symbol) {
             return Err(param.name.span.error("duplicate parameter"));
         }
         let ty = value_type(module, type_params, &param.ty)?;
         params.push(Param {
-            name: param.name.clone(),
+            name: param.name.spelling(&module.symbols),
             ty,
         });
     }
@@ -309,7 +327,7 @@ fn signature(
         .unwrap_or(Ty::Unit);
     let mut bounds = BTreeMap::new();
     for parameter in &item.generics {
-        let generic = &parameter.name;
+        let generic = &parameter.name.spelling(&module.symbols);
         if let Some(syntax) = &parameter.bound {
             let bound = value_type(module, &generics, syntax)?;
             if !matches!(&bound, Ty::Named(n, _) if module.types[n].kind == Kind::Interface) {
@@ -337,11 +355,11 @@ fn signature(
         name: if decl.initializer {
             INIT.to_owned()
         } else {
-            item.name.text.clone()
+            module.symbols[item.name.symbol].to_owned()
         },
     };
     Ok(Function {
-        name: item.name.clone(),
+        name: item.name.spelling(&module.symbols),
         id,
         meta,
         generics,

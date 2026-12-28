@@ -1,8 +1,25 @@
 //! Source-level nodes. Name resolution and type inference happen in meta-sema.
-use crate::Span;
+use crate::{Interner, Span, Symbol};
+
+#[derive(Debug, Copy, Clone)]
+pub struct Ident {
+    pub symbol: Symbol,
+    pub span: Span,
+}
+
+impl Ident {
+    pub fn spelling(self, names: &Interner) -> Spelling {
+        Spelling {
+            text: names[self.symbol].to_owned(),
+            span: self.span,
+        }
+    }
+}
+
+/// Text retained for host bindings, import paths and public declarations.
 
 #[derive(Debug, Clone)]
-pub struct Ident {
+pub struct Spelling {
     pub text: String,
     pub span: Span,
 }
@@ -14,9 +31,10 @@ pub struct Type {
     pub optional: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub struct Module {
-    pub imports: Vec<Ident>,
+    pub symbols: Interner,
+    pub imports: Vec<Spelling>,
     pub items: Vec<Item>,
 }
 
@@ -41,9 +59,9 @@ pub enum Access {
 
 #[derive(Debug, Clone)]
 pub struct Attribute {
-    pub name: Ident,
-    pub value: Ident,
-    pub options: Vec<(Ident, Ident)>,
+    pub name: Spelling,
+    pub value: Spelling,
+    pub options: Vec<(Spelling, Spelling)>,
 }
 
 #[derive(Debug, Clone)]
@@ -173,7 +191,7 @@ pub enum ExprKind {
     Null,
     This,
     Super,
-    Name(String),
+    Name(Symbol),
     Member(Box<Expr>, Ident),
     Index(Box<Expr>, Box<Expr>),
     Call {

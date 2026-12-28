@@ -2,7 +2,7 @@ use meta_syntax::parse;
 
 fn rejects(source: &str, message: &str) {
     let module = parse(0, source, "js").unwrap();
-    let err = meta_sema::analyze(module.items, "js").unwrap_err();
+    let err = meta_sema::analyze(module, "js").unwrap_err();
     assert!(err.message.contains(message), "{source}: {err}");
 }
 
@@ -102,5 +102,5 @@ fn infers_parameters_from_the_declared_interface() {
         func check() { let result = read(NumberReader()) }
     "#;
     let ast = parse(0, source, "js").unwrap();
-    meta_sema::analyze(ast.items, "js").unwrap();
+    meta_sema::analyze(ast, "js").unwrap();
 }

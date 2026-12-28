@@ -3,10 +3,10 @@ use std::collections::BTreeMap;
 
 use meta_syntax::Result;
 
-use crate::{Block, Expr, FunctionId, Module, Node, Stmt, Substitution, Target};
+use crate::{Block, Expr, FunctionId, LocalId, Module, Node, Stmt, Substitution, Target};
 
 struct Template {
-    params: Vec<String>,
+    params: Vec<LocalId>,
     generics: Vec<String>,
     body: Expr,
 }
@@ -21,7 +21,7 @@ struct Expander {
 
 #[derive(Default)]
 struct Context {
-    values: BTreeMap<String, Expr>,
+    values: BTreeMap<Option<LocalId>, Expr>,
     types: Substitution,
 }
 
@@ -40,7 +40,7 @@ pub fn expand_inline(module: &mut Module) -> Result<()> {
                 params: function
                     .params
                     .iter()
-                    .map(|p| p.name.text.clone())
+                    .map(|p| LocalId::User(module.symbols.lookup(&p.name.text).unwrap()))
                     .collect(),
                 generics: function
                     .id
@@ -124,12 +124,12 @@ impl Expander {
         }
         match &mut expr.node {
             Node::Local(name) => {
-                if let Some(actual) = ctx.values.get(name) {
+                if let Some(actual) = ctx.values.get(&Some(*name)) {
                     *expr = actual.clone();
                 }
             }
             Node::This => {
-                if let Some(actual) = ctx.values.get("") {
+                if let Some(actual) = ctx.values.get(&None) {
                     *expr = actual.clone();
                 }
             }
@@ -186,11 +186,15 @@ impl Expander {
                 let mut bindings = Vec::new();
                 // Bind the receiver first, even if the body never reads it. A scope
                 // is an expression so it cannot escape a short-circuit operand.
-                let recv = receiver.take().map(|r| (String::new(), *r));
-                for (name, actual) in recv
-                    .into_iter()
-                    .chain(template.params.iter().cloned().zip(args.drain(..)))
-                {
+                let recv = receiver.take().map(|r| (None, *r));
+                for (name, actual) in recv.into_iter().chain(
+                    template
+                        .params
+                        .iter()
+                        .copied()
+                        .map(Some)
+                        .zip(args.drain(..)),
+                ) {
                     let actual = match actual.node {
                         Node::Local(_)
                         | Node::This
@@ -201,12 +205,12 @@ impl Expander {
                         | Node::Case(_)
                         | Node::Null => actual,
                         _ => {
-                            let temp = format!("__meta{}", self.next_temp);
+                            let temp = LocalId::Temp(self.next_temp);
                             self.next_temp += 1;
                             let reference = Expr {
                                 span: actual.span,
                                 ty: actual.ty.clone(),
-                                node: Node::Local(temp.clone()),
+                                node: Node::Local(temp),
                             };
                             bindings.push((temp, actual));
                             reference
@@ -262,7 +266,7 @@ fn promote(value: &mut Expr, block: &mut Block) {
     }
 }
 
-fn reads(expr: &Expr, name: &str) -> bool {
+fn reads(expr: &Expr, name: &LocalId) -> bool {
     match &expr.node {
         Node::Local(n) => n == name,
         Node::Unary(_, inner)

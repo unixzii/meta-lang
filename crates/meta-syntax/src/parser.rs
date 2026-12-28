@@ -1,21 +1,30 @@
 use crate::ast::*;
 use crate::lexer::{Token, TokenKind as K, lex};
-use crate::{Result, Span};
+use crate::{Interner, Result, Span};
 
 /// Parse a single source file for one registered target.
 pub fn parse(file: usize, source: &str, target: &str) -> Result<Module> {
+    let mut module = Module::default();
+    parse_into(&mut module, file, source, target)?;
+    Ok(module)
+}
+
+/// All files in a compilation unit share one symbol namespace.
+pub fn parse_into(module: &mut Module, file: usize, source: &str, target: &str) -> Result<()> {
     let (tokens, literals) = lex(file, source, target)?;
     Parser {
+        symbols: &mut module.symbols,
         tokens,
         literals,
         pos: 0,
         source,
         depth: 0,
     }
-    .module()
+    .module(&mut module.imports, &mut module.items)
 }
 
 struct Parser<'a> {
+    symbols: &'a mut Interner,
     tokens: Vec<Token>,
     literals: Vec<String>,
     pos: usize,
@@ -64,9 +73,18 @@ impl Parser<'_> {
         Ok(self.previous_ident())
     }
 
-    fn previous_ident(&self) -> Ident {
-        let t = &self.tokens[self.pos - 1];
+    fn previous_ident(&mut self) -> Ident {
+        let span = self.tokens[self.pos - 1].span;
         Ident {
+            symbol: self
+                .symbols
+                .intern(&self.source[span.start as usize..span.end as usize]),
+            span,
+        }
+    }
+    fn spelling(&self) -> Spelling {
+        let t = &self.tokens[self.pos - 1];
+        Spelling {
             text: self.text(*t).to_owned(),
             span: t.span,
         }
@@ -98,23 +116,20 @@ impl Parser<'_> {
         Ok(result)
     }
 
-    fn module(&mut self) -> Result<Module> {
-        let mut module = Module::default();
+    fn module(&mut self, imports: &mut Vec<Spelling>, items: &mut Vec<Item>) -> Result<()> {
         while !self.at(K::Eof) {
             if self.eat(K::Import) {
                 if !self.eat(K::String) {
                     self.expect(K::Ident)?;
                 }
-                module.imports.push(self.previous_ident());
+                imports.push(self.spelling());
             } else {
                 let modifiers = self.modifiers()?;
                 let kind = self.current().kind;
                 match kind {
                     K::Func => {
                         let external = modifiers.external;
-                        module
-                            .items
-                            .push(self.function(modifiers, external, false)?);
+                        items.push(self.function(modifiers, external, false)?);
                     }
                     K::Struct | K::Class | K::Interface | K::Enum => {
                         self.pos += 1;
@@ -135,7 +150,7 @@ impl Parser<'_> {
                         } else {
                             ItemKind::Nominal(self.nominal(kind, modifiers.external)?)
                         };
-                        module.items.push(Item {
+                        items.push(Item {
                             name,
                             modifiers,
                             generics,
@@ -147,7 +162,7 @@ impl Parser<'_> {
             }
             self.eat(K::Semi);
         }
-        Ok(module)
+        Ok(())
     }
 
     fn modifiers(&mut self) -> Result<Modifiers> {
@@ -160,7 +175,7 @@ impl Parser<'_> {
                     let name = self.ident()?;
                     self.expect(K::LParen)?;
                     self.expect(K::String)?;
-                    let value = self.previous_ident();
+                    let value = self.spelling();
                     let mut options = Vec::new();
                     while self.eat(K::Comma) && !self.at(K::RParen) {
                         let key = self.ident()?;
@@ -168,11 +183,11 @@ impl Parser<'_> {
                         if !self.eat(K::String) {
                             self.expect(K::Ident)?;
                         }
-                        options.push((key, self.previous_ident()));
+                        options.push((key.spelling(self.symbols), self.spelling()));
                     }
                     self.expect(K::RParen)?;
                     result.attributes.push(Attribute {
-                        name,
+                        name: name.spelling(self.symbols),
                         value,
                         options,
                     });
@@ -528,7 +543,10 @@ impl Parser<'_> {
         let token = *self.current();
         let start = token.span;
         let kind = match token.kind {
-            K::Ident => ExprKind::Name(self.text(token).to_owned()),
+            K::Ident => ExprKind::Name(
+                self.symbols
+                    .intern(&self.source[start.start as usize..start.end as usize]),
+            ),
             K::Integer => ExprKind::Integer(self.text(token).to_owned()),
             K::Float => ExprKind::Float(self.text(token).to_owned()),
             K::True | K::False => ExprKind::Bool(token.kind == K::True),

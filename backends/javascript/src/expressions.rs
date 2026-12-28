@@ -14,7 +14,7 @@ impl Generator<'_> {
             Node::Float(n) => format!("{n:?}"),
             Node::Bool(b) => b.to_string(),
             Node::Text(s) => quote(s),
-            Node::Local(n) => local(n),
+            Node::Local(n) => local(&n.name(self.module)),
             Node::Null => "null".into(),
             Node::This => "this".into(),
             Node::Super => "super".into(),
@@ -70,7 +70,7 @@ impl Generator<'_> {
                     .join(", ");
                 let params = bindings
                     .iter()
-                    .map(|(n, _)| n.as_str())
+                    .map(|(n, _)| n.name(self.module))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!("(({params}) => {})({args})", self.expr(body))

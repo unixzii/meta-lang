@@ -230,7 +230,7 @@ impl Generator<'_> {
                     let keyword = if *mutable { "var" } else { "let" };
                     w.line(format!(
                         "{keyword} {}: {} = {}",
-                        ident(name),
+                        ident(&name.name(self.module)),
                         self.ty(ty),
                         self.expr(value)
                     ));

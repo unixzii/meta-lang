@@ -123,3 +123,22 @@ fn file_indices_cannot_wrap() {
             .contains("too many")
     );
 }
+
+#[test]
+fn files_share_a_symbol_table_but_retain_distinct_spans() {
+    let mut module = parse(0, "func a(value: Int32) {}", "js").unwrap();
+    meta_syntax::parse_into(&mut module, 1, "func b(value: Int32) {}", "js").unwrap();
+    let names: Vec<_> = module
+        .items
+        .iter()
+        .map(|item| {
+            let ItemKind::Function(f) = &item.kind else {
+                unreachable!()
+            };
+            f.params[0].name
+        })
+        .collect();
+    assert_eq!(names[0].symbol, names[1].symbol);
+    assert_ne!(names[0].span.file, names[1].span.file);
+    assert_eq!(&module.symbols[names[0].symbol], "value");
+}

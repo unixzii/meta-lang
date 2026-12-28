@@ -164,7 +164,11 @@ impl Generator<'_> {
                     ..
                 } => {
                     let keyword = if *mutable { "let" } else { "const" };
-                    w.line(format!("{keyword} {} = {};", local(name), self.expr(value)));
+                    w.line(format!(
+                        "{keyword} {} = {};",
+                        local(&name.name(self.module)),
+                        self.expr(value)
+                    ));
                 }
                 Stmt::Assign { target, value } => {
                     w.line(format!("{} = {};", self.expr(target), self.expr(value)))

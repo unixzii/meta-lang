@@ -11,6 +11,7 @@ publish = false
 license-file = "LICENSE"
 
 [workspace.dependencies]
+meta-core = { path = "crates/meta-core" }
 meta-syntax = { path = "crates/meta-syntax" }
 meta-ir = { path = "crates/meta-ir" }
 meta-sema = { path = "crates/meta-sema" }

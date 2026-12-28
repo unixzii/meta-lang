@@ -65,20 +65,20 @@ fn infer(module: &Module, formal: &Ty, actual: &Ty, subst: &mut Substitution) {
 }
 
 impl Checker<'_> {
-    pub fn member(&self, obj: &ast::Expr, field: &Ident, span: Span) -> Result<Expr> {
-        let name = &field.text;
+    pub fn member(&self, obj: &ast::Expr, field: &ast::Ident, span: Span) -> Result<Expr> {
+        let name = &self.module.symbols[field.symbol];
         if let E::Name(n) = &obj.kind
             && !self.locals.contains_key(n)
-            && let Some(data) = self.module.types.get(n)
+            && let Some(data) = self.module.types.get(&self.module.symbols[*n])
             && data.kind == Kind::Enum
         {
-            if !data.cases.contains(name) {
+            if !data.cases.iter().any(|c| c == name) {
                 return Err(field.span.error("unknown enum case"));
             }
             return Ok(Expr {
                 span,
                 ty: data.ty(),
-                node: Node::Case(name.clone()),
+                node: Node::Case(name.to_owned()),
             });
         }
         let receiver = if self.initializing && matches!(obj.kind, E::This) {
@@ -106,7 +106,7 @@ impl Checker<'_> {
             node: Node::Field {
                 receiver: Box::new(receiver),
                 owner,
-                name: name.clone(),
+                name: name.to_owned(),
             },
         })
     }
@@ -152,7 +152,9 @@ impl Checker<'_> {
             .collect::<Result<Vec<_>>>()?;
         match &callee.kind {
             E::Name(name) => {
-                if self.locals.contains_key(name) {
+                let symbol = name;
+                let name = &self.module.symbols[*symbol];
+                if self.locals.contains_key(symbol) {
                     return Err(span.error(format!("'{name}' is not callable")));
                 }
                 if let Some(f) = self.module.functions.get(name) {
@@ -215,7 +217,7 @@ impl Checker<'_> {
                 } else {
                     self.expr(obj, None)?
                 };
-                self.method(receiver, &member.text, args, span)
+                self.method(receiver, &self.module.symbols[member.symbol], args, span)
             }
             _ => Err(span.error("expected a function, method or type")),
         }
@@ -326,7 +328,7 @@ impl Checker<'_> {
         let mut cached = vec![None; args.len()];
         for (index, (param, arg)) in params.iter().zip(args).enumerate() {
             if let Some(label) = &arg.label
-                && label.text != param.name.text
+                && self.module.symbols[label.symbol] != param.name.text
             {
                 return Err(label
                     .span
@@ -378,7 +380,7 @@ impl Checker<'_> {
             .zip(params)
             .map(|(arg, param)| {
                 if let Some(label) = &arg.label
-                    && label.text != param.name.text
+                    && self.module.symbols[label.symbol] != param.name.text
                 {
                     return Err(label
                         .span

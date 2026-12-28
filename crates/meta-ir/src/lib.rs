@@ -7,13 +7,15 @@ mod ty;
 
 pub use inline::expand_inline;
 use meta_syntax::Span;
-pub use meta_syntax::ast::{Access, Attribute, Binary, Ident, Unary};
+pub use meta_syntax::ast::{Access, Attribute, Binary, Spelling as Ident, Unary};
+pub use meta_syntax::{Interner, Symbol};
 pub use ty::{Substitution, Ty};
 
 use std::collections::BTreeMap;
 
 #[derive(Default, Debug)]
 pub struct Module {
+    pub symbols: Interner,
     pub types: BTreeMap<String, Nominal>,
     pub functions: BTreeMap<String, Function>,
 }
@@ -156,12 +158,30 @@ impl Function {
     }
 }
 
+/// Generated locals occupy disjoint namespaces from user spellings.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd)]
+pub enum LocalId {
+    User(Symbol),
+    Iterator(u32),
+    Temp(usize),
+}
+
+impl LocalId {
+    pub fn name(self, module: &Module) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::User(s) => (&module.symbols[s]).into(),
+            Self::Iterator(n) => format!("__metaIterator{n}").into(),
+            Self::Temp(n) => format!("__meta{n}").into(),
+        }
+    }
+}
+
 pub type Block = Vec<Stmt>;
 
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Local {
-        name: String,
+        name: LocalId,
         mutable: bool,
         ty: Ty,
         value: Expr,
@@ -205,7 +225,7 @@ pub enum Node {
     Bool(bool),
     Text(String),
     Null,
-    Local(String),
+    Local(LocalId),
     This,
     Super,
     Case(String),
@@ -225,7 +245,7 @@ pub enum Node {
     Binary(Binary, Box<Expr>, Box<Expr>),
     Coerce(Box<Expr>),
     /// Evaluate bindings once, in order, only when the surrounding expression runs.
-    Scope(Vec<(String, Expr)>, Box<Expr>),
+    Scope(Vec<(LocalId, Expr)>, Box<Expr>),
 }
 
 #[derive(Clone, Debug)]

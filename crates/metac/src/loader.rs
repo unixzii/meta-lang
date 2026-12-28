@@ -43,10 +43,14 @@ impl<'a> Loader<'a> {
         let file = self.sources.len();
         let dir = source.path.parent().unwrap_or(Path::new(".")).to_owned();
         self.sources.push(source);
-        let parsed = meta_syntax::parse(file, &self.sources[file].text, self.target)
-            .map_err(|err| err.render(&self.sources))?;
-        self.module.items.extend(parsed.items);
-        for import in parsed.imports {
+        meta_syntax::parse_into(
+            &mut self.module,
+            file,
+            &self.sources[file].text,
+            self.target,
+        )
+        .map_err(|err| err.render(&self.sources))?;
+        for import in std::mem::take(&mut self.module.imports) {
             if meta_backend::identifier(&import.text) {
                 let name = format!("{}.meta", import.text);
                 let Some((_, text)) = STDLIB.iter().find(|(file, _)| *file == name) else {

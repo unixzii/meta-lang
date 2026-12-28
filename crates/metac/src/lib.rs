@@ -23,7 +23,7 @@ pub fn compile(input: &Path, name: &str, backend: &dyn Backend) -> Result<Vec<Ou
     let mut loader = loader::Loader::new(backend.name());
     loader.load(input)?;
     let mut outputs = generate(
-        std::mem::take(&mut loader.module.items),
+        std::mem::take(&mut loader.module),
         &loader.sources,
         name,
         backend,
@@ -33,7 +33,7 @@ pub fn compile(input: &Path, name: &str, backend: &dyn Backend) -> Result<Vec<Ou
 }
 
 fn generate(
-    items: Vec<meta_syntax::ast::Item>,
+    items: meta_syntax::ast::Module,
     sources: &[Source],
     name: &str,
     backend: &dyn Backend,

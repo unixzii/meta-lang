@@ -11,6 +11,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "meta-core"
+version = "0.1.0"
+
+[[package]]
 name = "meta-ir"
 version = "0.1.0"
 dependencies = [
@@ -46,6 +50,9 @@ dependencies = [
 [[package]]
 name = "meta-syntax"
 version = "0.1.0"
+dependencies = [
+ "meta-core",
+]
 
 [[package]]
 name = "metac"

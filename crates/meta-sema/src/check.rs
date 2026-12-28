@@ -11,7 +11,7 @@ use crate::{assignable, reference, types};
 pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
     // Release each syntax tree as soon as its typed body is complete.
     for item in items.into_iter().filter(|i| !i.modifiers.external) {
-        let name = &item.name.text;
+        let name = &module.symbols[item.name.symbol];
         match &item.kind {
             ItemKind::Function(decl) => {
                 let mut ctx = Checker::new(module, None, Some(&module.functions[name]));
@@ -63,7 +63,7 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
                                 else {
                                     return Err(field.name.span.error("field needs an initializer or a leading assignment in init"));
                                 };
-                                if !matches!(&target.kind, E::Member(obj, n) if matches!(obj.kind, E::This) && n.text == field.name.text)
+                                if !matches!(&target.kind, E::Member(obj, n) if matches!(obj.kind, E::This) && module.symbols[n.symbol] == field.name.text)
                                 {
                                     return Err(target.span.error(format!(
                                         "expected initialization of 'this.{}' in declaration order",
@@ -86,7 +86,7 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
                     let key = if f.initializer {
                         INIT
                     } else {
-                        &method.name.text
+                        &module.symbols[method.name.symbol]
                     };
                     let sig = &data.methods[key];
                     let mut ctx = Checker::new(module, Some(data), Some(sig));
@@ -120,8 +120,8 @@ pub(crate) struct Checker<'a> {
     pub module: &'a Module,
     pub owner: Option<&'a Nominal>,
     pub generics: &'a [String],
-    pub locals: BTreeMap<String, (Ty, bool)>,
-    bindings: Vec<String>,
+    pub locals: BTreeMap<Symbol, (Ty, bool)>,
+    bindings: Vec<Symbol>,
     pub initializing: bool,
     pub(crate) function: Option<&'a Function>,
     loop_depth: usize,
@@ -133,7 +133,10 @@ impl<'a> Checker<'a> {
         let mut locals = BTreeMap::new();
         if let Some(f) = function {
             for p in &f.params {
-                locals.insert(p.name.text.clone(), (p.ty.clone(), false));
+                locals.insert(
+                    module.symbols.lookup(&p.name.text).unwrap(),
+                    (p.ty.clone(), false),
+                );
             }
         }
         let generics = owner
@@ -168,7 +171,7 @@ impl<'a> Checker<'a> {
         };
         self.module
             .types
-            .get(name)
+            .get(&self.module.symbols[*name])
             .is_some_and(|ty| ty.kind == Kind::Struct && !ty.meta.external)
     }
 
@@ -193,17 +196,20 @@ impl<'a> Checker<'a> {
         Ok(())
     }
 
-    fn bind(&mut self, name: &Ident, ty: Ty, mutable: bool) -> Result<()> {
-        types::check_name(name)?;
-        if self.locals.contains_key(&name.text) {
-            return Err(name.span.error(format!("duplicate local '{}'", name.text)));
+    fn bind(&mut self, name: &ast::Ident, ty: Ty, mutable: bool) -> Result<()> {
+        types::check_name(name, &self.module.symbols)?;
+        if self.locals.contains_key(&name.symbol) {
+            return Err(name.span.error(format!(
+                "duplicate local '{}'",
+                &self.module.symbols[name.symbol]
+            )));
         }
-        self.bindings.push(name.text.clone());
-        self.locals.insert(name.text.clone(), (ty, mutable));
+        self.bindings.push(name.symbol);
+        self.locals.insert(name.symbol, (ty, mutable));
         Ok(())
     }
 
-    fn scoped(&mut self, body: &[ast::Stmt], local: Option<(&Ident, Ty)>) -> Result<Block> {
+    fn scoped(&mut self, body: &[ast::Stmt], local: Option<(&ast::Ident, Ty)>) -> Result<Block> {
         let saved = self.bindings.len();
         if let Some((name, ty)) = local {
             self.bind(name, ty, false)?;
@@ -241,7 +247,7 @@ impl<'a> Checker<'a> {
                     }
                     self.bind(name, value.ty.clone(), *mutable)?;
                     Stmt::Local {
-                        name: name.text.clone(),
+                        name: LocalId::User(name.symbol),
                         mutable: *mutable,
                         ty: value.ty.clone(),
                         value,
@@ -285,7 +291,9 @@ impl<'a> Checker<'a> {
                         None
                     };
                     Stmt::If {
-                        binding: binding.as_ref().map(|n| n.text.clone()),
+                        binding: binding
+                            .as_ref()
+                            .map(|n| self.module.symbols[n.symbol].to_owned()),
                         condition,
                         yes: self.scoped(yes, local)?,
                         no: self.scoped(no, None)?,
@@ -302,11 +310,11 @@ impl<'a> Checker<'a> {
                     let collection = self.expr(collection, None)?;
                     // Iteration is a structural convention available to any type.
                     let iterator = self.method(collection, "iterator", &[], span)?;
-                    let temp = format!("__metaIterator{}", span.start);
+                    let temp = LocalId::Iterator(span.start);
                     let local = Expr {
                         span,
                         ty: iterator.ty.clone(),
-                        node: Node::Local(temp.clone()),
+                        node: Node::Local(temp),
                     };
                     let condition = self.method(local.clone(), "hasNext", &[], span)?;
                     if condition.ty != Ty::Bool {
@@ -328,7 +336,7 @@ impl<'a> Checker<'a> {
                     body.insert(
                         0,
                         Stmt::Local {
-                            name: name.text.clone(),
+                            name: LocalId::User(name.symbol),
                             mutable: false,
                             ty: next.ty.clone(),
                             value: next,
@@ -363,7 +371,10 @@ impl<'a> Checker<'a> {
             if pending.is_empty() {
                 return Err(arm.span.error("unreachable case"));
             }
-            let pattern = arm.pattern.as_ref().map(|n| n.text.clone());
+            let pattern = arm
+                .pattern
+                .as_ref()
+                .map(|n| self.module.symbols[n.symbol].to_owned());
             if let Some(case) = &pattern {
                 if !pending.remove(case) {
                     return Err(arm.span.error("duplicate or unknown case"));
@@ -385,7 +396,10 @@ impl<'a> Checker<'a> {
             };
             checked.push(Arm {
                 pattern,
-                binding: arm.binding.as_ref().map(|n| n.text.clone()),
+                binding: arm
+                    .binding
+                    .as_ref()
+                    .map(|n| self.module.symbols[n.symbol].to_owned()),
                 body: self.scoped(&arm.body, local)?,
             });
         }
@@ -431,7 +445,7 @@ impl<'a> Checker<'a> {
         }
         let target = self.expr(target, None)?;
         let mutable = match &target.node {
-            Node::Local(n) => self.locals[n].1,
+            Node::Local(LocalId::User(n)) => self.locals[n].1,
             Node::Field {
                 owner,
                 name,
@@ -494,11 +508,10 @@ impl<'a> Checker<'a> {
         let span = expr.span;
         let (ty, node) = match &expr.kind {
             E::Name(name) => {
-                let (ty, _) = self
-                    .locals
-                    .get(name)
-                    .ok_or_else(|| span.error(format!("unknown value '{name}'")))?;
-                (ty.clone(), Node::Local(name.clone()))
+                let (ty, _) = self.locals.get(name).ok_or_else(|| {
+                    span.error(format!("unknown value '{}'", &self.module.symbols[*name]))
+                })?;
+                (ty.clone(), Node::Local(LocalId::User(*name)))
             }
             E::This if self.initializing => {
                 return Err(span.error("cannot publish this during initialization"));

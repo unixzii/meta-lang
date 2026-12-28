@@ -16,7 +16,7 @@ impl Generator<'_> {
             Node::Bool(value) => value.to_string(),
             Node::Text(value) => quote(value),
             Node::Null => format!("(Optional<{}>.none)", self.ty(expr.ty.required())),
-            Node::Local(n) => ident(n),
+            Node::Local(n) => ident(&n.name(self.module)),
             Node::This => "self".into(),
             Node::Super => "super".into(),
             Node::Case(name) => format!("{}.{}", self.ty(&expr.ty), ident(name)),
@@ -105,7 +105,7 @@ impl Generator<'_> {
                 // A nonescaping closure keeps temporaries within lazy operands.
                 let params = bindings
                     .iter()
-                    .map(|(name, arg)| format!("{name}: {}", self.ty(&arg.ty)))
+                    .map(|(name, arg)| format!("{}: {}", name.name(self.module), self.ty(&arg.ty)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let args = bindings
