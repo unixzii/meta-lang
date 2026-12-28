@@ -66,6 +66,32 @@ impl<'a> Matrix<'a> {
         {
             return None;
         }
+        // Discard unconstrained columns together. A wide tuple of bindings
+        // should not need a recursion frame and a copied matrix per field.
+        if types.len() > 1 {
+            let skip = (0..types.len())
+                .take_while(|&i| {
+                    rows.iter().all(|r| match test(r[i]) {
+                        None => true,
+                        Some(head) if Some(head) == test(query[i]) => {
+                            matches!(r[i], Some(Pattern {kind: PatternKind::Test(_, children), ..})
+                            if self.pool.patterns[*children].is_empty())
+                        }
+                        _ => false,
+                    })
+                })
+                .count();
+            if skip > 0 {
+                let suffix = rows
+                    .iter()
+                    .map(|row| row[skip..].to_vec())
+                    .collect::<Vec<_>>();
+                let tail = self.witness(&suffix, &query[skip..], &types[skip..])?;
+                let mut result = vec!["_".to_string(); skip];
+                result.extend(tail);
+                return Some(result);
+            }
+        }
         let heads = if let Some(head) = test(query[0]) {
             vec![head.clone()]
         } else {

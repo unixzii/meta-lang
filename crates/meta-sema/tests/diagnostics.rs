@@ -254,3 +254,17 @@ fn equality_checks_all_specialized_payloads() {
         "invalid operands",
     );
 }
+
+#[test]
+fn wide_patterns_skip_unconstrained_columns() {
+    let fields = "Bool, ".repeat(2048);
+    let wildcards = "_, ".repeat(2048);
+    let source = format!(
+        "enum Wide {{ case row({fields}Bool) }}
+        func f(x: Wide) {{ switch x {{
+            case .row({wildcards}true):
+            case .row({wildcards}false):
+        }} }}"
+    );
+    meta_sema::analyze(parse(0, &source, "js").unwrap(), "js").unwrap();
+}
