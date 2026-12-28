@@ -228,6 +228,11 @@ impl<'a> Checker<'a> {
     }
 
     fn value_constructor(&self, callee: &ast::ExprId) -> bool {
+        match self.tree.exprs[*callee].kind {
+            E::ImplicitCase(_) => return true,
+            E::Member(obj, _) => return self.enum_owner(obj).is_some(),
+            _ => {}
+        }
         let E::Name(name) = &self.tree.exprs[*callee].kind else {
             return false;
         };
@@ -245,6 +250,8 @@ impl<'a> Checker<'a> {
             let expr = &self.tree.exprs[*id];
             match &expr.kind {
                 E::Integer(_) | E::Float(_) | E::Bool(_) | E::String(_) | E::Null | E::Name(_) => {}
+                E::Member(obj, _) if self.enum_owner(*obj).is_some() => {}
+                E::ImplicitCase(_) => {}
                 E::Unary(_, arg) => pending.push(arg),
                 E::Call { callee, args, .. } if self.value_constructor(callee) => {
                     pending.extend(self.tree.arguments[*args].iter().map(|a| &a.value));
@@ -743,7 +750,11 @@ impl<'a> Checker<'a> {
                 }
                 return self.call_expression(&self.tree.exprs[*id], hint, true);
             }
-            E::Member(obj, member) => return self.member(obj, member, span),
+            E::Member(obj, member) => return self.member(obj, member, span, hint),
+            E::ImplicitCase(name) => return self.enum_case(None, name, None, span, hint),
+            E::Specialized(..) => {
+                return Err(span.error("expected an enum case after type arguments"));
+            }
             E::Index(obj, index) => {
                 let receiver = self.expr(obj, None)?;
                 let arg = ast::Argument {

@@ -125,3 +125,31 @@ fn validates_associated_value_declarations() {
         "recursive",
     );
 }
+
+#[test]
+fn checks_case_constructors() {
+    let source = "enum Box<T> { case empty, pair(T, key: String) }";
+    for (body, reason) in [
+        ("let x = .empty", "expected enum type"),
+        ("let x = Box.empty", "cannot infer"),
+        ("let x: Box<Int32> = .pair(true, \"a\")", "expected Int32"),
+        (
+            "let x = Box.pair(1, other: \"a\")",
+            "expected argument label",
+        ),
+        ("let x = Box.pair(1)", "expected 2"),
+        ("let x = Box<Int32>.empty()", "omit parentheses"),
+        ("let x = Box<Int32>.unknown", "unknown enum case"),
+    ] {
+        rejects(&format!("{source} func f() {{ {body} }}"), reason);
+    }
+    let source = format!(
+        "{source} func f() -> Box<Int32> {{
+        let a = Box.pair(1, key: \"a\")
+        let b = Box<Int32>.empty
+        let c: Box<String> = .pair(\"x\", \"y\")
+        return .pair(2, \"z\")
+    }}"
+    );
+    meta_sema::analyze(parse(0, &source, "js").unwrap(), "js").unwrap();
+}

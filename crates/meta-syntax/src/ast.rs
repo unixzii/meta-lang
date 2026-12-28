@@ -245,6 +245,8 @@ pub enum ExprKind {
     This,
     Super,
     Name(Symbol),
+    ImplicitCase(Ident),
+    Specialized(Symbol, ListId<Type>),
     Member(ExprId, Ident),
     Index(ExprId, ExprId),
     Call {

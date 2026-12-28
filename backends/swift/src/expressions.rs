@@ -64,11 +64,6 @@ impl<'a> Generator<'a> {
             Node::Local(n) => ident(&n.name(self.module)),
             Node::This => "self".into(),
             Node::Super => "super".into(),
-            Node::Case(name) => format!(
-                "{}.{}",
-                self.ty(&expr.ty),
-                ident(&self.module.symbols[*name])
-            ),
             Node::Coerce(inner)
                 if matches!(self.module.kind(pool.nodes[*inner].ty), TyKind::Param(_))
                     && matches!(self.module.kind(expr.ty), TyKind::Optional(_)) =>
@@ -110,6 +105,26 @@ impl<'a> Generator<'a> {
                     let callee = self.expr(pool, &pool.nodes[receiver.unwrap()]);
                     let values = self.arguments(pool, &pool.nodes[*args], &[]);
                     suspend(format!("({callee})({values})"), *awaited)
+                }
+                Target::Case(index) => {
+                    let case = &self.module.types[self.module.name(expr.ty)].cases[*index];
+                    let mut value = format!("{}.{}", self.ty(&expr.ty), ident(&case.name.text));
+                    if !case.fields.is_empty() {
+                        let args = case
+                            .fields
+                            .iter()
+                            .zip(&pool.nodes[*args])
+                            .map(|(field, expr)| {
+                                labeled(
+                                    field.label.as_deref().unwrap_or("_"),
+                                    self.expr(pool, expr),
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        value.push_str(&format!("({args})"));
+                    }
+                    value
                 }
                 Target::Construct => self.construct(pool, &expr.ty, &pool.nodes[*args]),
                 Target::Function(id) => {

@@ -33,7 +33,6 @@ impl<'a> Generator<'a> {
             Node::Null => "null".into(),
             Node::This => "this".into(),
             Node::Super => "super".into(),
-            Node::Case(n) => format!("{}.{}", self.module.name(expr.ty), &self.module.symbols[*n]),
             Node::Coerce(value) => self.expr(pool, &pool.nodes[*value]),
             Node::Field {
                 receiver,
@@ -60,6 +59,16 @@ impl<'a> Generator<'a> {
                 let args = self.args(pool, &pool.nodes[*args]);
                 let call = match target {
                     Target::Indirect => format!("(0, {})({args})", recv.unwrap()),
+                    Target::Case(index) => {
+                        let name = self.module.name(expr.ty);
+                        let case = &self.module.types[name].cases[*index];
+                        let suffix = if case.fields.is_empty() {
+                            String::new()
+                        } else {
+                            format!("({args})")
+                        };
+                        format!("{name}.{}{suffix}", case.name.text)
+                    }
                     Target::Construct => {
                         format!("new {}({args})", self.type_name(self.module.name(expr.ty)))
                     }

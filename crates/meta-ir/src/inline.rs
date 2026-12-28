@@ -210,7 +210,6 @@ impl Expander {
                             | Node::Float(_)
                             | Node::Text(_)
                             | Node::Bool(_)
-                            | Node::Case(_)
                             | Node::Null => actual,
                             _ => {
                                 let temp = LocalId::Temp(self.next_temp);
@@ -247,7 +246,6 @@ impl Expander {
             | Node::Bool(_)
             | Node::Text(_)
             | Node::Null
-            | Node::Case(_)
             | Node::Super => {}
         }
         Ok(expr)
@@ -311,7 +309,6 @@ fn reads(pool: &ExprPool, expr: &Expr, name: &LocalId) -> bool {
         | Node::Bool(_)
         | Node::Null
         | Node::This
-        | Node::Super
-        | Node::Case(_) => false,
+        | Node::Super => false,
     }
 }

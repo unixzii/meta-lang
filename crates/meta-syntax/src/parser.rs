@@ -772,6 +772,17 @@ impl Parser<'_> {
             K::Null => ExprKind::Null,
             K::This => ExprKind::This,
             K::Super => ExprKind::Super,
+            K::Dot => {
+                self.pos += 1;
+                let name = self.ident()?;
+                return self.postfix(
+                    Expr {
+                        span: start.through(name.span),
+                        kind: ExprKind::ImplicitCase(name),
+                    },
+                    min_bp,
+                );
+            }
             K::Await => {
                 self.pos += 1;
                 let call = self.expression(15)?;
@@ -824,10 +835,17 @@ impl Parser<'_> {
                 self.expect(K::RBracket)?;
                 ExprKind::Index(self.tree.exprs.alloc(expr), index)
             } else if let Some(types) = self.call_types(&expr) {
-                ExprKind::Call {
-                    callee: self.tree.exprs.alloc(expr),
-                    types: self.tree.types.list(types),
-                    args: self.arguments(self.trailing)?,
+                let types = self.tree.types.list(types);
+                if self.at(K::Dot)
+                    && let ExprKind::Name(name) = expr.kind
+                {
+                    ExprKind::Specialized(name, types)
+                } else {
+                    ExprKind::Call {
+                        callee: self.tree.exprs.alloc(expr),
+                        types,
+                        args: self.arguments(self.trailing)?,
+                    }
                 }
             } else if let Some((op, left, right)) = infix(self.current().kind) {
                 if left < min_bp {
@@ -862,7 +880,9 @@ impl Parser<'_> {
         let saved = self.pos;
         self.pos += 1;
         if let Ok(types) = self.nested(Self::type_args)
-            && (self.at(K::LParen) || (self.trailing && self.at(K::LBrace)))
+            && (self.at(K::LParen)
+                || (self.trailing && self.at(K::LBrace))
+                || (self.at(K::Dot) && matches!(expr.kind, ExprKind::Name(_))))
         {
             return Some(types);
         }

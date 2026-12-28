@@ -327,7 +327,6 @@ pub enum Node {
     Local(LocalId),
     This,
     Super,
-    Case(Symbol),
     Field {
         receiver: ExprId,
         owner: Symbol,
@@ -355,6 +354,8 @@ pub enum Target {
     Indirect,
     Function(Rc<FunctionId>),
     Construct,
+    /// Index in the result type’s declaration-ordered case table.
+    Case(usize),
     Builtin(Builtin),
 }
 

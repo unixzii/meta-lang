@@ -51,6 +51,7 @@ enum Parameters<'a> {
     Fixed(&'a [Param]),
     Repeated(&'a Param, usize),
     Fields(&'a [Field]),
+    Payload(&'a [Payload]),
 }
 
 impl<'a> Parameters<'a> {
@@ -59,11 +60,13 @@ impl<'a> Parameters<'a> {
             Self::Fixed(p) => p.len(),
             Self::Repeated(_, n) => n,
             Self::Fields(f) => f.len(),
+            Self::Payload(f) => f.len(),
         };
         (0..count).map(move |i| match self {
             Self::Fixed(p) => (p[i].name.text.as_str(), p[i].ty),
             Self::Repeated(p, _) => (p.name.text.as_str(), p.ty),
             Self::Fields(f) => (f[i].name.text.as_str(), f[i].ty),
+            Self::Payload(f) => (f[i].label.as_deref().unwrap_or_default(), f[i].ty),
         })
     }
 }
@@ -110,25 +113,87 @@ fn infer(module: &Module, formal: &Ty, actual: &Ty, subst: &mut Substitution) {
 }
 
 impl Checker<'_> {
-    pub fn member(&self, obj: &ast::ExprId, field: &ast::Ident, span: Span) -> Result<Expr> {
-        let name = &self.module.symbols[field.symbol];
-        if let E::Name(n) = &self.tree.exprs[*obj].kind
-            && !self.locals.contains_key(n)
-            && let Some(data) = self.module.types.get(&self.module.symbols[*n])
-            && data.kind == Kind::Enum
+    pub fn enum_owner(&self, obj: ast::ExprId) -> Option<(&Nominal, &[ast::Type])> {
+        let (symbol, args) = match self.tree.exprs[obj].kind {
+            E::Name(n) => (n, &[][..]),
+            E::Specialized(n, types) => (n, &self.tree.types[types]),
+            _ => return None,
+        };
+        let data = self.module.types.get(&self.module.symbols[symbol])?;
+        (data.kind == Kind::Enum && !self.locals.contains_key(&symbol)).then_some((data, args))
+    }
+
+    pub fn enum_case(
+        &self,
+        owner: Option<(&Nominal, &[ast::Type])>,
+        name: &ast::Ident,
+        arguments: Option<&[Argument]>,
+        span: Span,
+        hint: Option<&Ty>,
+    ) -> Result<Expr> {
+        let context = hint.map(|t| self.module.tcx.required(*t));
+        let (data, syntax) = if let Some(owner) = owner {
+            owner
+        } else if let Some(ty) = context
+            && let TyKind::Named(n, _) = self.module.kind(ty)
+            && self.module.types[n].kind == Kind::Enum
         {
-            if !data
-                .cases
-                .iter()
-                .any(|c| c.name.text == name && c.fields.is_empty() && data.generics.is_empty())
-            {
-                return Err(field.span.error("unknown enum case"));
-            }
-            return Ok(Expr {
-                span,
-                ty: data.ty,
-                node: Node::Case(field.symbol),
-            });
+            (&self.module.types[n], &[][..])
+        } else {
+            return Err(span.error("a leading-dot case requires an expected enum type"));
+        };
+        let text = &self.module.symbols[name.symbol];
+        let Some((index, case)) = data
+            .cases
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.name.text == text)
+        else {
+            return Err(name
+                .span
+                .error(format!("unknown enum case '{}.{text}'", data.name.text)));
+        };
+        if arguments.is_some() && case.fields.is_empty() {
+            return Err(span.error("omit parentheses for a case without associated values"));
+        }
+        let types = syntax
+            .iter()
+            .map(|t| types::resolve(self.module, self.generics, t))
+            .collect::<Result<Vec<_>>>()?;
+        let mut seed = Substitution::new();
+        if types.is_empty()
+            && let Some(ty) = context
+            && self.module.name(ty) == data.name.text
+        {
+            infer(self.module, &data.ty, &ty, &mut seed);
+        }
+        let (subst, values) = self.specialize(
+            &data.type_params,
+            types,
+            Parameters::Payload(&case.fields),
+            arguments.unwrap_or_default(),
+            span,
+            seed,
+        )?;
+        Ok(self.invoke(
+            span,
+            self.module.tcx.substitute(data.ty, &subst),
+            Target::Case(index),
+            None,
+            values,
+            vec![],
+        ))
+    }
+
+    pub fn member(
+        &self,
+        obj: &ast::ExprId,
+        field: &ast::Ident,
+        span: Span,
+        hint: Option<&Ty>,
+    ) -> Result<Expr> {
+        if let Some(owner) = self.enum_owner(*obj) {
+            return self.enum_case(Some(owner), field, None, span, hint);
         }
         let receiver = if self.initializing
             && !self.in_closure
@@ -290,9 +355,13 @@ impl Checker<'_> {
                     self.builtin(name, types, args, span, hint)
                 }
             }
+            E::ImplicitCase(name) => self.enum_case(None, name, Some(args), span, hint),
             E::Member(obj, member) => {
                 if !types.is_empty() {
                     return Err(span.error("methods do not take type arguments"));
+                }
+                if let Some(owner) = self.enum_owner(*obj) {
+                    return self.enum_case(Some(owner), member, Some(args), span, hint);
                 }
                 if matches!(self.tree.exprs[*obj].kind, E::Super)
                     && self.function.is_some_and(|f| f.inline)
@@ -561,6 +630,11 @@ impl Checker<'_> {
         if let Some(label) = &arg.label
             && &self.module.symbols[label.symbol] != name
         {
+            if name.is_empty() {
+                return Err(label
+                    .span
+                    .error("anonymous associated values take positional arguments"));
+            }
             return Err(label
                 .span
                 .error(format!("expected argument label '{name}'")));
