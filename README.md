@@ -32,8 +32,8 @@ The standalone executable embeds its standard library and host support files.
 ```sh
 cargo build --release --locked
 target/release/metac --list-targets
-target/release/metac examples/Algorithms.meta --target js --output generated
-target/release/metac examples/Algorithms.meta --target swift --output generated
+target/release/metac tests/fixtures/Algorithms.meta --target js --output generated
+target/release/metac tests/fixtures/Algorithms.meta --target swift --output generated
 ```
 
 The JavaScript backend writes an ES module and TypeScript declarations.
@@ -64,20 +64,6 @@ Use `--check` for validation without writing output, `--module Name` to override
 the file stem, and `--help` for all options. Compile each target separately.
 Host symbols are resolved by the host toolchain.
 
-## Examples
-
-| Source | What to look for |
-| --- | --- |
-| [Algorithms](examples/Algorithms.meta) | Value semantics, public constructors, integer arithmetic, Unicode |
-| [Cells](examples/Cells.meta) | User-defined generic interfaces, refinement, and a shared object |
-| [Collections](examples/Collections.meta) | Read-only aliases, snapshots, iteration, insertion order |
-| [Geometry](examples/Geometry.meta) | A Meta helper inlined into a native Swift `CGRect` operation |
-| [View](examples/View.meta) | A host subclass, renamed overrides, and an explicit `super` call |
-
-The view example depends on a host module. [Swift](tests/hosts/Host.swift) and
-[JavaScript](tests/hosts/Host.mjs) test hosts demonstrate the expected contract.
-The Swift geometry binding requires CoreGraphics.
-
 ## Project guide
 
 - [A tour of Meta](docs/language-tour.md) walks you through building a word game.
@@ -93,8 +79,9 @@ cargo xtask e2e --target swift
 ```
 
 Run `cargo xtask test --require-tsc` on macOS with Swift, Node.js, and TypeScript
-on PATH to run the complete suite. The hosts compile independently from the
-generated module. The test runner checks both against expected results.
+on PATH to run the complete suite. The test runner compiles the
+[Meta fixtures](tests/fixtures/) and runs their [JavaScript and Swift hosts](tests/hosts/)
+against expected results. The Swift geometry test requires CoreGraphics.
 
 ## License
 

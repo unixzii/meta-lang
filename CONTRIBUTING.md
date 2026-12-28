@@ -16,7 +16,7 @@ from the repository root. Keep Cargo.lock in sync with workspace metadata.
 ## Development commands
 
 ```sh
-cargo run -p metac -- examples/Cells.meta -t js --check
+cargo run -p metac -- tests/fixtures/Cells.meta -t js --check
 cargo test -p meta-syntax
 cargo test -p meta-sema
 cargo test -p metac

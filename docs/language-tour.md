@@ -685,7 +685,7 @@ methods and make them accessible at the call site.
 
 See [Interfaces.meta](../tests/fixtures/Interfaces.meta) for a generic
 type that supports all three operations without importing collections.
-[Cells.meta](../examples/Cells.meta) shows how an interface can refine
+[Cells.meta](../tests/fixtures/Cells.meta) shows how an interface can refine
 another by adding requirements. Inherited requirements can't be redeclared.
 The compiler rejects cycles and ambiguous specializations.
 
@@ -695,7 +695,7 @@ The compiler rejects cycles and ambiguous specializations.
   callbacks, async functions, reflection or cross-language exceptions.
 - An `inline` function must contain one return expression. Recursive and
   virtual inlining and expansion that exposes private members are rejected.
-  [Geometry.meta](../examples/Geometry.meta) uses an inline helper with
+  [Geometry.meta](../tests/fixtures/Geometry.meta) uses an inline helper with
   a native Swift type.
 - JavaScript erases interfaces and emits their TypeScript declarations.
   Exported boundaries check basic scalars and records without deeply

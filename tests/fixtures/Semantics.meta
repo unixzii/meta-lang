@@ -1,4 +1,4 @@
-import "../../examples/Algorithms.meta"
+import "Algorithms.meta"
 
 export enum Problem {
     case missing, negative

@@ -99,7 +99,7 @@ during construction. A binding cannot prove this property. The compiler
 rejects directly passing `this` or calling its methods from a Meta initializer.
 Use a host adapter when a platform lifecycle does not meet these conditions.
 
-[View.meta](../examples/View.meta) and its [Swift](../tests/hosts/View.swift)
+[View.meta](../tests/fixtures/View.meta) and its [Swift](../tests/hosts/View.swift)
 and [JavaScript](../tests/hosts/View.mjs) consumers exercise native subclassing.
 The Swift host and generated source are separate modules. The test dispatches
 through the base class and compares an ordered callback trace.

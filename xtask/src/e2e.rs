@@ -6,21 +6,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::{Result, cargo, execute, reference};
 
-const CASES: &[(&str, &str, &str)] = &[
-    ("Cells", "examples/Cells.meta", "cells 42 9"),
-    (
-        "Interfaces",
-        "tests/fixtures/Interfaces.meta",
-        "interfaces 995",
-    ),
-    (
-        "Collections",
-        "examples/Collections.meta",
-        "collections 32 9",
-    ),
-    ("Geometry", "examples/Geometry.meta", "geometry -60"),
-    ("View", "examples/View.meta", "view 7,100,84,5,1,9,9"),
-    ("Semantics", "tests/fixtures/Semantics.meta", ""),
+const CASES: &[(&str, &str)] = &[
+    ("Cells", "cells 42 9"),
+    ("Interfaces", "interfaces 995"),
+    ("Collections", "collections 32 9"),
+    ("Geometry", "geometry -60"),
+    ("View", "view 7,100,84,5,1,9,9"),
+    ("Semantics", ""),
 ];
 
 pub struct Options {
@@ -98,7 +90,8 @@ pub fn run(options: Options) -> Result<()> {
     cargo(&["build", "--locked", "-p", "metac"])?;
     let compiler = env::current_exe()?.with_file_name(format!("metac{}", env::consts::EXE_SUFFIX));
     let scratch = Scratch::new()?;
-    for &(name, input, expected) in CASES {
+    for &(name, expected) in CASES {
+        let input = format!("tests/fixtures/{name}.meta");
         let out = scratch.0.join(name);
         let (args, expected) = if name == "Semantics" {
             reference::integers()
@@ -112,7 +105,8 @@ pub fn run(options: Options) -> Result<()> {
             let result = (|| -> Result<String> {
                 execute(
                     Command::new(&compiler)
-                        .args([input, "--target", target, "--output"])
+                        .arg(&input)
+                        .args(["--target", target, "--output"])
                         .arg(&out),
                 )?;
                 if target == "js" {
