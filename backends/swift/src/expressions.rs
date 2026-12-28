@@ -1,6 +1,16 @@
 use super::*;
 
-impl Generator<'_> {
+impl<'a> Generator<'a> {
+    /// Most leaf references can point straight into the session's symbol table.
+    pub fn operand(&mut self, pool: &ExprPool, expr: &Expr) -> std::borrow::Cow<'a, str> {
+        match expr.node {
+            Node::Local(LocalId::User(name)) => escaped(&self.module.symbols[name]),
+            Node::Bool(true) => "true".into(),
+            Node::Bool(false) => "false".into(),
+            _ => self.expr(pool, expr).into(),
+        }
+    }
+
     pub fn arguments(&mut self, pool: &ExprPool, args: &[Expr], labels: &[String]) -> String {
         args.iter()
             .enumerate()
@@ -48,7 +58,7 @@ impl Generator<'_> {
                 let f = self.module.types[&self.module.symbols[*owner]]
                     .field(&self.module.symbols[*name])
                     .unwrap();
-                let r = self.expr(pool, &pool.nodes[*receiver]);
+                let r = self.operand(pool, &pool.nodes[*receiver]);
                 let field = self.field(f, &r);
                 let parameters = &self.module.types[&self.module.symbols[*owner]].generics;
                 if needs_flatten(
@@ -125,9 +135,9 @@ impl Generator<'_> {
                 )
             }
             Node::Binary(op, lhs, rhs) => {
-                let l = self.expr(pool, &pool.nodes[*lhs]);
-                let r = self.expr(pool, &pool.nodes[*rhs]);
-                self.binary(*op, &pool.nodes[*lhs].ty, l, r)
+                let l = self.operand(pool, &pool.nodes[*lhs]);
+                let r = self.operand(pool, &pool.nodes[*rhs]);
+                self.binary(*op, &pool.nodes[*lhs].ty, &l, &r)
             }
             Node::Scope(bindings, body) => {
                 // A nonescaping closure keeps temporaries within lazy operands.
@@ -176,7 +186,7 @@ impl Generator<'_> {
 
     fn field(&mut self, field: &Field, receiver: &str) -> String {
         let path = native_name(&field.meta, &field.name.text);
-        let read = format!("{receiver}.{}", ident(path));
+        let read = format!("{receiver}.{}", escaped(path));
         if let Some(attr) = &field.meta.native
             && option(attr, "as").is_some()
         {
@@ -188,30 +198,35 @@ impl Generator<'_> {
 
     fn construct(&mut self, pool: &ExprPool, ty: &Ty, args: &[Expr]) -> String {
         let data = &self.module.types[self.module.name(*ty)];
-        let labels = if let Some(f) = data.constructor() {
-            self.labels(f)
-        } else {
-            data.fields.iter().map(|f| f.name.text.clone()).collect()
-        };
-        let values = args
-            .iter()
-            .zip(labels)
-            .map(|(arg, label)| {
-                let mut value = self.expr(pool, arg);
-                if let Some(field) = data.field(&label)
-                    && let Some(attr) = &field.meta.native
-                    && let Some(native) = option(attr, "as")
-                {
-                    value = format!("{native}({value})");
-                }
-                labeled(&label, value)
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("{}({values})", self.ty(ty))
+        use std::fmt::Write;
+        let labels = data.constructor().map(|f| self.labels(f));
+        let mut result = String::with_capacity(32 + args.len() * 20);
+        write!(result, "{}(", self.ty(ty)).unwrap();
+        for (i, arg) in args.iter().enumerate() {
+            if i != 0 {
+                result.push_str(", ");
+            }
+            let label = labels
+                .as_ref()
+                .map_or_else(|| data.fields[i].name.text.as_str(), |names| &names[i]);
+            if label != "_" {
+                write!(result, "{}: ", escaped(label)).unwrap();
+            }
+            let value = self.operand(pool, arg);
+            if let Some(field) = data.field(label)
+                && let Some(attr) = &field.meta.native
+                && let Some(native) = option(attr, "as")
+            {
+                write!(result, "{native}({value})").unwrap();
+            } else {
+                result.push_str(&value);
+            }
+        }
+        result.push(')');
+        result
     }
 
-    fn binary(&mut self, op: Binary, ty: &Ty, l: String, r: String) -> String {
+    fn binary(&mut self, op: Binary, ty: &Ty, l: &str, r: &str) -> String {
         use Binary::*;
         let token = operator(op);
         match op {

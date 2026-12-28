@@ -33,6 +33,31 @@ impl Checker<'_> {
         }
     }
 }
+
+/// Borrow signatures during specialization. Memberwise initializers and
+/// variadic calls need no temporary parameter list or cloned names.
+#[derive(Clone, Copy)]
+enum Parameters<'a> {
+    Fixed(&'a [Param]),
+    Repeated(&'a Param, usize),
+    Fields(&'a [Field]),
+}
+
+impl<'a> Parameters<'a> {
+    fn iter(self) -> impl ExactSizeIterator<Item = (&'a str, Ty)> {
+        let count = match self {
+            Self::Fixed(p) => p.len(),
+            Self::Repeated(_, n) => n,
+            Self::Fields(f) => f.len(),
+        };
+        (0..count).map(move |i| match self {
+            Self::Fixed(p) => (p[i].name.text.as_str(), p[i].ty),
+            Self::Repeated(p, _) => (p.name.text.as_str(), p.ty),
+            Self::Fields(f) => (f[i].name.text.as_str(), f[i].ty),
+        })
+    }
+}
+
 fn arity(span: Span, expected: usize, actual: usize) -> Result<()> {
     if actual == expected {
         Ok(())
@@ -171,12 +196,10 @@ impl Checker<'_> {
                     return Err(span.error(format!("'{name}' is not callable")));
                 }
                 if let Some(f) = self.module.functions.get(name) {
-                    let expanded;
                     let params = if f.variadic {
-                        expanded = vec![f.params[0].clone(); args.len()];
-                        &expanded
+                        Parameters::Repeated(&f.params[0], args.len())
                     } else {
-                        &f.params
+                        Parameters::Fixed(&f.params)
                     };
                     let mut seed = Substitution::new();
                     if types.is_empty()
@@ -290,25 +313,15 @@ impl Checker<'_> {
         if data.kind == Kind::Enum {
             return Err(span.error("use an enum case to construct an enum"));
         }
-        let fields;
         let params = if let Some(f) = data.constructor() {
             self.access(data, &f.meta, span)?;
-            &f.params
+            Parameters::Fixed(&f.params)
         } else if data.meta.external {
             return Err(span.error("external type has no declared initializer"));
+        } else if data.kind == Kind::Struct {
+            Parameters::Fields(&data.fields)
         } else {
-            fields = if data.kind == Kind::Struct {
-                data.fields
-                    .iter()
-                    .map(|f| Param {
-                        name: f.name.clone(),
-                        ty: f.ty,
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            &fields
+            Parameters::Fixed(&[])
         };
         let mut seed = Substitution::new();
         if types.is_empty()
@@ -337,39 +350,44 @@ impl Checker<'_> {
         &self,
         generics: &[Ty],
         types: Vec<Ty>,
-        params: &[Param],
+        params: Parameters<'_>,
         args: &[Argument],
         span: Span,
         mut subst: Substitution,
     ) -> Result<(Substitution, Vec<Expr>)> {
-        arity(span, params.len(), args.len())?;
+        arity(span, params.iter().len(), args.len())?;
         if !types.is_empty() {
             if types.len() != generics.len() {
                 return Err(span.error("wrong number of type arguments"));
             }
             subst.extend(generics.iter().cloned().zip(types));
         }
+        if generics.iter().all(|n| subst.contains_key(n)) {
+            let values = params
+                .iter()
+                .zip(args)
+                .map(|((name, ty), arg)| {
+                    self.check_label(arg, name)?;
+                    self.expected(&arg.value, &self.module.tcx.substitute(ty, &subst))
+                })
+                .collect::<Result<_>>()?;
+            return Ok((subst, values));
+        }
         // Cache arguments checked for inference. Rechecking nested generic calls
         // from scratch at each level would cost exponential time.
         let mut cached = vec![None; args.len()];
-        for (index, (param, arg)) in params.iter().zip(args).enumerate() {
-            if let Some(label) = &arg.label
-                && self.module.symbols[label.symbol] != param.name.text
-            {
-                return Err(label
-                    .span
-                    .error(format!("expected argument label '{}'", param.name.text)));
-            }
+        for (index, ((name, ty), arg)) in params.iter().zip(args).enumerate() {
+            self.check_label(arg, name)?;
             if !matches!(self.tree.exprs[arg.value].kind, E::Null)
                 && generics
                     .iter()
-                    .any(|n| !subst.contains_key(n) && self.module.tcx.contains(param.ty, *n))
+                    .any(|n| !subst.contains_key(n) && self.module.tcx.contains(ty, *n))
             {
                 let actual = self.expr(&arg.value, None)?;
                 if actual.ty == Ty::UNIT {
                     return Err(actual.span.error("cannot infer a type argument from Unit"));
                 }
-                infer(self.module, &param.ty, &actual.ty, &mut subst);
+                infer(self.module, &ty, &actual.ty, &mut subst);
                 cached[index] = Some(actual);
             }
         }
@@ -385,8 +403,8 @@ impl Checker<'_> {
             .iter()
             .zip(args)
             .zip(cached)
-            .map(|((param, arg), actual)| {
-                let expected = self.module.tcx.substitute(param.ty, &subst);
+            .map(|(((_, ty), arg), actual)| {
+                let expected = self.module.tcx.substitute(ty, &subst);
                 if let Some(value) = actual {
                     self.coerce(value, &expected)
                 } else {
@@ -395,6 +413,17 @@ impl Checker<'_> {
             })
             .collect::<Result<_>>()?;
         Ok((subst, values))
+    }
+
+    fn check_label(&self, arg: &Argument, name: &str) -> Result<()> {
+        if let Some(label) = &arg.label
+            && &self.module.symbols[label.symbol] != name
+        {
+            return Err(label
+                .span
+                .error(format!("expected argument label '{name}'")));
+        }
+        Ok(())
     }
 
     pub fn arguments(
@@ -408,13 +437,7 @@ impl Checker<'_> {
         args.iter()
             .zip(params)
             .map(|(arg, param)| {
-                if let Some(label) = &arg.label
-                    && self.module.symbols[label.symbol] != param.name.text
-                {
-                    return Err(label
-                        .span
-                        .error(format!("expected argument label '{}'", param.name.text)));
-                }
+                self.check_label(arg, &param.name.text)?;
                 self.expected(&arg.value, &self.module.tcx.substitute(param.ty, subst))
             })
             .collect()

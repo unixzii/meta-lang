@@ -127,7 +127,12 @@ fn distinct_generic_arguments_cannot_be_conflated() {
 
 #[test]
 fn type_parameters_are_scoped_and_instances_are_canonical() {
-    let module=check("struct A<T> { let value: T } struct B<T> { let value: T } func f(a: A<Int32>, b: A<Int32>) {}").unwrap();
+    let module = check(
+        "struct A<T> { let value: T }
+         struct B<T> { let value: T }
+         func f(a: A<Int32>, b: A<Int32>) {}",
+    )
+    .unwrap();
     let a = module.types["A"].type_params[0];
     let b = module.types["B"].type_params[0];
     assert_ne!(a, b);
@@ -140,4 +145,22 @@ fn type_parameters_are_scoped_and_instances_are_canonical() {
         params[0].ty
     );
     assert_eq!(module.describe(params[0].ty), "A<Int32>");
+}
+
+#[test]
+fn larger_type_argument_lists_keep_order_during_substitution() {
+    let module = check(
+        "struct Triple<A, B, C> { let a: A let b: B let c: C }
+         func build() -> Triple<Int32, String, Bool> {
+             let value = Triple(a: 1, b: \"x\", c: true)
+             return value
+         }",
+    )
+    .unwrap();
+    let ty = module.functions["build"].result;
+    assert_eq!(module.describe(ty), "Triple<Int32, String, Bool>");
+    assert_eq!(
+        &*module.args(ty),
+        &[meta_ir::Ty::I32, meta_ir::Ty::TEXT, meta_ir::Ty::BOOL]
+    );
 }

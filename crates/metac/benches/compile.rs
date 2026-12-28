@@ -79,6 +79,20 @@ fn measure(path: &Path, backend: &dyn meta_backend::Backend, case: &str) {
 }
 
 fn main() {
+    use meta_ir as ir;
+    use meta_syntax::{Span, ast};
+    use std::mem::size_of;
+    println!(
+        "Bytes: Span {} Ident {} AST Expr {} Stmt {} TyId {} IR Expr {} Stmt {}",
+        size_of::<Span>(),
+        size_of::<ast::Ident>(),
+        size_of::<ast::Expr>(),
+        size_of::<ast::Stmt>(),
+        size_of::<ir::TyId>(),
+        size_of::<ir::Expr>(),
+        size_of::<ir::Stmt>()
+    );
+
     for (case, generic) in [("control", false), ("generic", true)] {
         let project = project(generic);
         for backend in metac::backends() {

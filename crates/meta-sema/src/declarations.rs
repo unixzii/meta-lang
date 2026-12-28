@@ -83,16 +83,18 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
     };
     let mut names = BTreeSet::new();
     for item in items {
-        let name = &item.name.spelling(&module.symbols);
-        if builtin(&name.text) || !names.insert(item.name.symbol) {
-            return Err(name
+        let text = &module.symbols[item.name.symbol];
+        if builtin(text) || !names.insert(item.name.symbol) {
+            return Err(item
+                .name
                 .span
-                .error(format!("duplicate or reserved declaration '{}'", name.text)));
+                .error(format!("duplicate or reserved declaration '{text}'")));
         }
         if matches!(item.kind, ItemKind::Function(_)) {
             continue;
         }
-        let meta = metadata(&item.modifiers, name, target, None)?;
+        let name = item.name.spelling(&module.symbols);
+        let meta = metadata(&item.modifiers, &name, target, None)?;
         let mut cases = Vec::new();
         let kind = match &item.kind {
             ItemKind::Enum(values) => {
@@ -138,7 +140,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                 initializers: ExprPool::default(),
                 ty: module.tcx.named(def, type_params.as_slice()),
                 type_params,
-                name: name.clone(),
+                name,
                 meta,
                 kind,
                 base: None,
@@ -276,12 +278,8 @@ fn signature(
     owner: Option<&Nominal>,
     target: &str,
 ) -> Result<Function> {
-    let meta = metadata(
-        &item.modifiers,
-        &item.name.spelling(&module.symbols),
-        target,
-        owner.map(|t| &t.meta),
-    )?;
+    let name = item.name.spelling(&module.symbols);
+    let meta = metadata(&item.modifiers, &name, target, owner.map(|t| &t.meta))?;
     let span = item.name.span;
     let generics = generic_params(&item.generics, module)?;
     if !generics.is_empty() && owner.is_some() {
@@ -320,7 +318,7 @@ fn signature(
         .map(|p| module.tcx.param(DefId(item.name.symbol), p.name.symbol))
         .collect();
     let type_params = owner.map_or(own_params.as_slice(), |t| &t.type_params);
-    let mut params = Vec::new();
+    let mut params = Vec::with_capacity(decl.params.len());
     let mut names = BTreeSet::new();
     for param in &decl.params {
         check_name(&param.name, &module.symbols)?;
@@ -373,7 +371,7 @@ fn signature(
         },
     };
     Ok(Function {
-        name: item.name.spelling(&module.symbols),
+        name,
         id: id.into(),
         pool: ExprPool::default(),
         meta,

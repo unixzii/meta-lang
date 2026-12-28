@@ -173,8 +173,11 @@ fn reserved(name: &str) -> bool {
 }
 
 fn local(name: &str) -> String {
+    escaped(name).into_owned()
+}
+fn escaped(name: &str) -> std::borrow::Cow<'_, str> {
     if reserved(name) {
-        format!("${}", name)
+        format!("${}", name).into()
     } else {
         name.into()
     }

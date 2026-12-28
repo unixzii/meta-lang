@@ -34,9 +34,45 @@ pub struct TypeParamId {
     pub name: Symbol,
 }
 
+/// Keep the common zero-, one- and two-argument shapes allocation-free.
+/// Longer lists share immutable storage with the canonical key.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct TypeArgs(Args);
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+enum Args {
+    Empty,
+    One([Ty; 1]),
+    Two([Ty; 2]),
+    Many(Rc<[Ty]>),
+}
+
+impl TypeArgs {
+    fn new(args: &[Ty]) -> Self {
+        Self(match args {
+            [] => Args::Empty,
+            [a] => Args::One([*a]),
+            [a, b] => Args::Two([*a, *b]),
+            _ => Args::Many(args.into()),
+        })
+    }
+}
+
+impl std::ops::Deref for TypeArgs {
+    type Target = [Ty];
+    fn deref(&self) -> &[Ty] {
+        match &self.0 {
+            Args::Empty => &[],
+            Args::One(a) => a,
+            Args::Two(a) => a,
+            Args::Many(a) => a,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Key {
-    Named(DefId, Rc<[Ty]>),
+    Named(DefId, TypeArgs),
     Param(TypeParamId),
     Optional(Ty),
     Result(Ty, Ty),
@@ -51,7 +87,7 @@ pub enum TyKind<'a> {
     I32,
     F64,
     Text,
-    Named(&'a str, Rc<[Ty]>),
+    Named(&'a str, TypeArgs),
     Param(&'a str),
     Optional(Ty),
     Result(Ty, Ty),
@@ -83,8 +119,8 @@ impl TypeContext {
         self.0.borrow().keys[(ty.0 - Ty::FIRST_COMPOUND) as usize].clone()
     }
 
-    pub fn named(&self, def: DefId, args: impl Into<Rc<[Ty]>>) -> Ty {
-        self.intern(Key::Named(def, args.into()))
+    pub fn named(&self, def: DefId, args: impl AsRef<[Ty]>) -> Ty {
+        self.intern(Key::Named(def, TypeArgs::new(args.as_ref())))
     }
 
     pub fn param(&self, owner: DefId, name: Symbol) -> Ty {
@@ -132,12 +168,12 @@ impl TypeContext {
         let sub = |arg| self.substitute(arg, subst);
         match self.key(ty) {
             Key::Param(_) => subst.get(&ty).copied().unwrap_or(ty),
-            Key::Named(def, args) => {
-                if args.is_empty() {
-                    return ty;
-                }
-                self.named(def, args.iter().copied().map(sub).collect::<Rc<[_]>>())
-            }
+            Key::Named(def, args) => match &*args {
+                [] => ty,
+                [a] => self.named(def, [sub(*a)]),
+                [a, b] => self.named(def, [sub(*a), sub(*b)]),
+                _ => self.named(def, args.iter().copied().map(sub).collect::<Vec<_>>()),
+            },
             Key::Optional(inner) => self.optional(sub(inner)),
             Key::Result(a, b) => self.result(sub(a), sub(b)),
         }
@@ -174,12 +210,12 @@ impl Module {
         }
     }
 
-    pub fn args(&self, ty: Ty) -> Rc<[Ty]> {
+    pub fn args(&self, ty: Ty) -> TypeArgs {
         match self.kind(ty) {
             TyKind::Named(_, args) => args,
-            TyKind::Optional(inner) => Rc::from([inner]),
-            TyKind::Result(a, b) => Rc::from([a, b]),
-            _ => Rc::from([]),
+            TyKind::Optional(inner) => TypeArgs::new(&[inner]),
+            TyKind::Result(a, b) => TypeArgs::new(&[a, b]),
+            _ => TypeArgs::new(&[]),
         }
     }
 

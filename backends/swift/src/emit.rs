@@ -1,6 +1,6 @@
 use super::*;
 
-impl Generator<'_> {
+impl<'a> Generator<'a> {
     pub fn emit(&mut self) -> String {
         let mut w = Writer::new(4);
         for data in self.module.types.values().filter(|d| !d.meta.external) {
@@ -19,7 +19,7 @@ impl Generator<'_> {
                     } else {
                         conformances.join(", ")
                     };
-                    w.open(format!(
+                    w.open_fmt(format_args!(
                         "{prefix}protocol {name}{}: {parents}",
                         generic_list(&primary)
                     ));
@@ -29,13 +29,13 @@ impl Generator<'_> {
                         .all(|t| self.module.args(*t).is_empty())
                     {
                         for ty in &primary {
-                            w.line(format!("associatedtype {ty}"));
+                            w.line_fmt(format_args!("associatedtype {ty}"));
                         }
                     }
                     self.aliases = data.generics.iter().cloned().zip(primary).collect();
                     for field in &data.fields {
                         let accessors = if field.mutable { "get set" } else { "get" };
-                        w.line(format!(
+                        w.line_fmt(format_args!(
                             "var {}: {} {{ {accessors} }}",
                             ident(&field.name.text),
                             self.ty(&field.ty)
@@ -47,9 +47,9 @@ impl Generator<'_> {
                     self.aliases.clear();
                 }
                 Kind::Enum => {
-                    w.open(format!("{prefix}enum {name}"));
+                    w.open_fmt(format_args!("{prefix}enum {name}"));
                     for n in &data.cases {
-                        w.line(format!("case {}", ident(n)));
+                        w.line_fmt(format_args!("case {}", ident(n)));
                     }
                 }
                 Kind::Class | Kind::Struct => {
@@ -68,7 +68,7 @@ impl Generator<'_> {
                     } else {
                         format!(": {}", parents.join(", "))
                     };
-                    w.open(format!(
+                    w.open_fmt(format_args!(
                         "{prefix}{keyword} {name}{}{inheritance}",
                         generics(&data.generics)
                     ));
@@ -81,7 +81,7 @@ impl Generator<'_> {
                             .zip(self.module.args(interface).iter())
                         {
                             if defined.insert(associated.clone()) {
-                                w.line(format!(
+                                w.line_fmt(format_args!(
                                     "{prefix}typealias {associated} = {}",
                                     self.ty(concrete)
                                 ));
@@ -90,7 +90,7 @@ impl Generator<'_> {
                     }
                     for field in &data.fields {
                         let keyword = if field.mutable { "var" } else { "let" };
-                        w.line(format!(
+                        w.line_fmt(format_args!(
                             "{}{keyword} {}: {}",
                             access(&field.meta),
                             ident(&field.name.text),
@@ -151,7 +151,7 @@ impl Generator<'_> {
             _ => "",
         };
         let visibility = access(init.map_or(&data.meta, |f| &f.meta));
-        w.open(format!("{visibility}{override_init}init({params})"));
+        w.open_fmt(format_args!("{visibility}{override_init}init({params})"));
         for field in &data.fields {
             let name = ident(&field.name.text);
             let value = field
@@ -159,11 +159,11 @@ impl Generator<'_> {
                 .as_ref()
                 .map(|v| self.expr(&data.initializers, v))
                 .unwrap_or_else(|| name.clone());
-            w.line(format!("self.{name} = {value}"));
+            w.line_fmt(format_args!("self.{name} = {value}"));
         }
         if let Some(f) = init {
             if let (Some(args), Some(base)) = (&f.super_args, parent) {
-                w.line(format!(
+                w.line_fmt(format_args!(
                     "super.init({})",
                     self.arguments(&data.initializers, args, &self.labels(base))
                 ));
@@ -174,20 +174,19 @@ impl Generator<'_> {
     }
 
     fn params(&mut self, f: &Function) -> String {
-        f.params
-            .iter()
-            .zip(self.labels(f))
-            .map(|(p, label)| {
-                let name = ident(&p.name.text);
-                let prefix = if label == p.name.text {
-                    String::new()
-                } else {
-                    format!("{} ", ident(&label))
-                };
-                format!("{prefix}{name}: {}", self.ty(&p.ty))
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
+        use std::fmt::Write;
+        let mut out = String::with_capacity(20 * f.params.len());
+        let labels = self.labels(f);
+        for (i, (p, label)) in f.params.iter().zip(labels).enumerate() {
+            if i != 0 {
+                out.push_str(", ");
+            }
+            if label != p.name.text {
+                write!(out, "{} ", escaped(&label)).unwrap();
+            }
+            write!(out, "{}: {}", escaped(&p.name.text), self.ty(&p.ty)).unwrap();
+        }
+        out
     }
 
     fn signature(&mut self, f: &Function, protocol: bool) -> String {
@@ -234,17 +233,17 @@ impl Generator<'_> {
                     value,
                 } => {
                     let keyword = if *mutable { "var" } else { "let" };
-                    w.line(format!(
+                    w.line_fmt(format_args!(
                         "{keyword} {}: {} = {}",
-                        ident(&name.name(self.module)),
+                        escaped(&name.name(self.module)),
                         self.ty(ty),
-                        self.expr(pool, &pool.nodes[*value])
+                        self.operand(pool, &pool.nodes[*value])
                     ));
                 }
-                Stmt::Assign { target, value } => w.line(format!(
+                Stmt::Assign { target, value } => w.line_fmt(format_args!(
                     "{} = {}",
-                    self.expr(pool, &pool.nodes[*target]),
-                    self.expr(pool, &pool.nodes[*value])
+                    self.operand(pool, &pool.nodes[*target]),
+                    self.operand(pool, &pool.nodes[*value])
                 )),
                 Stmt::Expr(expr) => {
                     let discard = if pool.nodes[*expr].ty != Ty::UNIT {
@@ -252,12 +251,16 @@ impl Generator<'_> {
                     } else {
                         ""
                     };
-                    w.line(format!("{discard}{}", self.expr(pool, &pool.nodes[*expr])));
+                    w.line_fmt(format_args!(
+                        "{discard}{}",
+                        self.operand(pool, &pool.nodes[*expr])
+                    ));
                 }
                 Stmt::Return(None) => w.line("return"),
-                Stmt::Return(Some(expr)) => {
-                    w.line(format!("return {}", self.expr(pool, &pool.nodes[*expr])))
-                }
+                Stmt::Return(Some(expr)) => w.line_fmt(format_args!(
+                    "return {}",
+                    self.operand(pool, &pool.nodes[*expr])
+                )),
                 Stmt::If {
                     binding,
                     condition,
@@ -268,9 +271,9 @@ impl Generator<'_> {
                         .as_ref()
                         .map(|n| format!("let {} = ", ident(n)))
                         .unwrap_or_default();
-                    w.open(format!(
+                    w.open_fmt(format_args!(
                         "if {prefix}{}",
-                        self.expr(pool, &pool.nodes[*condition])
+                        self.operand(pool, &pool.nodes[*condition])
                     ));
                     self.block(pool, yes, w);
                     if !no.is_empty() {
@@ -280,15 +283,18 @@ impl Generator<'_> {
                     w.close();
                 }
                 Stmt::While(condition, block) => {
-                    w.open(format!(
+                    w.open_fmt(format_args!(
                         "while {}",
-                        self.expr(pool, &pool.nodes[*condition])
+                        self.operand(pool, &pool.nodes[*condition])
                     ));
                     self.block(pool, block, w);
                     w.close();
                 }
                 Stmt::Switch(value, arms) => {
-                    w.open(format!("switch {}", self.expr(pool, &pool.nodes[*value])));
+                    w.open_fmt(format_args!(
+                        "switch {}",
+                        self.operand(pool, &pool.nodes[*value])
+                    ));
                     for arm in arms {
                         let bind = arm
                             .binding

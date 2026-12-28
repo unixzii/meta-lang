@@ -88,8 +88,9 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
             }
             module.tcx.result(args[0], args[1])
         }
-        _ if let Some(&param) = param => param,
-        _ => module.tcx.named(DefId(syntax.name.symbol), args),
+        _ => param
+            .copied()
+            .unwrap_or_else(|| module.tcx.named(DefId(syntax.name.symbol), args)),
     };
     if syntax.optional && ty == Ty::UNIT {
         return Err(span.error("Unit cannot be nullable"));

@@ -1,9 +1,19 @@
 use super::*;
 
-impl Generator<'_> {
+impl<'a> Generator<'a> {
+    /// Most leaf references can point straight into the session's symbol table.
+    pub fn operand(&mut self, pool: &ExprPool, expr: &Expr) -> std::borrow::Cow<'a, str> {
+        match expr.node {
+            Node::Local(LocalId::User(name)) => escaped(&self.module.symbols[name]),
+            Node::Bool(true) => "true".into(),
+            Node::Bool(false) => "false".into(),
+            _ => self.expr(pool, expr).into(),
+        }
+    }
+
     pub fn args(&mut self, pool: &ExprPool, args: &[Expr]) -> String {
         args.iter()
-            .map(|a| self.expr(pool, a))
+            .map(|a| self.operand(pool, a))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -30,7 +40,7 @@ impl Generator<'_> {
                     .unwrap();
                 format!(
                     "{}.{}",
-                    self.expr(pool, &pool.nodes[*receiver]),
+                    self.operand(pool, &pool.nodes[*receiver]),
                     member(&field.meta, &self.module.symbols[*name])
                 )
             }
@@ -66,9 +76,9 @@ impl Generator<'_> {
                 }
             }
             Node::Binary(op, lhs, rhs) => {
-                let l = self.expr(pool, &pool.nodes[*lhs]);
-                let r = self.expr(pool, &pool.nodes[*rhs]);
-                self.binary(*op, &pool.nodes[*lhs].ty, l, r)
+                let l = self.operand(pool, &pool.nodes[*lhs]);
+                let r = self.operand(pool, &pool.nodes[*rhs]);
+                self.binary(*op, &pool.nodes[*lhs].ty, &l, &r)
             }
             Node::Scope(bindings, body) => {
                 let args = bindings
@@ -89,7 +99,7 @@ impl Generator<'_> {
         }
     }
 
-    fn binary(&mut self, op: Binary, ty: &Ty, l: String, r: String) -> String {
+    fn binary(&mut self, op: Binary, ty: &Ty, l: &str, r: &str) -> String {
         use Binary::*;
         let token = operator(op);
         match op {

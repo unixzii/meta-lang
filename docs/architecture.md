@@ -22,6 +22,39 @@ meta-backend   shared source writer and binding validation helpers
     +--- meta-swift         Swift source
 ```
 
+## Storage and identity
+
+`meta-core` supplies typed indices, dense arenas, symbols and diagnostics.
+A compilation unit owns one interner. Tokens point into source bytes and
+the lexer stores decoded string literals separately. The parser interns
+identifiers across all imports. An identifier contains a symbol and a span.
+A source file must fit in 32-bit byte offsets. Diagnostics still compute
+columns in Unicode scalars. IDs are local to their owner and never serialized.
+
+A top-level declaration owns its syntax tree, including nested methods.
+An arena can store individual nodes or contiguous lists. A list is committed
+after its children so nested calls never interleave their arguments. Once
+signatures are known, checking consumes declarations one at a time. Discard
+the declaration's arenas immediately after lowering its bodies.
+
+A symbol identifies a spelling. A top-level definition is unique by symbol
+in the current namespace. A type parameter is identified by its definition
+and symbol. The type context interns structural keys, including nested
+arguments, and substitutions map canonical type IDs to type IDs. Type
+arguments of arity zero through two fit inline. Longer lists share storage.
+Use `Module::kind` to inspect a type and `Module::describe` in diagnostics.
+
+Every function has an expression pool. Fields and super arguments use the
+declaring type's initializer pool. The inline pass traverses only bodies
+with inline calls. It remaps template and caller IDs into a new pool before
+replacing the old one. Mutable statement blocks retain ordinary vectors.
+Ordered declaration maps and retained public names make emission independent
+of interning order. Swift caches type spellings only outside protocol alias
+scopes.
+
+Run `cargo xtask bench` to measure wall time, node sizes and output
+fingerprints. See [Contributing](../CONTRIBUTING.md) for workload details.
+
 ## Front end
 
 Source locations are half-open UTF-8 byte spans in a source table. Diagnostics
@@ -107,3 +140,6 @@ truncation. This avoids relying on either generated backend as a reference.
 Host tests also assert type-level read-only access in TypeScript, native
 callbacks across a Swift module boundary, Unicode key distinctions, and
 preserved alias identity.
+
+See the [compiler storage benchmarks](compiler-performance.md) for the
+measured node sizes, compilation times, heap usage and methodology.

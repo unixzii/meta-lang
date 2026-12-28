@@ -71,6 +71,7 @@ impl Backend for Swift {
         let mut generator = Generator {
             module,
             aliases: BTreeMap::new(),
+            type_names: BTreeMap::new(),
             features: Features::default(),
         };
         let body = generator.emit();
@@ -133,6 +134,7 @@ struct Features {
 struct Generator<'a> {
     module: &'a Module,
     aliases: BTreeMap<String, String>,
+    type_names: BTreeMap<Ty, std::rc::Rc<str>>,
     features: Features,
 }
 
@@ -152,7 +154,19 @@ impl Generator<'_> {
         ident(raw.split_once('.').map_or(raw, |(_, name)| name))
     }
 
-    fn ty(&mut self, ty: &Ty) -> String {
+    fn ty(&mut self, ty: &Ty) -> std::rc::Rc<str> {
+        // Associated type aliases are local to the current protocol declaration.
+        if !self.aliases.is_empty() {
+            return self.render_type(ty).into();
+        }
+        if let Some(name) = self.type_names.get(ty) {
+            return name.clone();
+        }
+        let name = self.render_type(ty).into();
+        self.type_names.entry(*ty).or_insert(name).clone()
+    }
+
+    fn render_type(&mut self, ty: &Ty) -> String {
         match self.module.kind(*ty) {
             TyKind::Unit => "Void".into(),
             TyKind::Bool => "Bool".into(),
@@ -165,7 +179,10 @@ impl Generator<'_> {
                 } else {
                     ""
                 };
-                let types = args.iter().map(|a| self.ty(a)).collect::<Vec<_>>();
+                let types = args
+                    .iter()
+                    .map(|a| self.ty(a).to_string())
+                    .collect::<Vec<_>>();
                 format!("{prefix}{}{}", self.type_name(n), generic_list(&types))
             }
             TyKind::Param(n) => self.aliases.get(n).cloned().unwrap_or_else(|| ident(n)),

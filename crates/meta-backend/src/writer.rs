@@ -1,4 +1,6 @@
 //! Tiny indentation-aware source writer. No external formatter is required.
+use std::fmt::{Arguments, Write};
+
 pub struct Writer {
     text: String,
     indent: usize,
@@ -25,6 +27,19 @@ impl Writer {
         }
     }
 
+    /// Write a single generated line directly into the output buffer.
+    pub fn line_fmt(&mut self, args: Arguments<'_>) {
+        self.text
+            .extend(std::iter::repeat_n(' ', self.indent * self.step));
+        self.text.write_fmt(args).unwrap();
+        self.text.push('\n');
+    }
+
+    pub fn open_fmt(&mut self, header: Arguments<'_>) {
+        self.line_fmt(format_args!("{header} {{"));
+        self.indent += 1;
+    }
+
     pub fn blank(&mut self) {
         if !self.text.is_empty() && !self.text.ends_with("\n\n") {
             self.text.push('\n');
@@ -32,8 +47,7 @@ impl Writer {
     }
 
     pub fn open(&mut self, header: impl AsRef<str>) {
-        self.line(format!("{} {{", header.as_ref()));
-        self.indent += 1;
+        self.open_fmt(format_args!("{}", header.as_ref()));
     }
 
     pub fn close(&mut self) {
@@ -43,7 +57,7 @@ impl Writer {
 
     pub fn branch(&mut self, header: &str) {
         self.indent -= 1;
-        self.open(format!("}} {header}"));
+        self.open_fmt(format_args!("}} {header}"));
     }
 
     pub fn indent(&mut self) {
@@ -53,8 +67,10 @@ impl Writer {
         self.indent -= 1;
     }
 
-    pub fn finish(self) -> String {
+    pub fn finish(mut self) -> String {
         debug_assert_eq!(self.indent, 0);
-        format!("{}\n", self.text.trim_end())
+        self.text.truncate(self.text.trim_end().len());
+        self.text.push('\n');
+        self.text
     }
 }

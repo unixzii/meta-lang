@@ -3,12 +3,12 @@ use super::*;
 fn params(f: &Function) -> String {
     f.params
         .iter()
-        .map(|p| local(&p.name.text))
+        .map(|p| escaped(&p.name.text))
         .collect::<Vec<_>>()
         .join(", ")
 }
 
-impl Generator<'_> {
+impl<'a> Generator<'a> {
     pub fn emit(&mut self) -> String {
         let mut w = Writer::new(2);
         for data in self
@@ -26,7 +26,7 @@ impl Generator<'_> {
                     .map(|c| format!("{c}: {}", quote(c)))
                     .collect::<Vec<_>>()
                     .join(", ");
-                w.line(format!(
+                w.line_fmt(format_args!(
                     "{prefix}const {name} = Object.freeze({{ {cases} }});"
                 ));
                 w.blank();
@@ -37,7 +37,7 @@ impl Generator<'_> {
                 .as_ref()
                 .map(|b| format!(" extends {}", self.type_name(b)))
                 .unwrap_or_default();
-            w.open(format!("{prefix}class {name}{base}"));
+            w.open_fmt(format_args!("{prefix}class {name}{base}"));
             if data.kind == Kind::Struct {
                 let params = data
                     .fields
@@ -45,31 +45,34 @@ impl Generator<'_> {
                     .map(|p| local(&p.name.text))
                     .collect::<Vec<_>>()
                     .join(", ");
-                w.open(format!("constructor({params})"));
+                w.open_fmt(format_args!("constructor({params})"));
                 for field in &data.fields {
                     let n = &field.name.text;
                     let value = self.checked(&field.ty, local(n), data.meta.exported);
-                    w.line(format!("this.{n} = {value};"));
+                    w.line_fmt(format_args!("this.{n} = {value};"));
                 }
                 w.line("Object.freeze(this);");
             } else {
                 for field in &data.fields {
-                    w.line(format!("{};", member(&field.meta, &field.name.text)));
+                    w.line_fmt(format_args!("{};", member(&field.meta, &field.name.text)));
                 }
                 let init = data.constructor();
-                w.open(format!(
+                w.open_fmt(format_args!(
                     "constructor({})",
                     init.map(params).unwrap_or_default()
                 ));
                 if let Some(f) = init {
                     self.check_params(f, &mut w);
                     if let Some(args) = &f.super_args {
-                        w.line(format!("super({});", self.args(&data.initializers, args)));
+                        w.line_fmt(format_args!(
+                            "super({});",
+                            self.args(&data.initializers, args)
+                        ));
                     }
                 }
                 for field in &data.fields {
                     let value = self.expr(&data.initializers, field.initial.as_ref().unwrap());
-                    w.line(format!(
+                    w.line_fmt(format_args!(
                         "this.{} = {value};",
                         member(&field.meta, &field.name.text)
                     ));
@@ -85,7 +88,7 @@ impl Generator<'_> {
                 .filter(|f| f.emitted() && !f.is_init())
             {
                 w.blank();
-                w.open(format!("{}({})", self.method(f), params(f)));
+                w.open_fmt(format_args!("{}({})", self.method(f), params(f)));
                 self.check_params(f, &mut w);
                 self.block(&f.pool, &f.body, &mut w);
                 w.close();
@@ -94,7 +97,7 @@ impl Generator<'_> {
             w.blank();
         }
         for f in self.module.functions.values().filter(|f| f.emitted()) {
-            w.open(format!(
+            w.open_fmt(format_args!(
                 "{}function {}({})",
                 export(&f.meta),
                 f.id.name,
@@ -116,7 +119,7 @@ impl Generator<'_> {
             let n = local(&p.name.text);
             let checked = self.checked(&p.ty, n.clone(), true);
             if n != checked {
-                w.line(format!("{n} = {checked};"));
+                w.line_fmt(format_args!("{n} = {checked};"));
             }
         }
     }
@@ -164,36 +167,39 @@ impl Generator<'_> {
                     ..
                 } => {
                     let keyword = if *mutable { "let" } else { "const" };
-                    w.line(format!(
+                    w.line_fmt(format_args!(
                         "{keyword} {} = {};",
-                        local(&name.name(self.module)),
-                        self.expr(pool, &pool.nodes[*value])
+                        escaped(&name.name(self.module)),
+                        self.operand(pool, &pool.nodes[*value])
                     ));
                 }
-                Stmt::Assign { target, value } => w.line(format!(
+                Stmt::Assign { target, value } => w.line_fmt(format_args!(
                     "{} = {};",
-                    self.expr(pool, &pool.nodes[*target]),
-                    self.expr(pool, &pool.nodes[*value])
+                    self.operand(pool, &pool.nodes[*target]),
+                    self.operand(pool, &pool.nodes[*value])
                 )),
-                Stmt::Expr(expr) => w.line(format!("{};", self.expr(pool, &pool.nodes[*expr]))),
-                Stmt::Return(None) => w.line("return;"),
-                Stmt::Return(Some(value)) => {
-                    w.line(format!("return {};", self.expr(pool, &pool.nodes[*value])))
+                Stmt::Expr(expr) => {
+                    w.line_fmt(format_args!("{};", self.operand(pool, &pool.nodes[*expr])))
                 }
+                Stmt::Return(None) => w.line("return;"),
+                Stmt::Return(Some(value)) => w.line_fmt(format_args!(
+                    "return {};",
+                    self.operand(pool, &pool.nodes[*value])
+                )),
                 Stmt::If {
                     binding,
                     condition,
                     yes,
                     no,
                 } => {
-                    let expr = self.expr(pool, &pool.nodes[*condition]);
+                    let expr = self.operand(pool, &pool.nodes[*condition]);
                     if let Some(n) = binding {
                         let tmp = self.temp();
-                        w.line(format!("const {tmp} = {expr};"));
-                        w.open(format!("if ({tmp} !== null)"));
-                        w.line(format!("const {} = {tmp};", local(n)));
+                        w.line_fmt(format_args!("const {tmp} = {expr};"));
+                        w.open_fmt(format_args!("if ({tmp} !== null)"));
+                        w.line_fmt(format_args!("const {} = {tmp};", local(n)));
                     } else {
-                        w.open(format!("if ({expr})"));
+                        w.open_fmt(format_args!("if ({expr})"));
                     }
                     self.block(pool, yes, w);
                     if !no.is_empty() {
@@ -203,7 +209,10 @@ impl Generator<'_> {
                     w.close();
                 }
                 Stmt::While(expr, body) => {
-                    w.open(format!("while ({})", self.expr(pool, &pool.nodes[*expr])));
+                    w.open_fmt(format_args!(
+                        "while ({})",
+                        self.operand(pool, &pool.nodes[*expr])
+                    ));
                     self.block(pool, body, w);
                     w.close();
                 }
@@ -215,11 +224,11 @@ impl Generator<'_> {
                         } else {
                             ""
                         };
-                    w.line(format!(
+                    w.line_fmt(format_args!(
                         "const {tmp} = {};",
-                        self.expr(pool, &pool.nodes[*value])
+                        self.operand(pool, &pool.nodes[*value])
                     ));
-                    w.open(format!("switch ({tmp}{tag})"));
+                    w.open_fmt(format_args!("switch ({tmp}{tag})"));
                     for arm in arms {
                         let label = arm
                             .pattern
@@ -228,7 +237,7 @@ impl Generator<'_> {
                             .unwrap_or_else(|| "default:".into());
                         w.open(label);
                         if let Some(n) = &arm.binding {
-                            w.line(format!("const {} = {tmp}.value;", local(n)));
+                            w.line_fmt(format_args!("const {} = {tmp}.value;", local(n)));
                         }
                         self.block(pool, &arm.body, w);
                         if !matches!(arm.body.last(), Some(Stmt::Return(_) | Stmt::Continue)) {

@@ -70,6 +70,9 @@ pub fn validate_name(name: &Ident, meta: &Metadata, site: Site, arity: usize) ->
 }
 
 pub fn ident(name: &str) -> String {
+    escaped(name).into_owned()
+}
+pub fn escaped(name: &str) -> std::borrow::Cow<'_, str> {
     if matches!(
         name,
         "actor"
@@ -109,7 +112,7 @@ pub fn ident(name: &str) -> String {
             | "Any"
             | "Type"
     ) {
-        format!("\x60{name}\x60")
+        format!("\x60{name}\x60").into()
     } else {
         name.into()
     }
