@@ -71,6 +71,7 @@ Host symbols are resolved by the host toolchain.
 - [A tour of Meta](docs/language-tour.md) walks you through building a word game.
 - [Enums and patterns](docs/language-tour.md#match-associated-values) covers
   generic cases, `Result`, guards and switch expressions.
+- [JSON documents](docs/json.md) shows how to read, build and encode JSON.
 - [Async functions and tasks](docs/language-tour.md#wait-for-a-score) shows how
   to start work and await its result. Swift async output requires Swift 6.2+
   and [caller isolation support](docs/bindings.md#async-bindings).

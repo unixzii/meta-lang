@@ -131,6 +131,31 @@ fn a_read_only_view_blocks_mutators_by_normal_lookup() {
 }
 
 #[test]
+fn json_only_accepts_typed_reads_and_explicit_builder_inputs() {
+    for (body, diagnostic) in [
+        ("func f(v: JSONValue) { v[0] = v }", "no operator '[]='"),
+        (
+            "func f(v: JSONValue) -> JSONValue { return v[true] }",
+            "no matching operator '[]'",
+        ),
+        (
+            "func f(a: JSONArrayBuilder) { a.add(null) }",
+            "no matching overload for 'add'",
+        ),
+        (
+            "func f(o: JSONObjectBuilder, s: String?) { o[\"s\"] = s }",
+            "no matching operator '[]='",
+        ),
+    ] {
+        let p = Project::new(&format!("import JSON\n{body}"));
+        for target in ["js", "swift"] {
+            let error = p.compile(target).unwrap_err();
+            assert!(error.contains(diagnostic), "{target}: {error}");
+        }
+    }
+}
+
+#[test]
 fn check_and_failure_leave_output_untouched() {
     let p = Project::new("export func number() -> Int32 { return 1 }");
     assert!(

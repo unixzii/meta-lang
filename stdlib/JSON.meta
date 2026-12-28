@@ -1,0 +1,124 @@
+import Prelude
+
+// A missing path is distinct from a JSON null. Only builders accept writes.
+export enum JSONKind {
+    case object, array, string, number, boolean, nullValue, missing
+}
+
+export enum JSONError {
+    case invalidJSON, missingValue, nonFiniteNumber, encodingFailed
+}
+
+export interface JSONIterator<T> {
+    func hasNext() -> Bool
+    func next() -> T
+}
+
+export struct JSONMember {
+    let key: String
+    let value: JSONValue
+}
+
+export interface JSONMembers {
+    func iterator() -> JSONIterator<JSONMember>
+}
+
+@native("JSONValue")
+external class JSONValue {
+    let kind: JSONKind
+    let size: Int32?
+
+    @operator("[]")
+    func field(key: String) -> JSONValue
+    @operator("[]")
+    func element(index: Int32) -> JSONValue
+
+    let string: String?
+    let bool: Bool?
+    let int32: Int32?
+    let float64: Float64?
+
+    func iterator() -> JSONIterator<JSONValue>
+    func members() -> JSONMembers
+}
+
+// The Result overloads propagate the first failed child to the outer build.
+@native("JSONObjectBuilder")
+external class JSONObjectBuilder {
+    @operator("[]=")
+    func put(key: String, value: String)
+    @operator("[]=")
+    func put(key: String, value: Bool)
+    @operator("[]=")
+    func put(key: String, value: Int32)
+    @operator("[]=")
+    func put(key: String, value: Float64)
+
+    @operator("[]=")
+    #if js
+    @native("putValue")
+    #endif
+    func put(key: String, value: JSONValue)
+
+    @operator("[]=")
+    #if js
+    @native("putResult")
+    #endif
+    func put(key: String, value: Result<JSONValue, JSONError>)
+}
+
+@native("JSONArrayBuilder")
+external class JSONArrayBuilder {
+    func add(value: String)
+    func add(value: Bool)
+    func add(value: Int32)
+    func add(value: Float64)
+
+    #if js
+    @native("addValue")
+    #endif
+    func add(value: JSONValue)
+
+    #if js
+    @native("addResult")
+    #endif
+    func add(value: Result<JSONValue, JSONError>)
+}
+
+@native("parseJSON")
+external func parseJSON(text: String) -> Result<JSONValue, JSONError>
+
+@native("stringifyJSON")
+external func stringifyJSON(value: JSONValue) -> Result<String, JSONError>
+
+@native("jsonNull")
+external func jsonNull() -> JSONValue
+@native("jsonString")
+external func jsonString(value: String) -> JSONValue
+@native("jsonBool")
+external func jsonBool(value: Bool) -> JSONValue
+@native("jsonInt32")
+external func jsonInt32(value: Int32) -> JSONValue
+@native("jsonFloat64")
+external func jsonFloat64(value: Float64) -> Result<JSONValue, JSONError>
+
+@native("jsonObject")
+external func jsonObject(build: (JSONObjectBuilder) -> Unit) -> Result<JSONValue, JSONError>
+
+@native("jsonArray")
+external func jsonArray(build: (JSONArrayBuilder) -> Unit) -> Result<JSONValue, JSONError>
+
+func stringifyJSONResult(result: Result<JSONValue, JSONError>) -> Result<String, JSONError> {
+    return switch result {
+        case .ok(value): stringifyJSON(value)
+        case .err(error): .err(error)
+    }
+}
+
+export func stringifyJSONObject(build: (JSONObjectBuilder) -> Unit) -> Result<String, JSONError> {
+    return stringifyJSONResult(jsonObject(build))
+}
+
+export func stringifyJSONArray(build: (JSONArrayBuilder) -> Unit) -> Result<String, JSONError> {
+    return stringifyJSONResult(jsonArray(build))
+}

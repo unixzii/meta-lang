@@ -1,0 +1,91 @@
+import JSON
+
+export func names(text: String) -> Result<String, JSONError> {
+    switch parseJSON(text) {
+        case .err(error): return .err(error)
+        case .ok(root):
+            return stringifyJSONArray { names in
+                for user in root["users"] {
+                    names.add(user["name"])
+                }
+            }
+    }
+}
+
+export func checkPaths(root: JSONValue) -> Bool {
+    let users = root["users"]
+    let index = 0
+    let key = "0"
+    if (root[key].string ?? "") != "zero" || root[index].kind != JSONKind.missing { return false }
+    if users[key].kind != JSONKind.missing || users[-1].kind != JSONKind.missing { return false }
+    if users[2]["x"].kind != JSONKind.missing || users[index]["x"].kind != JSONKind.nullValue { return false }
+    if users[0]["x"]["name"].kind != JSONKind.missing || users[0]["name"].size != null { return false }
+    if (users.size ?? -1) != 2 || (users[0].size ?? -1) != 4 { return false }
+    if users[0]["id"].bool != null || users[0]["active"].int32 != null { return false }
+    if users[0]["active"].float64 != null || !(users[0]["active"].bool ?? false) { return false }
+    if (users[0]["id"].int32 ?? 0) != 1 || (users[0]["id"].float64 ?? 0.0) != 1.0 { return false }
+    if root["fraction"].int32 != null || root["large"].int32 != null { return false }
+    if (root["fraction"].float64 ?? 0.0) != 0.5 { return false }
+    if root.iterator().hasNext() || users.members().iterator().hasNext() { return false }
+
+    var total = 0
+    for user in users {
+        for member in user.members() {
+            if member.key == "id" { total += member.value.int32 ?? 0 }
+        }
+    }
+    return total == 42
+}
+
+export func rebuild(root: JSONValue) -> Result<String, JSONError> {
+    return stringifyJSONObject { obj in
+        obj["text"] = "first"
+        obj.put("text", "last")
+        obj["enabled"] = false
+        obj["count"] = 2
+        obj["ratio"] = 0.5
+        obj["child"] = root["users"][1]
+        obj["__proto__"] = jsonNull()
+        obj["items"] = jsonArray { array in
+            array.add("a\nb")
+            array.add(false)
+            array.add(42)
+            array.add(1.5)
+            array.add(jsonNull())
+            array.add(jsonObject { item in item["name"] = root["users"][0]["name"] })
+            array.add(jsonArray { inner in inner.add(root["0"]) })
+        }
+    }
+}
+
+export func nestedFailure(value: Float64) -> Result<String, JSONError> {
+    return stringifyJSONObject { obj in
+        obj["array"] = jsonArray { array in
+            array.add(value)
+            array.add(jsonNull()["missing"])
+        }
+        obj["array"] = jsonNull()
+    }
+}
+
+export func scalars() -> Result<String, JSONError> {
+    return stringifyJSONArray { array in
+        array.add(jsonString("Meta"))
+        array.add(jsonInt32(-1))
+        array.add(jsonBool(true))
+        array.add(jsonFloat64(0.25))
+    }
+}
+
+export func checkNumbers() -> Bool {
+    if case .ok(whole) = jsonFloat64(42.0) {
+        if (whole.int32 ?? 0) != 42 || whole.bool != null { return false }
+    } else {
+        return false
+    }
+    if case .ok(bounds) = parseJSON("[-2147483648,2147483647,-2147483649,2147483648]") {
+        return (bounds[0].int32 ?? 0) == -2147483648 && (bounds[1].int32 ?? 0) == 2147483647
+            && bounds[2].int32 == null && bounds[3].int32 == null
+    }
+    return false
+}
