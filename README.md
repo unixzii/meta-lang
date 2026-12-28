@@ -68,12 +68,13 @@ Host symbols are resolved by the host toolchain.
 
 ## Project guide
 
-- [A tour of Meta](docs/language-tour.md) walks you through building a word game.
+- [A tour of Meta](docs/language-tour.md) walks you through drawing a route
+  on a grid and running the same program from JavaScript and Swift.
 - [Enums and patterns](docs/language-tour.md#match-associated-values) covers
   generic cases, `Result`, guards and switch expressions.
 - [JSON documents](docs/json.md) shows how to read, build and encode JSON.
 - [SIMD vectors](docs/simd.md) covers vector arithmetic, scaling and dot products.
-- [Async functions and tasks](docs/language-tour.md#wait-for-a-score) shows how
+- [Async functions and tasks](docs/language-tour.md#wait-for-two-routes) shows how
   to start work and await its result. Swift async output requires Swift 6.2+
   and [caller isolation support](docs/bindings.md#async-bindings).
 - [Function overloading](docs/language-tour.md#function-overloading) covers

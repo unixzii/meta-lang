@@ -1,1073 +1,928 @@
 # A tour of Meta
 
-Give a player one point for each letter in a word. Save this function in
-`Words.meta` at the root of the repository.
+Give a little plotter the instructions `RRDDLLUU`. It moves right twice,
+down twice, left twice and up twice. It draws this map.
 
-```meta
-export func points(word: String) -> Int32 {
-    return word.scalarCount
-}
+```text
++##..
+#.#..
+###..
 ```
 
-That's a complete Meta source file. `func` declares a function, `word: String`
-names its input and `-> Int32` tells you what it returns. `export` lets another
-language call it. The host program decides when to call the function and what
-to do with the score.
+A dot means the square is empty, `#` means one visit and `+` means two or
+more. That `+` in the corner tells you the plotter came back to the start.
+Change the instructions and you can draw a staircase, retrace a line or
+walk off the edge of the map.
 
-You'll build a word game that can [validate a turn](#explain-a-rejected-turn),
-[score a list of words](#play-a-round) and [pick a winner](#return-the-winning-player).
-You can call the same game from JavaScript and Swift.
+You'll write the plotter in Meta and run it from JavaScript. Meta compiles
+to source code. Your host program imports the generated code and decides
+when to call it. You can also [run the same plotter from Swift](#run-it-from-swift).
 
-## Run your first function
+1. [Print a row](#print-a-row) with functions, loops and a list.
+2. [Move across the map](#move-across-the-map) with records and operators.
+3. [Read a route](#read-a-route) and explain mistakes with `Result` and patterns.
+4. [Count visits](#count-visits) with a class, an interface and a map.
+5. [Draw the route](#draw-the-route) and customize it with closures and overloads.
+6. [Extend the plotter](#extend-the-plotter) with [JSON](#load-a-drawing-from-json),
+   [geometry](#place-a-square-on-screen), [SIMD](#color-a-square),
+   [native functions](#call-a-host-function) and [async work](#wait-for-two-routes).
 
-With Rust 1.88 or newer and Node.js 22 or newer, run these commands from the
-repository root.
+## Print a row
+
+Build the compiler at the repository root with Rust 1.88 or later. Use
+Node.js 22 or later for the JavaScript examples. These commands create a
+scratch directory and leave your shell there for the rest of the tour.
 
 ```sh
 cargo build --locked -p metac
-target/debug/metac Words.meta --target js --output generated
+metac="$PWD/target/debug/metac"
+mkdir -p generated/tour
+cd generated/tour
 ```
 
-The compiler writes `generated/Words.mjs` and its TypeScript declarations.
-Create `play.mjs` next to `Words.meta`.
+Create `Trail.meta`. Start with a function that picks a symbol for one square.
+
+```meta
+import Collections
+
+export func glyph(visits: Int32) -> String {
+    if visits == 0 { return "." }
+    if visits == 1 { return "#" }
+    return "+"
+}
+```
+
+Read the signature from left to right. `export` makes the function available
+to the host. `func` gives it a name, `visits: Int32` names and types its
+argument, and `-> String` says what it returns. The first matching `return`
+ends the call. An `if` needs a `Bool`, which is what `==` produces.
+
+Save this next block in `play.mjs` beside `Trail.meta`.
 
 ```js
-import * as game from "./generated/Words.mjs";
-console.log(game.points("moon")); // 4
+import * as trail from "./out/Trail.mjs";
+console.log(trail.glyph(0), trail.glyph(1), trail.glyph(2)); // . # +
 ```
 
-Run `node play.mjs`. You should see `4`. Try replacing `"moon"` with `""`
-to get `0`, then change it back.
-You can run Node again immediately after editing JavaScript. When you change
-Meta, regenerate the module first.
+Compile and run it.
 
 ```sh
-target/debug/metac Words.meta -t js -o generated && node play.mjs
+"$metac" Trail.meta -t js -o out && node play.mjs
 ```
 
-Keep both files open. **Append** the declarations to `Words.meta` and
-the JavaScript examples with `console.log` to `play.mjs`. Repeat the
-command above and compare the last lines of output with the comments.
-Undo each “Try it” change before moving on.
+You should see `. # +`. Look in `out` for the ES module and its TypeScript
+declarations. If you edit only the JavaScript, `node play.mjs` is enough.
 
-Use `target/debug/metac Words.meta -t js --check` to check an edit without
-generating files. You can also [run the game from Swift](#run-the-game-from-swift).
+**Until the Swift section, append each Meta block to `Trail.meta` and each
+JavaScript block to `play.mjs`.** Repeat the command above after each step.
+The comments show the new output. To check a change without generating
+files, run `"$metac" Trail.meta -t js --check`. Undo experiments before
+adding the next block.
 
-## Keep score
+### Turn a list of counts into text
 
-Some turns are worth double. Give the caller a second parameter to say
-whether the bonus applies.
+The first row of our map has five squares. Write a loop so you can print
+it without calling `glyph` five times yourself.
 
 ```meta
-export func score(word: String, bonus: Bool) -> Int32 {
-    let base = points(word)
-    var total: Int32 = base
-    if bonus {
-        total *= 2
+export func row(counts: List<Int32>) -> String {
+    var text = ""
+    for count in counts {
+        let mark = glyph(visits: count)
+        text += mark
     }
-    return total
+    return text
 }
 
-export func openingScore() -> Int32 {
-    let first = score(word: "moon", bonus: true)
-    let second = score("sun", false)
-    return first + second
+export func sampleRow() -> String {
+    return row(listOf(2, 1, 1, 0, 0))
 }
 ```
 
 ```js
-console.log(game.score("moon", false)); // 4
-console.log(game.openingScore());       // 11
+console.log(trail.sampleRow());                      // +##..
+console.log(trail.row(trail.listOf(0, 1, 2, 1, 0))); // .#+#.
 ```
 
-Use `let` when a name will keep its value and `var` when you plan to assign
-to it again. Meta infers `Int32` for `base` from the result of `points`. You
-can leave off `: Int32` on `total` too. Always write the parameter types
-and, if the function returns a value, its result type.
+`import Collections` loads a library embedded in the compiler. `listOf`
+infers the element type from its arguments. `List<Int32>` means a list
+of signed 32-bit integers. In JavaScript, use the generated `trail.listOf`
+to supply the methods a Meta list needs.
 
-Both calls in `openingScore` are valid Meta. Labels help explain what
-`true` means, but arguments always follow declaration order. JavaScript
-calls the generated function positionally.
+`let` keeps a binding fixed. `var` lets you replace its value. Here `text`
+starts as an empty string and `+=` appends one mark per iteration.
+Meta infers `String` for both `text` and `mark`. You could spell out
+`var text: String = ""`.
 
-An `if` condition must be a `Bool`. Use `==` to compare values, `!=` to test
-for inequality and `!` to negate a condition. Combine tests with `&&` and
-`||`. Evaluation goes left to right and stops as soon as the answer is known.
-Use `else if` and `else` for alternatives.
+`for` visits the counts in order. Use `continue` to skip the rest of one
+iteration or `break` to leave the loop early. For example, put
+`if count == 0 { continue }` before `let mark` and the dots disappear.
 
-> **Try it.** Change `var total` to `let total` and run `--check`. Which line
-> needs a mutable binding? Restore `var`, then try doubling only words with
-> at least four letters using `bonus && base >= 4`. Test with `"sun"` and
-> `true`. You should get three points.
+In Meta, `glyph(visits: count)` and `glyph(count)` call the same function.
+Labels are optional. When present, they must match the parameter names.
+Arguments always follow declaration order.
 
-### Count letters carefully
+> **Try it.** Pass `listOf<Int32>()` to `row`. An empty list has no first
+> element to suggest a type, so the explicit type argument is handy.
+> Predict how many times the loop body runs.
 
-What should a single letter be worth? Try these inputs with the original
-function.
+## Move across the map
 
-```js
-console.log(game.points("é"));       // 1
-console.log(game.points("e\u0301")); // 2
-console.log(game.points("🌙"));      // 1
-```
+Number the columns from 0 to 4 and the rows from 0 to 2. The origin is at
+the top left. Moving down increases `y`. A pair of integers can describe
+either a location or the change in position for one step.
 
-Our rule counts Unicode scalars. A visible character can contain several
-scalars. In Meta, `"\u{e9}"` is one scalar and `"e\u{301}"` is two. They
-compare unequal and occupy different map keys. Equality, ordering and
-search preserve the original sequence.
-
-To give a hint, reveal just the first scalar. Test for empty input before
-taking a slice.
+### Operator overloading
 
 ```meta
-export func hint(word: String) -> String {
-    if word.isEmpty { return "Pass" }
-    return "Starts with " + word.sliceScalars(0, 1)
-}
-```
+export struct Cell {
+    let x: Int32
+    let y: Int32
 
-```js
-console.log(game.hint("moon")); // Starts with m
-console.log(game.hint(""));     // Pass
-```
-
-`+` joins two strings. `sliceScalars(start, endExclusive)` includes the start
-and excludes the end. Use `scalarCount` for the upper limit or `utf8Count`
-for the size in bytes. Strings have no integer subscript or `length`.
-Slicing can take linear time. For a yes-or-no answer, use
-`word.startsWith("m")`, `word.endsWith("n")` or `word.contains("oo")`.
-
-## Represent a turn
-
-Keep the word and its score together so you can pass them to another
-function or return them as one value.
-
-```meta
-export struct Play {
-    let word: String
-    let value: Int32
-}
-
-export func makePlay(word: String, bonus: Bool) -> Play {
-    return Play(word: word, value: score(word, bonus))
-}
-
-export func earnedBonus(play: Play) -> Bool {
-    return play.value > points(play.word)
-}
-```
-
-```js
-const turn = game.makePlay("moon", true);
-console.log(turn.word, turn.value);  // moon 8
-console.log(game.earnedBonus(turn)); // true
-```
-
-A `struct` is an immutable record. Meta supplies a constructor with one
-parameter per field in declaration order. `Play("moon", 8)` works too.
-Use a dot to read a field. To change a score, construct a new `Play`.
-
-Two plays with the same fields compare equal in Meta. For example,
-`makePlay("sun", false) == Play("sun", 3)` is `true`. Fieldwise equality
-works for non-generic records whose fields all support equality. Copying
-a record copies any references it contains, so the objects behind those
-references stay shared.
-
-## Handle missing input
-
-A player can skip a turn. Write `String?` to accept either a string or
-`null`. For a scoreboard, a skipped turn and an empty word can both earn
-zero points.
-
-```meta
-export func pointsOrZero(input: String?) -> Int32 {
-    let word = input ?? ""
-    return points(word)
-}
-```
-
-```js
-console.log(game.pointsOrZero(null)); // 0
-console.log(game.pointsOrZero(""));   // 0
-```
-
-`??` evaluates the fallback only when its left side is `null`. To treat
-the two inputs differently, use `if let`. Inside the braces, `word` has
-type `String` and you can use its properties directly.
-
-```meta
-export func preview(input: String?) -> String {
-    if let word = input {
-        if word.isEmpty { return "Empty word" }
-        return "Playing " + word
+    func isInside() -> Bool {
+        return this.x >= 0 && this.x < 5 && this.y >= 0 && this.y < 3
     }
-    return "Skipped"
-}
-```
 
-```js
-console.log(game.preview(null));  // Skipped
-console.log(game.preview(""));    // Empty word
-console.log(game.preview("sun")); // Playing sun
-```
-
-A nullable type has one state for absence. Give `null` a type when the
-context doesn't supply one, as in `let input: String? = null`. Pass
-`null` from JavaScript, never `undefined`.
-
-## Explain a rejected turn
-
-The game accepts words of one to seven scalars. A caller needs either a
-valid play or a reason to show the player. Use an `enum` to name the
-possible reasons and `Result<Play, Problem>` to return one of the two
-outcomes.
-
-```meta
-enum Problem {
-    case skipped, empty, tooLong
-}
-
-func checkPlay(input: String?, bonus: Bool) -> Result<Play, Problem> {
-    if let word = input {
-        if word.isEmpty { return .err(.empty) }
-        if word.scalarCount > 7 { return .err(.tooLong) }
-        return .ok(makePlay(word, bonus))
-    }
-    return .err(.skipped)
-}
-```
-
-The return type tells Meta that `.ok` takes a `Play` and `.err` takes a
-`Problem`. The standard library defines `Result<T, E>` in the automatically
-imported Prelude. Both type arguments can be ordinary value types. We left `export` off both
-declarations because only Meta code needs to see these details.
-
-Use `switch` to get the value out. Each name in parentheses exists only
-in its own case.
-
-```meta
-export func message(input: String?) -> String {
-    switch checkPlay(input, false) {
-        case .ok(play):
-            return "Accepted " + play.word
-        case .err(reason):
-            switch reason {
-                case .skipped: return "Skipped"
-                case .empty: return "Enter a word"
-                case .tooLong: return "Use at most seven letters"
-            }
-    }
-}
-```
-
-```js
-console.log(game.message("moon"));     // Accepted moon
-console.log(game.message("sunshine")); // Use at most seven letters
-```
-
-A switch must cover every possibility. Cases never fall through. You can
-use a final `default:` to cover remaining cases. Write `case .err:` when
-you don't need the reason.
-
-> **Try it.** Add `duplicate` to `Problem` and run `--check`. The diagnostic
-> points to the switch that needs a new message. Adding a case to the enum
-> alone doesn't make the game detect repeated words.
-
-## Match associated values
-
-An enum can carry different data in each case. In a separate file, try
-modeling a word lookup with a cached result and a network response.
-
-```meta
-export enum Lookup<T> {
-    case idle
-    case cached(T, Int32)
-    case response(status: Int32, T)
-}
-
-export func display(result: Result<Lookup<String>, String>) -> String {
-    return switch result {
-        case .ok(.idle): "Waiting"
-        case .ok(.cached(word, age)) where age < 60: word
-        case .ok(.cached): "Refresh"
-        case .ok(.response(status: 200, word)): word
-        case .ok(.response(_, _)): "Try again"
-        case .err(message): message
+    @operator("+")
+    inline func moved(by: Cell) -> Cell {
+        return Cell(this.x + by.x, this.y + by.y)
     }
 }
 
-export func cachedWord(input: Lookup<String>) -> String? {
-    if case .cached(word, _) = input { return word }
+export func firstStep() -> Cell {
+    let start = Cell(x: 0, y: 0)
+    let right = Cell(1, 0)
+    return start + right
+}
+```
+
+```js
+const first = trail.firstStep();
+console.log(first.x, first.y, first.isInside()); // 1 0 true
+console.log(new trail.Cell(-1, 0).isInside());   // false
+```
+
+A `struct` is an immutable record. Its constructor takes the fields in
+declaration order. In a method, `this` is the value you called it on.
+The four comparisons in `isInside` stop at the first false one. Use `||`
+to stop at the first true one and `!` to reverse a condition.
+
+`@operator("+")` makes `start + right` a call to `start.moved(by: right)`.
+The result is a new `Cell`. The original `start` still equals `Cell(0, 0)`.
+Meta compares records like `Cell` field by field. From JavaScript, use
+the named method and compare the fields yourself.
+
+The compiler looks for an operator on the **left** operand. You can bind
+`+`, `-`, `*`, `/` and `%` to methods with one argument and unary `-` to a
+method with none. Precedence stays the same. For a mutable position, write
+`position = position + right`. Compound assignment has no custom overload.
+
+`inline` asks Meta to substitute the single expression at the call site.
+Each argument still evaluates once, in order. Remove `inline` and the same
+operator works through a method call.
+
+### Decode a direction
+
+Letters other than `R`, `D`, `L` and `U` have no corresponding step.
+Use `Cell?` for a result that can be a cell or `null`.
+
+```meta
+export func step(symbol: String) -> Cell? {
+    return switch symbol {
+        case "R": Cell(1, 0)
+        case "D": Cell(0, 1)
+        case "L": Cell(-1, 0)
+        case "U": Cell(0, -1)
+        default: null
+    }
+}
+
+export func preview(symbol: String) -> Cell {
+    let start = Cell(0, 0)
+    let delta = step(symbol) ?? Cell(0, 0)
+    return start + delta
+}
+```
+
+```js
+console.log(trail.step("?"));               // null
+console.log(trail.preview("?").x);          // 0
+console.log(trail.preview("D").y);          // 1
+console.log(trail.preview("L").isInside()); // false
+```
+
+A `switch` expression returns the value of the first matching arm. Only
+that arm runs. A string can have other values, so `default` covers the rest.
+`??` evaluates its right side only when the left side is `null`. Use `null`
+for absence at the JavaScript boundary too.
+
+A preview can ignore a typo. When we read a whole route we'll want to
+tell the person typing it exactly where things went wrong.
+
+## Read a route
+
+Start with the origin in a list. Read one symbol at a time and append
+each position. Stop at the first unknown symbol or the first step outside
+the grid. Those two failures need different information.
+
+An `enum` names alternatives. Each case can carry its own data, called
+associated values. We'll use one enum for the two mistakes and another,
+`Result<T, E>`, for the choice between success and failure. The compiler
+imports `Result` from the [Prelude](../stdlib/Prelude.meta) automatically.
+
+```meta
+export enum RouteError {
+    case unknown(symbol: String, index: Int32)
+    case outside(Cell)
+}
+
+export func walk(route: String) -> Result<List<Cell>, RouteError> {
+    var position = Cell(0, 0)
+    let path = mutableListOf(position)
+    let end = route.scalarCount
+    var i = 0
+    while i < end {
+        let symbol = route.sliceScalars(i, i + 1)
+        if let delta = step(symbol) {
+            position = position + delta
+            if !position.isInside() { return .err(.outside(position)) }
+            path.add(position)
+        } else {
+            return .err(.unknown(symbol: symbol, index: i))
+        }
+        i += 1
+    }
+    return .ok(path)
+}
+```
+
+```js
+const trip = trail.walk("RRD");
+if (trip.tag === "ok") console.log(trip.value.size); // 4
+const typo = trail.walk("R?D");
+if (typo.tag === "err") console.log(typo.value.symbol, typo.value.index); // ? 1
+```
+
+The four positions for `"RRD"` are `(0,0)`, `(1,0)`, `(2,0)` and `(2,1)`.
+The successful result `.ok(path)` carries the whole list. For `"R?D"`,
+`.err(.unknown(symbol: "?", index: 1))` carries both the typo and its
+zero-based position. In JavaScript, check `tag` before reading `value`.
+
+Each iteration of `while` starts by checking its condition. `if let`
+unwraps a present value. Inside that branch, `delta` has type `Cell`, so
+you can add it to `position`. The `else` branch handles absence.
+
+`sliceScalars(i, i + 1)` includes the first index and excludes the second.
+Meta counts Unicode scalars. `"é"` has one scalar and `"e\u{301}"` has
+two. The strings look alike but compare unequal and occupy different
+map keys. Use `utf8Count` for bytes. Repeated slicing can
+be expensive on long input. This plotter is meant for short routes.
+
+The `let` binding keeps pointing to one mutable list as `add` changes it.
+Returning it as a `List<Cell>` gives the caller a read-only view. Other
+references can still edit the same storage. Use `path.snapshot()` to keep
+an independent copy, or `path.toMutableList()` for an editable copy.
+
+### Match associated values
+
+`Result<T, E>` has two cases, `.ok(T)` and `.err(E)`. The return type of
+`walk` supplies `List<Cell>` for `T` and `RouteError` for `E`. That's how
+Meta knows which cases a leading dot can refer to. Use a pattern to
+unpack just the values needed for a message.
+
+```meta
+export func describe(route: String) -> String {
+    return switch walk(route) {
+        case .ok(path) where path.size == 1: "At the start"
+        case .ok: "Ready"
+        case .err(.unknown(symbol, _)): "Unknown direction " + symbol
+        case .err(.outside(cell)) where cell.y < 0: "Above the map"
+        case .err(.outside): "Off the map"
+    }
+}
+```
+
+```js
+for (const route of ["", "RR", "R?", "U", "L"]) {
+  console.log(trail.describe(route));
+}
+// At the start
+// Ready
+// Unknown direction ?
+// Above the map
+// Off the map
+```
+
+A leading dot tests a case at each level. A name like `symbol` binds a
+payload for that arm. `_` ignores one value and `.outside` ignores all
+of that case's data. You can also match a literal, as in `.unknown("?", _)`.
+
+A `where` guard runs after the pattern matches. If the guard fails,
+matching continues. Try deleting the last arm and running `--check`.
+The compiler reports `non-exhaustive switch, missing .err(.outside)`.
+The guarded arm handles a step above the map, leaving the other three
+edges uncovered. Restore the last arm before continuing.
+
+### Find the destination
+
+If only a successful route matters, use `if case`. We can get the last
+element from any list with the same small generic function.
+
+```meta
+func last<T>(items: List<T>) -> T? {
+    return items.getOrNull(items.size - 1)
+}
+
+export func destination(route: String) -> Cell? {
+    if case .ok(path) = walk(route) {
+        return last(path)
+    }
     return null
 }
 ```
 
-Construct a value with `Lookup.cached("moon", 3)` or `Lookup<String>.idle`.
-With a known destination type, `let saved: Lookup<String> = .cached("moon", 3)`
-also works. Supply explicit arguments or a type annotation when inference
-cannot determine every generic parameter. In particular, `Result.ok(42)`
-alone gives no information about the error type.
-
-Each associated value can have a label. Constructors and patterns follow
-declaration order. You can omit a label or spell it exactly as declared.
-Use a dot for an enum case at every level. In `.err(.offline)`, `.offline`
-tests another case. In `.err(reason)`, `reason` binds the payload to an
-immutable local for this arm. An underscore ignores one value. Omitting
-the whole parenthesized pattern ignores every payload of that case.
-
-A switch evaluates its subject once. Arms run in source order, and the
-first matching arm wins. A synchronous Boolean `where` guard runs after
-destructuring. If it returns false, matching continues. Guarded arms never
-establish coverage. The compiler rejects unreachable arms and reports a
-missing pattern for incomplete matches. Use `if case` for a partial match.
-
-A switch expression has one expression per arm. Its expected type, or the
-first arm when there is no expected type, determines the result type. Only
-the selected arm evaluates, including any explicit `await` inside it.
-Use a switch statement for multiple statements or control flow in an arm.
-
-Literal patterns support `Bool`, `Int32`, `UInt8`, `String` and `null`. Non-null
-patterns can match the contents of a nullable value. Strings compare exact
-Unicode scalars. Include a wildcard or default for an open set of values
-such as strings or integers. Enum equality checks the case and its data,
-and requires comparable payloads in every case of the specialization.
-Class references inside a value retain their identity. Recursive storage
-must pass through a reference.
-
-See the [host representation](bindings.md#enum-values) and the runnable
-[enum fixture](../tests/fixtures/Enums.meta).
-
-## Play a round
-
-Add this import **at the top** of `Words.meta`. It loads the
-[standard collections](../stdlib/Collections.meta) embedded in the compiler.
-
-```meta
-import Collections
-```
-
-### Build and traverse a list
-
-Append the following functions at the end of the file. Keep the valid
-plays in order and skip the rejected ones.
-
-```meta
-func accepted(words: List<String>) -> List<Play> {
-    let plays = mutableListOf<Play>()
-    for word in words {
-        switch checkPlay(word, false) {
-            case .ok(play): plays.add(play)
-            case .err: continue
-        }
-    }
-    return plays
-}
-
-export func roundTotal(words: List<String>) -> Int32 {
-    let plays = accepted(words)
-    var total = 0
-    for play in plays {
-        total += play.value
-    }
-    return total
-}
-```
-
 ```js
-const words = game.listOf("moon", "", "sun", "sunshine", "moon");
-console.log(game.roundTotal(words)); // 11
+console.log(trail.destination("RRD").x); // 2
+console.log(trail.destination("U"));     // null
 ```
 
-Use the generated `game.listOf` to pass a Meta list from JavaScript. A
-JavaScript array doesn't provide the methods that `List` requires. Inside
-Meta, write `listOf("moon", "sun")` and the compiler infers `List<String>`.
-An empty list needs a type argument, as in `mutableListOf<Play>()`, or an
-expected type from its context. The `let` binding keeps pointing to the
-same list while `add` changes its contents.
+`T` stands for one type per call. Meta infers `Cell` from `path`, so the
+result here is `Cell?`. Unwrap it with `if let` before comparing the cell
+with another `Cell`. Calling `last(listOf("R", "D"))` returns a `String?`.
+`getOrNull` returns `null` for an invalid index, including `-1` on an empty
+list. Use `items[i]` when you know the index is valid. An invalid list
+subscript stops execution.
 
-`for` visits each element in turn. `continue` skips to the next iteration.
-To stop early, use `break` in the loop body outside a `switch`. When you
-need an index, use `while`. Here's how to average just the first few plays.
+`last` is for use inside Meta, so it doesn't need `export`. Types in a
+host-facing signature must also be visible to the host. That's why we
+exported both `Cell` and `RouteError`.
+
+## Count visits
+
+A path records *when* each step happened. To print the map, we need to
+ask a different question about each square. How many times did we visit it?
+
+Give the drawing code a small interface. It can look up a count with
+`grid[cell]`. A class will keep track of the counts as the plotter moves.
 
 ```meta
-func average(plays: List<Play>, limit: Int32) -> Float64 {
-    let count = min(plays.size, limit)
-    if count <= 0 { return 0.0 }
-
-    var index = 0
-    var total = 0
-    while index < count {
-        total += plays[index].value
-        index += 1
-    }
-    return Float64(total) / Float64(count)
+export interface Grid {
+    @operator("[]")
+    func visits(cell: Cell) -> Int32
 }
 
-export func practiceAverage() -> Float64 {
-    let plays = accepted(listOf("moon", "sun", "stars"))
-    return average(plays, 2)
-}
-```
+export class Board: Grid {
+    private let counts: MutableMap<Int32, Int32>
 
-```js
-console.log(game.practiceAverage()); // 3.5
-```
-
-Indices start at zero. `plays[index]` calls `get`, which traps for an
-invalid index. Use `plays.getOrNull(index)` if the element might be missing.
-Here `min` keeps the loop within bounds. Its counterpart `max` picks the
-larger number.
-
-Convert both integers **before** dividing. `7 / 2` is `3`, so
-`Float64(7 / 2)` is already missing half a point. An integer literal can
-take its type from a floating-point context, but an `Int32` variable needs
-an explicit conversion.
-
-> **Try it.** Change the limit to `10`, then to `0`. The averages should
-> be `4` and `0`. Which check keeps the second call from dividing by zero?
-
-### Keep a copy of the round
-
-A function that takes a `List` can read it. A function that takes a
-`MutableList` can also write to it. Both can see the same storage.
-
-```meta
-export func history() -> String {
-    let words = mutableListOf("sun")
-    let live: List<String> = words
-    let saved = live.snapshot()
-    words[0] = "moon"
-    words.add("stars")
-    return saved[0] + " -> " + live[0]
-}
-```
-
-```js
-console.log(game.history()); // sun -> moon
-```
-
-`live.size` is now two and `saved.size` is still one. Calling `live.add`
-would be a type error. Use `snapshot()` for an independent read-only copy
-or `toMutableList()` for a copy you can edit. Both copy the list structure
-and share any element objects. Mutable lists also support
-`insert(index, value)`, `removeAt(index)` and `clear()`.
-
-### Count repeated words with a map
-
-Use the word as the key and its number of appearances as the value.
-The first time you see a word, its count is absent.
-
-```meta
-func frequencies(plays: List<Play>) -> Map<String, Int32> {
-    let counts = mutableMapOf<String, Int32>()
-    for play in plays {
-        let word = play.word
-        counts[word] = (counts[word] ?? 0) + 1
-    }
-    return counts
-}
-
-export func repeatedWords() -> String {
-    let plays = accepted(listOf("sun", "moon", "moon", "sun", "stars"))
-    let counts = frequencies(plays)
-    var names = ""
-    for entry in counts {
-        if entry.value < 2 { continue }
-        if !names.isEmpty { names += ", " }
-        names += entry.key
-    }
-    return names
-}
-```
-
-```js
-console.log(game.repeatedWords()); // sun, moon
-```
-
-`counts[word]` returns `Int32?`. On a missing key, `?? 0` supplies the
-starting count. Assign with `=` because subscripts don't support `+=`.
-When values themselves can be null, use `containsKey` to distinguish a
-stored null from a missing key.
-
-Iterating over a map or its `entries` list gives you `MapEntry<K, V>` values
-in insertion order. Although `"moon"` reaches two first, `"sun"` was inserted
-first. Updating a key with `put` or a subscript preserves its position.
-Removing and reinserting it moves it to the end.
-
-Use `String`, `Int32` or a simple enum for portable keys. The compiler
-doesn't enforce this restriction. As with lists, you can make a read-only
-map with `mapOf<K, V>()`, take a `snapshot()` or copy with `toMutableMap()`.
-If you need to change a collection while traversing it, iterate over a
-snapshot. A live iterator detects changes the next time it calls `hasNext()`.
-The standard map stores entries in a dense list, so indexed access to
-entries is fast and removing a key takes linear time.
-
-## Keep a player's score between turns
-
-A play records a single event. A player's total changes throughout the
-game. Use a `class` for the player so that every reference to the same
-player sees the new total.
-
-First, describe what a scoreboard needs to know about a contestant.
-An `interface` lists the properties and methods its users can rely on.
-
-```meta
-export interface Scored {
-    let name: String
-    func tally() -> Int32
-}
-```
-
-A player implements `Scored` by naming it after the colon and providing
-both members. Keep the running total private so callers can change it only
-by submitting a valid word.
-
-```meta
-export class Player: Scored {
-    let name: String
-    private var total: Int32 = 0
-
-    init(name: String) {
-        this.name = name
+    init(counts: MutableMap<Int32, Int32>) {
+        this.counts = counts
     }
 
-    func tally() -> Int32 {
-        return this.total
+    private func key(cell: Cell) -> Int32 {
+        return cell.y * 5 + cell.x
     }
 
-    func submit(input: String?, bonus: Bool) -> Bool {
-        switch checkPlay(input, bonus) {
-            case .ok(play):
-                this.record(play)
-                return true
-            case .err:
-                return false
+    func visits(cell: Cell) -> Int32 {
+        if !cell.isInside() { return 0 }
+        return this.counts[this.key(cell)] ?? 0
+    }
+
+    @operator("[]=")
+    func setVisits(cell: Cell, count: Int32) {
+        if cell.isInside() {
+            this.counts[this.key(cell)] = max(0, count)
         }
     }
 
-    private func record(play: Play) {
-        this.total += play.value
+    func visit(cell: Cell) {
+        this[cell] = this[cell] + 1
     }
 }
-```
 
-```js
-const ada = new game.Player("Ada");
-console.log(ada.submit("moon", true));      // true
-console.log(ada.submit("sunshine", false)); // false
-console.log(ada.tally());                   // 8
-```
-
-Inside a method, use `this` to refer to the current object. In
-`this.name = name`, the left side is a field and the right side is the
-initializer parameter. Give each field a default or assign it at the
-start of `init`, in field order. Use constants, parameters or record
-construction for these initial values. Don't call methods on `this`
-during initialization.
-
-A method like `record` that returns no value can omit `-> Unit`.
-Members are public by default. `private` keeps `record` and `total` out
-of the public API.
-
-### Look at the same player through an interface
-
-In Meta, construct a player with `Player("Ada")`. Assign it to a variable
-of type `Scored` to limit which operations are available there.
-
-```meta
-export func scoreboard() -> Int32 {
-    let player = Player("Ada")
-    let row: Scored = player
-    player.submit("moon", true)
-    return row.tally()
+export func makeBoard() -> Board {
+    return Board(mutableMapOf<Int32, Int32>())
 }
 ```
 
 ```js
-console.log(game.scoreboard()); // 8
+const board = trail.makeBoard();
+const origin = new trail.Cell(0, 0);
+console.log(board.visits(origin)); // 0
+board.visit(origin);
+board.visit(origin);
+console.log(board.visits(origin)); // 2
 ```
 
-`sameIdentity(row, player)` is `true`. The assignment preserves the object.
-You can read `row.name` and call `row.tally()`. You can't call `row.submit`
-because `Scored` doesn't declare it. There are no downcasts.
+`Board: Grid` promises to implement `visits`. The method inherits the
+reader binding from `Grid`. Only `Board` declares the writer. In `visit`,
+the right side calls `visits` and the assignment calls `setVisits`. A
+writer takes the index first and the assigned value second. A method
+without a result returns `Unit`. You can omit `-> Unit`.
 
-A class may implement several interfaces. A `var` field can satisfy a
-`let` requirement. Methods must be public and match the required types.
-Use `override` only for an inherited host method. See [native
-bindings](bindings.md) for extending an `external open` class.
+The map uses one integer key per square. Row zero gets keys 0 through 4,
+row one gets 5 through 9, and so on. The bounds check keeps `(5, 0)` from
+sharing a key with `(0, 1)`. A missing map entry returns `null`, so the
+first read starts at zero.
 
-> **Try it.** Submit `"sun"` without a bonus through `player` just before
-> the return. Predict what `row.tally()` will report. Now change the
-> receiver of the new call to `row` and check the diagnostic.
+`private` limits access to the class. The factory creates the map and
+passes it to `init`. Initialize fields in declaration order using defaults,
+parameters or value construction. Do other work such as calling
+`mutableMapOf` before constructing the object.
 
-## Write a function that works with several types
+### Share a board
 
-Suppose you want the first item of a list, with a fallback when the list
-is empty. The algorithm is the same for words and scores. Give the
-element type a name, `T`, and put it in angle brackets after the function
-name.
+A class has reference identity. Keep one reference for writing and give
+the renderer a `Grid` that can only read. Both see the same counts.
 
 ```meta
-func firstOr<T>(items: List<T>, fallback: T) -> T {
-    return items.getOrNull(0) ?? fallback
-}
-
-export func firstWord() -> String {
-    return firstOr(listOf("moon", "sun"), "Pass")
-}
-
-export func firstScore() -> Int32 {
-    return firstOr<Int32>(listOf<Int32>(), 0)
-}
-```
-
-```js
-console.log(game.firstWord());  // moon
-console.log(game.firstScore()); // 0
-```
-
-In the first call, Meta infers `String` for `T`. In the second, we supply
-`Int32` explicitly. The list element, fallback and return value must agree
-on one type. The expected return type can also help inference.
-
-### Return the winning player
-
-A function taking two `Scored` arguments could compare their totals, but
-returning a `Scored` would hide `submit`. Use `T: Scored` to require the
-operations you need while preserving the caller's type.
-
-```meta
-func leader<T: Scored>(a: T, b: T) -> T {
-    if b.tally() > a.tally() { return b }
-    return a
-}
-
-export func finalRound() -> Player {
-    let ada = Player("Ada")
-    let lin = Player("Lin")
-    ada.submit("moon", false)
-    lin.submit("sun", true)
-
-    let winner = leader(ada, lin)
-    winner.submit("star", false)
-    return winner
-}
-```
-
-```js
-const winner = game.finalRound();
-console.log(winner.name, winner.tally()); // Lin 10
-```
-
-Lin leads six to four and earns four more points. Since both arguments
-are players, `winner` is a `Player`. A tie goes to the first argument.
-
-> **Try it.** Give Ada a double score for `"moon"`. The winner should
-> now be Ada with twelve points. Then make the starting scores equal
-> and check the tie rule.
-
-Structs, classes and interfaces can also declare type parameters. Their
-methods can use those parameters. Only top-level functions can introduce
-a bound, with one interface per parameter. Type arguments are invariant,
-so a `List<Player>` doesn't automatically become a `List<Scored>`.
-
-## Pass a rule as a value
-
-A function type lists its inputs and result. A closure can use names from the
-scope where you create it.
-
-```meta
-func accepts(word: String, rule: (String) -> Bool) -> Bool {
-    return rule(word)
-}
-
-export func meetsMinimum(word: String, minimum: Int32) -> Bool {
-    return accepts(word) { candidate in candidate.scalarCount >= minimum }
-}
-```
-
-The last argument can follow the closing parenthesis. If it is the only
-argument, you can omit the parentheses. In a control-flow condition, put the
-closure inside the call parentheses so the final braces start the body.
-A single expression can supply the return value. Write explicit returns in
-a longer body. A closure's `return` exits only that closure.
-
-```js
-console.log(game.meetsMinimum("sun", 3)) // true
-console.log(game.meetsMinimum("sun", 4)) // false
-```
-
-You can store a function, return it, pass a concrete top-level function like
-`points` by name, or accept a function from a host. Function values take
-positional arguments. When there is no expected type, annotate the parameters
-as in `let add = { (a: Int32, b: Int32) in a + b }`. Use `Unit` for a
-callback with no result. The type `(() -> Int32)?` makes the callback
-optional. The type `() -> Int32?` makes its result optional.
-
-### Share a variable or save its current value
-
-```meta
-export func makeCounter(start: Int32) -> () -> Int32 {
-    var count = start
-    return {
-        count += 1
-        return count
+export func replay(path: List<Cell>) -> Board {
+    let board = makeBoard()
+    for cell in path {
+        board.visit(cell)
     }
+    return board
+}
+
+export func visitsAfterStep() -> Int32 {
+    let board = makeBoard()
+    let view: Grid = board
+    board.visit(firstStep())
+    return view[firstStep()]
 }
 ```
 
 ```js
-const next = game.makeCounter(10)
-console.log(next(), next()) // 11 12
+console.log(trail.visitsAfterStep()); // 1
+const loop = trail.walk("RL");
+if (loop.tag === "ok") {
+  const replayed = trail.replay(loop.value);
+  console.log(replayed.visits(origin), replayed.visits(first)); // 2 1
+}
 ```
 
-An implicit capture of a `var` shares the variable with the enclosing scope
-and other closures. Explicit captures like `[count]` or `[initial = count]`
-create immutable bindings. Their expressions run once, from left to right,
-in the enclosing scope when you create the closure. Capturing a reference
-keeps the same object. A read-only list still observes later mutations.
+You can read `view[firstStep()]` but you can't call `view.visit`. The
+static type controls which members are available. `sameIdentity(view, board)`
+is true. If a function needs to return the caller's original type, use a
+bound like `T: Grid`. The [interface example](../tests/fixtures/Interfaces.meta)
+shows how to use bounds on generic functions.
 
-### Avoid keeping a receiver alive
+## Draw the route
 
-An escaping callback can outlive the object that registered it. Use a weak
-capture to let the receiver go away while the host still holds the callback.
-Here is an excerpt from the [button fixture](../tests/fixtures/Closures.meta).
+Our first `row` function took counts from a list and called `glyph`.
+Now read the counts from a `Grid` and let the caller choose how to display
+them. The type `(Int32) -> String` describes a function we can call once
+per square.
 
 ```meta
-button.setOnClick { [weak this, foo = someTempVariable] in
-    if let this {
-        this.doSomething(with: foo)
+export func render(grid: Grid, ink: (Int32) -> String) -> String {
+    var picture = ""
+    var y = 0
+    while y < 3 {
+        if y > 0 { picture += "\n" }
+        var x = 0
+        while x < 5 {
+            let count = grid[Cell(x, y)]
+            picture += ink(count)
+            x += 1
+        }
+        y += 1
     }
+    return picture
 }
 ```
-
-Inside the closure, `this` is nullable. The shorthand `if let this` reads it
-once and binds a strong reference for the successful branch. Outside that
-branch it is nullable again. The same shorthand works with named optionals.
-Use `[weak target = listener]` to rename a weak capture. Only classes and
-interfaces, including their optional forms, can be captured weakly.
-A separate strong capture of the same object can still keep it alive.
-See [native callbacks](bindings.md#escaping-callbacks) for host requirements.
-
-## Run the game from Swift
-
-With a Swift 6 toolchain, generate Swift from the same `Words.meta`.
-
-```sh
-target/debug/metac Words.meta -t swift -o generated/words-demo
-```
-
-Save this Swift code as `generated/words-demo/main.swift`. If you've only
-written the first function, use just the first line. The other lines use
-the completed game.
-
-```swift
-print(points("moon")) // 4
-print(roundTotal(listOf("moon", "", "sun", "sunshine", "moon"))) // 11
-let player = Player(name: "Ada")
-print(player.submit("moon", true)) // true
-print(player.tally()) // 8
-let winner = finalRound()
-print(winner.name, winner.tally()) // Lin 10
-```
-
-```sh
-swiftc generated/words-demo/Words.swift generated/words-demo/main.swift \
-    -o generated/words-demo/play
-generated/words-demo/play
-```
-
-Notice that the Swift initializer takes a label and the functions and
-methods take positional arguments. To use the game in an existing project,
-add `Words.swift` to your target and call the exported API from your own
-entry point.
-
-## Wait for a score
-
-For this standalone example, save the following as `Scores.meta`. Import
-`Concurrency` to start independent tasks. Plain `async` functions and
-`await` work without this import.
-
-```meta
-import Concurrency
-
-export async func combined(
-    first: String,
-    second: String,
-    score: async (String) -> Int32
-) -> Int32 {
-    let a = launch { await score(first) }
-    let b: Task<Int32> = launch { await score(second) }
-    return await a.value() + await b.value()
-}
-```
-
-Generate the JS module and pass an async function from the host.
 
 ```js
-import { combined } from "./generated/Scores.mjs";
-console.log(await combined("sun", "moon", async word => Array.from(word).length)); // 7
+console.log(trail.render(board, trail.glyph));
+// +....
+// .....
+// .....
 ```
 
-Both operations are scheduled before the first wait. `launch` returns a
-handle immediately. Its body runs once, outside the current synchronous
-call stack. Dropping the handle lets the work continue. Any number of
-waiters can call `await task.value()` and observe the same result, including
-the same object for reference results. Use `Task<Unit>` when the operation
-has no result. There is no cancellation API.
-
-Every async call requires its own `await`, even in a return expression.
-Use `(await fetch()).name` to access a member of the result. An async
-function or closure can call synchronous functions normally. Closures
-inherit async from an expected function type. Without one, write
-`let load = async { id: String in await fetch(id) }`. A nested synchronous
-closure cannot suspend. Initializers, inline functions, operator methods
-and implicit iteration calls must be synchronous.
-
-A suspension lets other work run. Recheck mutable state after waiting.
-To let a page disappear during a request, capture the service separately
-and unwrap the weak receiver after the wait.
-
-```meta
-launch { [weak this, service = this.service] in
-    let result = await service.load()
-    if let this {
-        this.render(result)
-    }
-}
-```
-
-Use `Result<T, E>` for recoverable failures. For a complete example with
-native overrides, weak captures and error handling, see
-[Async.meta](../tests/fixtures/Async.meta). See [async bindings](bindings.md#async-bindings)
-for Swift compiler flags and the host's scheduling responsibilities.
-
-## Split the game into files
-
-Move `Problem`, `checkPlay` and `message` into a sibling file called
-`Rules.meta`. Add `import "Rules.meta"` next to `import Collections` in
-`Words.meta`. Compile just `Words.meta` as before. Both files share one
-namespace, so `checkPlay` can still call `makePlay` and `Player` can still
-call `checkPlay`. Each source file loads once.
-
-A quoted `.meta` path is relative to the importing file. An unquoted module
-name selects an embedded library. Use `export` to expose declarations to
-the host. A public signature can mention core types, type parameters, host
-types and other exported types. For example, exporting `checkPlay` also
-requires exporting `Problem`.
-
-## Details to keep handy
-
-### Source and expressions
-
-- Save files as UTF-8. Start identifiers with an ASCII letter or underscore,
-  then use ASCII letters, digits or underscores. The compiler reserves `_`
-  and the prefixes `__meta` and `MetaRuntime`.
-- Use `//` for a line comment and `/* ... */` for a non-nesting block
-  comment. Semicolons are optional. Start a return expression on the same
-  line as `return`. The compiler checks return paths and unreachable code.
-- Use `=` for assignment. The shorthand forms `+=`, `-=`, `*=`, `/=` and
-  `%=` require a mutable local or a field on a stable receiver such as
-  `this.total`.
-
-### Numbers and conversions
-
-An integer literal defaults to `Int32` and a decimal literal defaults to
-`Float64`. Use `UInt8` for a byte and `Float32` for single precision. All
-four names are built in. If older code uses `UInt8` or `Float32` for a
-top-level declaration or type parameter, rename it before compiling.
-
-For example, convert a color channel to a value between zero and one.
-
-```meta
-export func intensity(channel: UInt8) -> Float32 {
-    return Float32(channel) / 255
-}
-
-export func byteAfter(n: Int32) -> UInt8 {
-    let b = UInt8(n)
-    return b + 1
-}
-```
-
-In `intensity`, the left operand gives `255` the type `Float32`. Every
-`Float32` operation rounds to single precision. Widening the result with
-`Float64` preserves the rounded value. For example, adding one to
-`16777216` in single precision leaves it unchanged.
-
-A `UInt8` literal must fit in 0 through 255. Explicitly converting an
-`Int32` with `UInt8(n)` keeps the low eight bits, so `UInt8(-1)` is 255
-and `UInt8(256)` is zero. In `byteAfter(-1)`, adding one wraps to zero.
-Use `Int32(b)` to widen a byte. Integer conversions accept only integers.
-Both floating-point conversions accept any numeric type.
-
-Integer addition, subtraction and multiplication wrap. `Int32` also supports
-wrapping negation. Integer division truncates toward zero, the remainder
-has the dividend's sign, and a zero divisor traps. Dividing the minimum
-`Int32` by `-1` wraps back to that minimum. Floating-point serialization
-and NaN payloads can differ between hosts.
+Use `glyph` to pass the function itself. Writing `glyph(2)` would pass the
+string `"+"`. Function values take positional arguments.
 
 ### Function overloading
 
-Top-level functions, instance methods, interface requirements and class
-initializers may share a name when they have different parameter types or
-arities. The parameter names can be identical.
+Give `draw` two forms. One takes a custom rule and one supplies the
+original `glyph`. The two-argument version uses a `switch` statement
+because the successful branch needs several steps.
 
 ```meta
-export func describe(value: Int32) -> String { return "integer" }
-export func describe(value: String) -> String { return "text" }
-
-export class Counter {
-    let count: Int32
-
-    init(value: Int32) { this.count = value }
-    init(value: Bool) { this.count = 0 }
-
-    func read(key: Int32) -> Int32 { return this.count + key }
-    func read(key: String) -> Int32 { return this.count }
+export func draw(route: String, ink: (Int32) -> String) -> String {
+    switch walk(route) {
+        case .ok(path):
+            let grid = replay(path)
+            return render(grid, ink)
+        case .err(.unknown(symbol, _)):
+            return "Unknown direction " + symbol
+        case .err(.outside):
+            return "Off the map"
+    }
 }
 
-func sample() -> String {
-    let counter = Counter(value: 42)
-    let n = counter.read(key: "count")
-    let format: (Int32) -> String = describe
-    return format(n)
+export func draw(route: String) -> String {
+    return draw(route, glyph)
 }
 ```
 
-Meta selects a declaration from the static argument types. The same
-conversion rules apply as for [operators](#operator-overloading). A better
-match must win on at least one argument and lose on none. If the conversion
-ranks tie, a concrete function wins over a generic function. Explicit type
-arguments select a generic declaration. The compiler checks `await` after
-selecting the overload.
+```js
+console.log(trail.draw("RRDDLLUU"));
+// +##..
+// #.#..
+// ###..
+console.log(trail.draw("RRDDLLUU", n => n ? "X" : "-"));
+// XXX--
+// X-X--
+// XXX--
+console.log(trail.draw("RRRRR")); // Off the map
+```
 
-Labels are optional and must match when supplied. Changing just the labels,
-result type or `async` modifier cannot define another overload. Ambiguous
-calls such as `read(null)` with two unrelated optional inputs need a typed
-argument. When passing an overloaded top-level function as a value, supply
-an expected function type as in `sample` above.
+Meta chooses an overload using the number and static types of the
+arguments. Functions, methods, interface requirements and class
+initializers can all have overloads. Changing only labels, the result type
+or `async` can't distinguish two declarations.
 
-Each initializer must initialize all fields and satisfy any `super`
-requirements independently. Meta structs retain their memberwise initializer.
-See [Overloads.meta](../tests/fixtures/Overloads.meta) for a complete example
-and [host overloads](bindings.md#exporting-overloads) for JavaScript names.
+An exact match wins over a conversion to an interface or an optional.
+If a call is ambiguous, try giving the argument an explicit type. To
+choose an overload when passing a function as a value, supply the expected
+signature, as in `let plot: (String) -> String = draw`. See
+[Overloads.meta](../tests/fixtures/Overloads.meta) for overloaded methods
+and initializers.
 
-### Operator overloading
+JavaScript can distinguish these two calls by argument count. Later
+we'll [give two numeric overloads different JavaScript names](#color-a-square).
 
-Use `@operator` on a synchronous instance method. Operator methods can share
-a name and can still be called by name. Reads and writes are independent.
-A document can accept both keys and indices, and accept several types of
-values at the same key.
+### Capture a value in a closure
+
+To show only squares visited at least twice, pass a rule that remembers
+a threshold.
 
 ```meta
-interface Document {
-    @operator("[]") func field(key: String) -> Document
-    @operator("[]") func element(index: Int32) -> Document
-    @operator("[]=") func putText(key: String, value: String)
-    @operator("[]=") func putInteger(key: String, value: Int32)
-    @operator("[]=") func replace(index: Int32, value: Document)
-}
-
-func update(doc: Document, item: Document) {
-    doc["items"][0] = item
-    let first = doc["items"][0]
-    first["name"] = "Meta"
-    first["count"] = 42
+export func highlight(route: String, minimum: Int32) -> String {
+    return draw(route) { count in
+        if count >= minimum { return "*" }
+        return "."
+    }
 }
 ```
 
-Here `doc["items"][0] = item` calls `doc.field("items").replace(0, item)`.
-It never reads the old item. The receiver, key and assigned value are
-evaluated once each, in that order. `doc["0"]` and `doc[0]` call different
-methods even on JavaScript.
+```js
+console.log(trail.highlight("RRDDLLUU", 2));
+// *....
+// .....
+// .....
+```
 
-| Spelling | Explicit parameters | Result |
-| --- | --- | --- |
-| `@operator("[]")` | Key or index | A value |
-| `@operator("[]=")` | Key or index, then assigned value | `Unit` |
-| `@operator("-")` for negation | None | A value |
-| `@operator("+")`, `"-"`, `"*"`, `"/"`, `"%"` | Right operand | A value |
+The braces after `draw(route)` supply its last argument. This **closure**
+takes `count` from the renderer and captures `minimum` from `highlight`.
+The expected function type supplies the parameter type. A single
+expression can omit `return`. In a longer body, `return` exits the closure.
 
-Binary operators use the left operand as the receiver. There is no search
-on the right operand. Precedence and built-in arithmetic are unchanged.
-For example, [Operators.meta](../tests/fixtures/Operators.meta) defines
-`v * 2` as scaling a vector and `v * w` as a dot product. It also implements
-a small document model. Comparison, equality, short-circuit operators and
-compound assignments have no overloads. Write `v = v + w` for an update.
-
-Meta chooses a method at compile time from the accessible bindings on the
-receiver's static type. Implementations and native overrides inherit the
-binding on the requirement or base method. Parameter types are specialized
-before matching. Labels, return types and declaration order never break ties.
-
-- An exact match wins over an upcast, which wins over optional promotion.
-  Integer literals prefer `Int32` when they fit and decimal literals prefer
-  `Float64`. Other numeric types can match a literal in range. Variables
-  require explicit numeric conversions.
-- A setter must match both arguments. A candidate beats another only when it
-  is at least as good for both and better for one. If each wins on a
-  different argument, use an explicit type or call the method by name.
-- If syntax such as `.ok(value)` needs context, the compiler tries the
-  possible parameter types. Multiple equally good matches are an error.
-
-### Work with vectors
-
-The [SIMD module](simd.md) overloads `*` for two common operations. A scalar
-on the right scales every lane. A vector on the right multiplies matching
-lanes. Use `dot` to reduce the products to a single number.
+A closure can also outlive the call that created it. Return one that
+remembers how many visited squares it has printed.
 
 ```meta
+export func alternatingInk() -> (Int32) -> String {
+    var dark = false
+    return { count in
+        if count == 0 { return "." }
+        dark = !dark
+        if dark { return "#" }
+        return "o"
+    }
+}
+```
+
+```js
+const ink = trail.alternatingInk();
+console.log(ink(1), ink(0), ink(1)); // # . o
+console.log(trail.draw("RRDDLLUU", trail.alternatingInk()));
+// #o#..
+// o.#..
+// o#o..
+```
+
+The captured `var` is shared across calls to the same closure. Creating
+a new closure starts with a fresh `dark`. An explicit capture such as
+`[initial = dark]` saves an immutable value when the closure is created.
+Capturing an object keeps a reference to that object.
+
+> **Try it.** Draw `"RDRD"`. Then change the rule so only the end of the
+> route is marked. Can you tell which square came last from a count alone?
+> Try passing `destination(route)` to a version of `render` that also knows
+> the current `Cell`.
+
+## Run it from Swift
+
+Generate Swift from the same file. Save the Swift block as `main.swift`
+in the tour directory.
+
+```swift
+print(draw("RRDDLLUU"))
+let start = Cell(x: 0, y: 0)
+switch walk("RL") {
+case .ok(let path):
+    print(replay(path).visits(start)) // 2
+case .err:
+    print("Invalid route")
+}
+print(draw("RD") { count in count > 0 ? "X" : "." })
+```
+
+```sh
+"$metac" Trail.meta -t swift -o out
+swiftc out/Trail.swift main.swift -o play
+./play
+```
+
+You'll see the original loop, the number `2` and a short path of three
+`X` marks. Swift uses a labeled initializer for `Cell`, positional arguments
+for the generated functions and native pattern matching for `Result`.
+JavaScript uses a `tag` and payload fields. See [enum values](bindings.md#enum-values)
+for the full mapping.
+
+## Extend the plotter
+
+Keep `Trail.meta` as it is. Create a second entry file, `Extras.meta`,
+beside it. Put these imports at the top.
+
+```meta
+import "Trail.meta"
+import JSON
+import Geometry
 import SIMD
+import Concurrency
+```
 
-export func advance(position: Float64x2, velocity: Float64x2, dt: Float64) -> Float64x2 {
-    return position + velocity * dt
+A quoted path is relative to the importing file. Each file loads once.
+All declarations share a namespace, so the new code can call `draw`
+directly. Compile just `Extras.meta`. It includes the plotter.
+
+Start `extra.mjs` with this line.
+
+```js
+import * as app from "./out/Extras.mjs";
+```
+
+Append the remaining Meta blocks to `Extras.meta` and the JavaScript
+blocks to `extra.mjs`. Run this command after each section.
+
+```sh
+"$metac" Extras.meta -t js -o out && node extra.mjs
+```
+
+### Load a drawing from JSON
+
+A saved drawing contains a route and an optional threshold. Keep the
+JSON handling at the edge so that `highlight` can keep taking an ordinary
+string and integer.
+
+```meta
+export func openDrawing(text: String) -> String {
+    switch parseJSON(text) {
+        case .err: return "Invalid JSON"
+        case .ok(root):
+            if let route = root["route"].string {
+                let minimum = root["minimum"].int32 ?? 1
+                return highlight(route, max(1, minimum))
+            }
+            return "Expected a route"
+    }
+}
+
+export func saveDrawing(route: String, minimum: Int32) -> Result<String, JSONError> {
+    return stringifyJSONObject { obj in
+        obj["route"] = route
+        obj["minimum"] = minimum
+    }
 }
 ```
 
-Starting at `Float64x2(1, 2)` with velocity `Float64x2(4, -2)`, a half-second
-step gives `Float64x2(3, 1)`. Read its second lane with `.y` or `[1]`.
+```js
+const saved = app.saveDrawing("RRDDLLUU", 2);
+if (saved.tag === "ok") console.log(app.openDrawing(saved.value));
+// *....
+// .....
+// .....
+console.log(app.openDrawing('{"route":42}')); // Expected a route
+console.log(app.openDrawing("{"));            // Invalid JSON
+```
 
-### Collections and custom types
+A missing field, a JSON null and a value of the wrong type all give
+`null` when you ask for `.string`. Inspect `.kind` when the difference
+matters. The builder overloads its subscript setter, so the same syntax
+writes a string and an integer. See [JSON documents](json.md) for arrays,
+nested builders and encoding errors.
 
-To migrate a custom collection, add `@operator("[]")` to its reader and
-`@operator("[]=")` to its writer. The names `get` and `set` alone no longer
-enable subscripts. Existing calls to these methods by name still work.
-[Collections.meta](../stdlib/Collections.meta) declares readers on `List`
-and `Map`, and adds writers on `MutableList` and `MutableMap`. A read-only
-view sees changes through another reference but cannot write through `[]`.
+### Place a square on screen
 
-Iteration still calls `iterator()` once, then `hasNext() -> Bool` before
-each `next() -> T`.
+The map uses whole squares. A screen layout often needs fractional
+coordinates. Convert the indices to `Float64` before scaling them.
 
-See [Interfaces.meta](../tests/fixtures/Interfaces.meta) for a generic
-type that supports all three operations without importing collections.
-[Cells.meta](../tests/fixtures/Cells.meta) shows how an interface can refine
-another by adding requirements. Inherited requirements can't be redeclared.
-The compiler rejects cycles and ambiguous specializations.
+```meta
+export func center(cell: Cell, side: Float64) -> Point {
+    let origin = Point(Float64(cell.x) * side, Float64(cell.y) * side)
+    return rectCenter(rectFrom(origin, Size(side, side)))
+}
+```
 
-### Current limits and host behavior
+```js
+const point = app.center(new app.Cell(2, 1), 10);
+console.log(point.x, point.y); // 25 15
+```
 
-- Variadic external functions cannot be overloaded. Meta has no
-  method-specific type parameters, reflection or cross-language exceptions.
-- Closure literals are unavailable in inline bodies and field initializers.
-  You can pass a closure to an inline function and call inline functions
-  inside a closure. Wrap a method or generic call in a closure when passing
-  it as a value. Closures cannot call `super`.
-- An `inline` function must return one expression or forward one `Unit`
-  call, including a subscript write. Recursive and virtual inlining and
-  expansion that exposes private members are rejected.
-  [Geometry.meta](../tests/fixtures/Geometry.meta) uses an inline helper with
-  a native Swift type.
-- JavaScript erases interfaces and emits their TypeScript declarations.
-  Exported boundaries check basic scalars and records without deeply
-  validating generic arguments, interfaces or host objects. A read-only
-  type doesn't freeze an object.
-- Swift uses class-bound protocols with primary associated types and
-  `any` existentials. A Swift-targeted interface can refine one generic
-  parent by forwarding each type parameter exactly once, plus non-generic
-  parents.
-- `--check` validates Meta and the selected binding syntax. Build and run
-  each host to verify imports, availability and signatures. The host owns
-  external lifetimes, thread affinity and reentrancy. Meta doesn't prove
-  memory or thread safety. Avoid relying on finalizer timing or the order
-  of independently scheduled events.
+`Geometry` uses [native CoreGraphics types](bindings.md#native-representation-and-inlining)
+on Swift and immutable records on JavaScript. An integer literal can take
+a floating-point type from context. An integer variable needs an explicit
+conversion. This matters for division too. `Float64(5 / 2)` is `2.0`,
+while `Float64(5) / 2` is `2.5`.
+
+### Color a square
+
+Suppose the drawing tool accepts opacity either as a byte from 0 to 255
+or as a fraction from 0 to 1. Both overloads return a single-precision
+number that can scale a color.
+
+```meta
+@jsName("byteOpacity")
+export func opacity(value: UInt8) -> Float32 {
+    return Float32(value) / 255
+}
+
+export func opacity(value: Float32) -> Float32 {
+    return min(1, max(0, value))
+}
+
+export func color(visits: Int32, alpha: UInt8) -> Float32x4 {
+    let blue = Float32x4(0, 0, 1, 1)
+    let red = Float32x4(1, 0, 0, 1)
+    let heat = opacity(Float32(visits) / 2)
+    return lerp(blue, red, heat) * opacity(alpha)
+}
+```
+
+```js
+console.log(app.byteOpacity(255), app.opacity(1.5)); // 1 1
+const purple = app.color(1, 255);
+console.log(purple.x, purple.y, purple.z, purple.w); // 0.5 0 0.5 1
+```
+
+`opacity(alpha)` selects the byte overload in Meta. Both parameter
+types become JavaScript `number`, so `@jsName` gives that overload its own
+[host entry point](bindings.md#exporting-overloads). Swift keeps both names
+as `opacity`.
+
+| Use | Meta type | Detail to remember |
+| --- | --- | --- |
+| Coordinates on the grid | `Int32` | The default for integer literals. Integer division truncates toward zero. |
+| A byte channel | `UInt8` | Literals must fit in 0 through 255. `UInt8(n)` keeps the low eight bits of an integer. |
+| A color component | `Float32` | Each arithmetic step rounds to single precision. |
+| Screen coordinates | `Float64` | The default for decimal literals. |
+
+Integer addition, subtraction and multiplication wrap. `UInt8(-1)` gives
+255 in Meta. Passing `-1` directly to `app.byteOpacity` fails validation.
+Use an `Int32` parameter and convert inside Meta if you want wrapping at
+the boundary.
+
+The four lanes here are red, green, blue and alpha. `lerp` blends the
+colors and `*` scales **all four** lanes by opacity. With a vector on the
+right, `*` multiplies corresponding lanes. Use `dot` to sum the products.
+[SIMD vectors](simd.md) also covers `Float64x2`, `Int32x4` and `UInt8x16`.
+
+### Call a host function
+
+To measure the straight-line distance to the destination, use the
+host's square root function. Give Meta one signature and select its
+implementation at compile time.
+
+```meta
+#if swift
+@native("sqrt(_:)", module: "Foundation")
+#elseif js
+@native("Math.sqrt")
+#endif
+external func squareRoot(value: Float64) -> Float64
+
+export func distance(route: String) -> Float64? {
+    if let end = destination(route) {
+        let offset = Float64x2(Float64(end.x), Float64(end.y))
+        return squareRoot(lengthSquared(offset))
+    }
+    return null
+}
+```
+
+```js
+console.log(app.distance("RRDDLLUU")); // 0
+console.log(app.distance("RRD"));      // 2.23606797749979
+```
+
+The closed loop takes eight steps but ends where it began. `lengthSquared`
+computes `x * x + y * y`. The generated Swift file imports Foundation,
+and the JavaScript file calls `Math.sqrt`. `--check` validates the selected
+declaration. Run each host to check the actual binding. See [native
+bindings](bindings.md) for host classes, initializers and overrides.
+
+### Wait for two routes
+
+Let the host fetch two saved routes. To test without a server, pass
+an async function that returns strings from memory.
+
+```meta
+export async func compareRoutes(load: async (String) -> String) -> String {
+    let a = launch { await load("before") }
+    let b: Task<String> = launch { await load("after") }
+    let before = await a.value()
+    let after = await b.value()
+    return draw(before) + "\n\n" + draw(after)
+}
+```
+
+```js
+const routes = { before: "RR", after: "RRDDLLUU" };
+console.log(await app.compareRoutes(async name => routes[name]));
+// ###..
+// .....
+// .....
+//
+// +##..
+// #.#..
+// ###..
+```
+
+Both loads are scheduled before the first wait. Each `launch` returns
+a task immediately. Calling `await a.value()` again would give the same
+result without starting another load. Dropping a handle doesn't cancel
+the work. Use `import Concurrency` for `launch` and `Task`. Plain `async`
+and `await` work without it.
+
+Every async call needs its own `await`. An async closure can suspend when
+its expected type allows it, as the bodies passed to `launch` do here.
+Other code may run during a wait. Recheck mutable state before applying
+a result.
+
+### Release the board while waiting
+
+A callback stored by the host can keep a board alive. Capture the board
+weakly if the result should be discarded after its owner goes away.
+
+```meta
+export func makeUpdater(board: Board) -> (String) -> Unit {
+    return { [weak board] route in
+        if let board {
+            if case .ok(path) = walk(route) {
+                for cell in path { board.visit(cell) }
+            }
+        }
+    }
+}
+```
+
+```js
+const live = app.makeBoard();
+const update = app.makeUpdater(live);
+update(await Promise.resolve("RL"));
+console.log(live.visits(new app.Cell(0, 0))); // 2
+```
+
+Inside the closure, `board` has type `Board?`. The shorthand `if let board`
+reads it once and keeps the object alive for that branch. Classes and
+interfaces support weak capture. In a method, the same pattern works
+with `[weak this]`. See [Async.meta](../tests/fixtures/Async.meta) for
+an update that checks the receiver after `await`.
+
+### Run the extensions from Swift
+
+Use Swift 6.2 or later on macOS for the async and CoreGraphics examples.
+Save this entry point as `Demo.swift`. Compile it with `Extras.swift` alone,
+since that file already includes the original plotter.
+
+```swift
+@main
+struct Demo {
+    static func main() async {
+        print(center(Cell(x: 2, y: 1), 10)) // (25.0, 15.0)
+        print(color(1, 255))               // SIMD4<Float>(0.5, 0.0, 0.5, 1.0)
+        print(await compareRoutes { name in name == "before" ? "RR" : "RRDDLLUU" })
+    }
+}
+```
+
+```sh
+"$metac" Extras.meta -t swift -o out
+swiftc -swift-version 6 -enable-upcoming-feature NonisolatedNonsendingByDefault \
+    -parse-as-library out/Extras.swift Demo.swift -o demo
+./demo
+```
+
+The [async binding guide](bindings.md#async-bindings) explains the Swift
+compiler option and how calls inherit the caller's isolation.
+
+## Take it further
+
+Try adding an instruction `"S"` that stays on the current square for one
+step. Change just `step`. The first row of `draw("RS")` should now be
+`#+...`, and unwrapping `destination("RS")` should give you `Cell(1, 0)`.
+Pass `{"route":"RS","minimum":2}` to `openDrawing` as JSON text. Only the
+second square should light up. All three functions use `walk`, so the
+new instruction works in every caller.
