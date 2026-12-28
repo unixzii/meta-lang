@@ -337,7 +337,7 @@ impl<'a> Generator<'a> {
                     self.block(pool, body, w);
                     w.close();
                 }
-                Stmt::Switch(value, arms) => {
+                Stmt::Switch { value, arms, .. } => {
                     self.switch(pool, *value, arms, w, |generator, block, w| {
                         generator.block(pool, block, w);
                         !matches!(

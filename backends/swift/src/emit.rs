@@ -1,5 +1,14 @@
 use super::*;
 
+#[derive(Default)]
+struct PatternPlan {
+    head: String,
+    bindings: Vec<String>,
+    tests: Vec<String>,
+    projections: Vec<String>,
+    raw_count: usize,
+}
+
 impl<'a> Generator<'a> {
     pub fn emit(&mut self) -> String {
         let mut w = Writer::new(4);
@@ -267,24 +276,18 @@ impl<'a> Generator<'a> {
         w.close();
     }
 
-    fn pattern(
-        &self,
-        pool: &ExprPool,
-        pattern: &Pattern,
-        bindings: &mut Vec<String>,
-        tests: &mut Vec<String>,
-    ) -> String {
+    fn pattern(&self, pool: &ExprPool, pattern: &Pattern, plan: &mut PatternPlan) -> String {
         match &pattern.kind {
             PatternKind::Any => "_".into(),
             PatternKind::Bind(id) => {
                 let name = ident(&id.name(self.module));
-                bindings.push(name.clone());
+                plan.bindings.push(name.clone());
                 format!("let {name}")
             }
             PatternKind::Test(Test::Present, children) => {
                 format!(
                     ".some({})",
-                    self.pattern(pool, &pool.patterns[*children][0], bindings, tests)
+                    self.pattern(pool, &pool.patterns[*children][0], plan)
                 )
             }
             PatternKind::Test(Test::Null, _) => "nil".into(),
@@ -292,8 +295,9 @@ impl<'a> Generator<'a> {
             PatternKind::Test(Test::Bool(b), _) => b.to_string(),
             PatternKind::Test(Test::Text(s), _) => {
                 // Swift String patterns normalize Unicode. Meta compares exact scalars.
-                let temp = format!("__metaString{}", tests.len());
-                tests.push(format!("{temp}.utf8.elementsEqual({}.utf8)", quote(s)));
+                let temp = format!("__metaString{}", plan.tests.len());
+                plan.tests
+                    .push(format!("{temp}.utf8.elementsEqual({}.utf8)", quote(s)));
                 format!("let {temp}")
             }
             PatternKind::Test(Test::Case(index), children) => {
@@ -306,10 +310,26 @@ impl<'a> Generator<'a> {
                         .iter()
                         .zip(&case.fields)
                         .map(|(p, field)| {
-                            labeled(
-                                field.label.as_deref().unwrap_or("_"),
-                                self.pattern(pool, p, bindings, tests),
-                            )
+                            let value = if !matches!(p.kind, PatternKind::Any)
+                                && expressions::needs_flatten(
+                                    self.module,
+                                    &field.ty,
+                                    &data.generics,
+                                    &self.module.args(pattern.ty),
+                                ) {
+                                // A Swift host can supply either nil or .some(nil).
+                                // Match the flattened value before exposing its bindings.
+                                let raw = format!("__metaRaw{}", plan.raw_count);
+                                plan.raw_count += 1;
+                                let slot = plan.projections.len();
+                                plan.projections.push(String::new());
+                                let nested = self.pattern(pool, p, plan);
+                                plan.projections[slot] = format!("case {nested} = ({raw} ?? nil)");
+                                format!("let {raw}")
+                            } else {
+                                self.pattern(pool, p, plan)
+                            };
+                            labeled(field.label.as_deref().unwrap_or("_"), value)
                         })
                         .collect::<Vec<_>>()
                         .join(", ");
@@ -325,33 +345,79 @@ impl<'a> Generator<'a> {
         pool: &ExprPool,
         value: ExprId,
         arms: &[Arm<B>],
+        conditional: bool,
         w: &mut Writer,
-        emit: impl Fn(&mut Self, &B, &mut Writer),
+        emit: impl Fn(&mut Self, &B, &mut Writer) -> bool,
     ) {
-        w.open_fmt(format_args!(
-            "switch {}",
-            self.operand(pool, &pool.nodes[value])
-        ));
-        for arm in arms {
-            let mut bindings = Vec::new();
-            let mut tests = Vec::new();
-            let pattern =
-                self.pattern(pool, &pool.patterns[arm.pattern], &mut bindings, &mut tests);
-            if let Some(guard) = arm.guard {
-                tests.push(format!("({})", self.operand(pool, &pool.nodes[guard])));
+        let subject = self.operand(pool, &pool.nodes[value]);
+        let plans = arms
+            .iter()
+            .map(|arm| {
+                let mut plan = PatternPlan::default();
+                plan.head = self.pattern(pool, &pool.patterns[arm.pattern], &mut plan);
+                if let Some(guard) = arm.guard {
+                    plan.tests
+                        .push(format!("({})", self.operand(pool, &pool.nodes[guard])));
+                }
+                plan
+            })
+            .collect::<Vec<_>>();
+        if conditional && arms.len() == 1 && plans[0].head == "_" {
+            w.open("do");
+            w.line_fmt(format_args!("_ = {subject}"));
+            emit(self, &arms[0].body, w);
+            w.close();
+            return;
+        }
+        // A Swift switch cannot bind a second pattern inside a where clause.
+        // Conditional matching keeps each projection linear and evaluates the
+        // subject once, even when multiple fields need optional flattening.
+        if conditional || plans.iter().any(|p| !p.projections.is_empty()) {
+            w.open("do");
+            w.line_fmt(format_args!("let __metaSubject = {subject}"));
+            let mut total = false;
+            for (i, (arm, plan)) in arms.iter().zip(plans).enumerate() {
+                let mut conditions = vec![format!("case {} = __metaSubject", plan.head)];
+                conditions.extend(plan.projections);
+                conditions.extend(plan.tests);
+                let header = format!("if {}", conditions.join(", "));
+                if i == 0 {
+                    w.open(header);
+                } else if plan.head == "_" && arm.guard.is_none() {
+                    w.branch("else");
+                    total = true;
+                } else {
+                    w.branch(&format!("else {header}"));
+                }
+                for name in plan.bindings {
+                    w.line(format!("_ = {name}"));
+                }
+                emit(self, &arm.body, w);
             }
-            let guard = if tests.is_empty() {
+            if !total {
+                w.branch("else");
+                w.line("preconditionFailure(\"Unreachable pattern\")");
+            }
+            w.close();
+            w.close();
+            return;
+        }
+        w.open_fmt(format_args!("switch {subject}"));
+        for (arm, plan) in arms.iter().zip(plans) {
+            let guard = if plan.tests.is_empty() {
                 String::new()
             } else {
-                format!(" where {}", tests.join(" && "))
+                format!(" where {}", plan.tests.join(" && "))
             };
-            w.line(format!("case {pattern}{guard}:"));
+            w.line(format!("case {}{guard}:", plan.head));
             w.indent();
             // Bindings may only be used by the guard or disappear after inlining.
-            for name in bindings {
+            for name in plan.bindings {
                 w.line(format!("_ = {name}"));
             }
-            emit(self, &arm.body, w);
+            if emit(self, &arm.body, w) {
+                w.line("break");
+            }
             w.dedent();
         }
         w.close();
@@ -424,14 +490,21 @@ impl<'a> Generator<'a> {
                     self.block(pool, block, w);
                     w.close();
                 }
-                Stmt::Switch(value, arms) => {
-                    self.switch(pool, *value, arms, w, |generator, block, w| {
-                        if block.is_empty() {
-                            w.line("break");
-                        }
+                Stmt::Switch {
+                    value,
+                    arms,
+                    conditional,
+                } => self.switch(
+                    pool,
+                    *value,
+                    arms,
+                    *conditional,
+                    w,
+                    |generator, block, w| {
                         generator.block(pool, block, w);
-                    })
-                }
+                        block.is_empty()
+                    },
+                ),
                 Stmt::Break => w.line("break"),
                 Stmt::Continue => w.line("continue"),
             }

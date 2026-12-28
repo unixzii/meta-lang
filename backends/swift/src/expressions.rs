@@ -39,11 +39,12 @@ impl<'a> Generator<'a> {
             Node::Switch(value, arms) => {
                 let mut w = Writer::new(4);
                 w.indent();
-                self.switch(pool, *value, arms, &mut w, |generator, id, w| {
+                self.switch(pool, *value, arms, false, &mut w, |generator, id, w| {
                     w.line_fmt(format_args!(
                         "return {}",
                         generator.operand(pool, &pool.nodes[*id])
                     ));
+                    false
                 });
                 w.dedent();
                 let body = w.finish();
@@ -515,7 +516,12 @@ impl<'a> Generator<'a> {
     }
 }
 
-fn needs_flatten(module: &Module, result: &Ty, names: &[String], arguments: &[Ty]) -> bool {
+pub(super) fn needs_flatten(
+    module: &Module,
+    result: &Ty,
+    names: &[String],
+    arguments: &[Ty],
+) -> bool {
     let TyKind::Optional(inner) = module.kind(*result) else {
         return false;
     };

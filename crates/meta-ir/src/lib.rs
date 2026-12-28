@@ -297,7 +297,11 @@ pub enum Stmt {
         no: Block,
     },
     While(ExprId, Block),
-    Switch(ExprId, Vec<Arm>),
+    Switch {
+        value: ExprId,
+        arms: Vec<Arm>,
+        conditional: bool,
+    },
     Break,
     Continue,
 }

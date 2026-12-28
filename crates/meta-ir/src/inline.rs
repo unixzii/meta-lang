@@ -96,7 +96,9 @@ impl Expander {
                     self.root(src, expr, None)?;
                     self.block(src, body)?;
                 }
-                Stmt::Switch(expr, arms) => {
+                Stmt::Switch {
+                    value: expr, arms, ..
+                } => {
                     self.root(src, expr, Some(block))?;
                     for arm in arms {
                         let pattern =

@@ -3,13 +3,18 @@ use super::*;
 use meta_syntax::Id;
 
 impl Checker<'_> {
-    fn pattern(&mut self, id: Id<ast::Pattern>, ty: Ty) -> Result<Pattern> {
+    fn pattern(
+        &mut self,
+        id: Id<ast::Pattern>,
+        ty: Ty,
+        scope: &mut BTreeMap<Symbol, Option<Binding>>,
+    ) -> Result<Pattern> {
         use ast::PatternKind as P;
         let pat = &self.tree.patterns[id];
         if let TyKind::Optional(inner) = self.module.kind(ty)
             && !matches!(pat.kind, P::Any | P::Bind(_) | P::Null)
         {
-            let child = self.pattern(id, inner)?;
+            let child = self.pattern(id, inner, scope)?;
             let fields = self.pool.borrow_mut().patterns.list([child]);
             return Ok(Pattern {
                 ty,
@@ -30,6 +35,12 @@ impl Checker<'_> {
             }
             P::Any => PatternKind::Any,
             P::Bind(name) => {
+                if scope
+                    .insert(name.symbol, self.locals.remove(&name.symbol))
+                    .is_some()
+                {
+                    return Err(name.span.error("duplicate local in pattern"));
+                }
                 self.bind(name, ty, false)?;
                 // A caller may have a local with the same spelling as a binding
                 // introduced by an inline switch expression.
@@ -71,7 +82,7 @@ impl Checker<'_> {
                         {
                             return Err(label.span.error("incorrect associated value label"));
                         }
-                        children.push(self.pattern(*child, ty)?);
+                        children.push(self.pattern(*child, ty, scope)?);
                     }
                 } else {
                     children.extend(types.into_iter().map(|ty| Pattern {
@@ -95,13 +106,17 @@ impl Checker<'_> {
         if_case: bool,
     ) -> Result<Stmt> {
         let value = self.expr(value, None)?;
-        self.switch_depth += 1;
+        self.switch_depth += usize::from(!if_case);
         let implicit_else = if_case && self.tree.statements[arms[1].body].is_empty();
         let checked = self.arms(&value, arms, implicit_else, |ctx, block| {
             ctx.block(&ctx.tree.statements[block])
         })?;
-        self.switch_depth -= 1;
-        Ok(Stmt::Switch(self.alloc(value), checked))
+        self.switch_depth -= usize::from(!if_case);
+        Ok(Stmt::Switch {
+            value: self.alloc(value),
+            arms: checked,
+            conditional: if_case,
+        })
     }
 
     pub(super) fn switch_expr(
@@ -165,7 +180,8 @@ impl Checker<'_> {
         let mut covered = Vec::new();
         for arm in arms {
             let saved = self.bindings.len();
-            let pat = self.pattern(arm.pattern, value.ty)?;
+            let mut scope = BTreeMap::new();
+            let pat = self.pattern(arm.pattern, value.ty, &mut scope)?;
             let pattern = self.pool.borrow_mut().patterns.alloc(pat);
             if coverage::missing(
                 self.module,
@@ -194,6 +210,11 @@ impl Checker<'_> {
             let body = body(self, arm.body)?;
             for name in self.bindings.drain(saved..) {
                 self.locals.remove(&name);
+            }
+            for (name, previous) in scope {
+                if let Some(binding) = previous {
+                    self.locals.insert(name, binding);
+                }
             }
             checked.push(Arm {
                 pattern,

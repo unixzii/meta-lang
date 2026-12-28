@@ -818,7 +818,7 @@ fn returns(block: &[Stmt]) -> bool {
     match block.last() {
         Some(Stmt::Return(_)) => true,
         Some(Stmt::If { yes, no, .. }) => returns(yes) && returns(no),
-        Some(Stmt::Switch(_, arms)) => arms.iter().all(|arm| returns(&arm.body)),
+        Some(Stmt::Switch { arms, .. }) => arms.iter().all(|arm| returns(&arm.body)),
         _ => false,
     }
 }
