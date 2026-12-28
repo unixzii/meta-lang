@@ -8,8 +8,8 @@ mod types;
 use meta_ir::{Kind, Module, Ty};
 use meta_syntax::{Result, ast};
 
-pub fn analyze(items: &[ast::Item], target: &str) -> Result<Module> {
-    let mut module = declarations::collect(items, target)?;
+pub fn analyze(items: Vec<ast::Item>, target: &str) -> Result<Module> {
+    let mut module = declarations::collect(&items, target)?;
     declarations::validate(&module)?;
     check::bodies(&mut module, items)?;
     Ok(module)

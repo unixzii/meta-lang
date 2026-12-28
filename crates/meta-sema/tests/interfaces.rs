@@ -3,7 +3,7 @@ use meta_syntax::Result;
 
 fn check(source: &str) -> Result<Module> {
     let module = meta_syntax::parse(0, source, "test")?;
-    meta_sema::analyze(&module.items, "test")
+    meta_sema::analyze(module.items, "test")
 }
 
 #[test]

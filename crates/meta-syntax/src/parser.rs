@@ -4,8 +4,10 @@ use crate::{Result, Span};
 
 /// Parse a single source file for one registered target.
 pub fn parse(file: usize, source: &str, target: &str) -> Result<Module> {
+    let (tokens, literals) = lex(file, source, target)?;
     Parser {
-        tokens: lex(file, source, target)?,
+        tokens,
+        literals,
         pos: 0,
         source,
         depth: 0,
@@ -15,12 +17,21 @@ pub fn parse(file: usize, source: &str, target: &str) -> Result<Module> {
 
 struct Parser<'a> {
     tokens: Vec<Token>,
+    literals: Vec<String>,
     pos: usize,
     source: &'a str,
     depth: usize,
 }
 
 impl Parser<'_> {
+    fn text(&self, token: Token) -> &str {
+        if token.kind == K::String {
+            &self.literals[token.literal as usize]
+        } else {
+            &self.source[token.span.start as usize..token.span.end as usize]
+        }
+    }
+
     fn current(&self) -> &Token {
         &self.tokens[self.pos]
     }
@@ -56,7 +67,7 @@ impl Parser<'_> {
     fn previous_ident(&self) -> Ident {
         let t = &self.tokens[self.pos - 1];
         Ident {
-            text: t.text.clone(),
+            text: self.text(*t).to_owned(),
             span: t.span,
         }
     }
@@ -372,7 +383,8 @@ impl Parser<'_> {
                 let no_value = matches!(
                     self.current().kind,
                     K::RBrace | K::Semi | K::Case | K::Default
-                ) || self.source[start.end..self.current().span.start]
+                ) || self.source
+                    [start.end as usize..self.current().span.start as usize]
                     .contains('\n');
                 StmtKind::Return(if no_value { None } else { Some(self.expr()?) })
             }
@@ -513,14 +525,14 @@ impl Parser<'_> {
     }
 
     fn pratt(&mut self, min_bp: u8) -> Result<Expr> {
-        let token = self.current().clone();
+        let token = *self.current();
         let start = token.span;
         let kind = match token.kind {
-            K::Ident => ExprKind::Name(token.text),
-            K::Integer => ExprKind::Integer(token.text),
-            K::Float => ExprKind::Float(token.text),
+            K::Ident => ExprKind::Name(self.text(token).to_owned()),
+            K::Integer => ExprKind::Integer(self.text(token).to_owned()),
+            K::Float => ExprKind::Float(self.text(token).to_owned()),
             K::True | K::False => ExprKind::Bool(token.kind == K::True),
-            K::String => ExprKind::String(token.text),
+            K::String => ExprKind::String(self.text(token).to_owned()),
             K::Null => ExprKind::Null,
             K::This => ExprKind::This,
             K::Super => ExprKind::Super,

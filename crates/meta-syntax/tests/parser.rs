@@ -19,7 +19,10 @@ bad
     let item = &module.items[0];
     assert!(item.modifiers.export);
     assert_eq!(item.name.span.file, 3);
-    assert_eq!(item.name.span.start, input.find("selected").unwrap());
+    assert_eq!(
+        item.name.span.start as usize,
+        input.find("selected").unwrap()
+    );
 }
 
 #[test]
@@ -107,5 +110,16 @@ fn parser_limits_recursion() {
             .unwrap_err()
             .message
             .contains("limit")
+    );
+}
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn file_indices_cannot_wrap() {
+    assert!(
+        parse(usize::MAX, "", "test")
+            .unwrap_err()
+            .message
+            .contains("too many")
     );
 }

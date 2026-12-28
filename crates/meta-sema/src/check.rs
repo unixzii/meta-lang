@@ -8,8 +8,9 @@ use meta_syntax::{
 
 use crate::{assignable, reference, types};
 
-pub fn bodies(module: &mut Module, items: &[ast::Item]) -> Result<()> {
-    for item in items.iter().filter(|i| !i.modifiers.external) {
+pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
+    // Release each syntax tree as soon as its typed body is complete.
+    for item in items.into_iter().filter(|i| !i.modifiers.external) {
         let name = &item.name.text;
         match &item.kind {
             ItemKind::Function(decl) => {
@@ -120,6 +121,7 @@ pub(crate) struct Checker<'a> {
     pub owner: Option<&'a Nominal>,
     pub generics: &'a [String],
     pub locals: BTreeMap<String, (Ty, bool)>,
+    bindings: Vec<String>,
     pub initializing: bool,
     pub(crate) function: Option<&'a Function>,
     loop_depth: usize,
@@ -144,6 +146,7 @@ impl<'a> Checker<'a> {
             function,
             generics,
             locals,
+            bindings: Vec::new(),
             initializing: false,
             loop_depth: 0,
             switch_depth: 0,
@@ -195,22 +198,25 @@ impl<'a> Checker<'a> {
         if self.locals.contains_key(&name.text) {
             return Err(name.span.error(format!("duplicate local '{}'", name.text)));
         }
+        self.bindings.push(name.text.clone());
         self.locals.insert(name.text.clone(), (ty, mutable));
         Ok(())
     }
 
     fn scoped(&mut self, body: &[ast::Stmt], local: Option<(&Ident, Ty)>) -> Result<Block> {
-        let saved = self.locals.clone();
+        let saved = self.bindings.len();
         if let Some((name, ty)) = local {
             self.bind(name, ty, false)?;
         }
-        let result = self.block(body)?;
-        self.locals = saved;
-        Ok(result)
+        let result = self.block(body);
+        for name in self.bindings.drain(saved..) {
+            self.locals.remove(&name);
+        }
+        result
     }
 
     fn block(&mut self, body: &[ast::Stmt]) -> Result<Block> {
-        let mut result = Vec::new();
+        let mut result = Vec::with_capacity(body.len());
         let mut terminated = false;
         for stmt in body {
             let span = stmt.span;

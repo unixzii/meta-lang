@@ -47,11 +47,11 @@ tokens! {
     Bang => "!", And => "&&", Or => "||", Coalesce => "??",
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Token {
     pub kind: TokenKind,
     pub span: Span,
-    pub text: String,
+    pub literal: u32,
 }
 
 struct Branch {
@@ -115,7 +115,16 @@ impl Conditions {
     }
 }
 
-pub fn lex(file: usize, source: &str, target: &str) -> Result<Vec<Token>> {
+pub fn lex(file: usize, source: &str, target: &str) -> Result<(Vec<Token>, Vec<String>)> {
+    let file = u32::try_from(file).map_err(|_| Span::default().error("too many source files"))?;
+    if source.len() > u32::MAX as usize {
+        return Err(Span {
+            file,
+            ..Span::default()
+        }
+        .error("source file exceeds 32-bit byte offsets"));
+    }
+    let mut literals = Vec::new();
     let mut tokens = Vec::new();
     let mut conditions = Conditions {
         active: true,
@@ -130,8 +139,8 @@ pub fn lex(file: usize, source: &str, target: &str) -> Result<Vec<Token>> {
         if comment.is_none() && trimmed.starts_with('#') {
             let span = Span {
                 file,
-                start: offset - trimmed.len(),
-                end: offset,
+                start: (offset - trimmed.len()) as u32,
+                end: offset as u32,
             };
             conditions.directive(span, trimmed, target)?;
             continue;
@@ -151,7 +160,11 @@ pub fn lex(file: usize, source: &str, target: &str) -> Result<Vec<Token>> {
                 break;
             }
             let start = pos;
-            let span = |end| Span { file, start, end };
+            let span = |end| Span {
+                file,
+                start: start as u32,
+                end: end as u32,
+            };
             let first = rest.as_bytes()[0];
             let kind = match first {
                 c if c.is_ascii_whitespace() => {
@@ -206,9 +219,10 @@ pub fn lex(file: usize, source: &str, target: &str) -> Result<Vec<Token>> {
                     pos += len;
                     tokens.push(Token {
                         kind: TokenKind::String,
-                        text,
+                        literal: literals.len() as u32,
                         span: span(pos),
                     });
+                    literals.push(text);
                     continue;
                 }
                 _ => {
@@ -230,7 +244,7 @@ pub fn lex(file: usize, source: &str, target: &str) -> Result<Vec<Token>> {
             tokens.push(Token {
                 kind,
                 span: span(pos),
-                text: source[start..pos].to_owned(),
+                literal: 0,
             });
         }
     }
@@ -244,12 +258,12 @@ pub fn lex(file: usize, source: &str, target: &str) -> Result<Vec<Token>> {
         kind: TokenKind::Eof,
         span: Span {
             file,
-            start: offset,
-            end: offset,
+            start: offset as u32,
+            end: offset as u32,
         },
-        text: String::new(),
+        literal: 0,
     });
-    Ok(tokens)
+    Ok((tokens, literals))
 }
 
 fn string(rest: &str, error: impl Fn(&str) -> Diagnostic) -> Result<(String, usize)> {

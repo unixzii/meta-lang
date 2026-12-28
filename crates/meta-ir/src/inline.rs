@@ -52,6 +52,9 @@ pub fn expand_inline(module: &mut Module) -> Result<()> {
             },
         );
     }
+    if pass.templates.is_empty() {
+        return Ok(());
+    }
     for function in module.functions_mut() {
         if let Some(args) = &mut function.super_args {
             for expr in args {
