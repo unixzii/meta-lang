@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Meta — Source-to-Source Compiler</title>
+  <meta name="description" content="Meta is a statically typed language that compiles directly to native source files for JavaScript, Swift, Kotlin, C#, and beyond.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-grid">
+      <a href="#top" class="topbar-brand">META</a>
+      <span class="topbar-meta">SOURCE-TO-SOURCE COMPILER</span>
+      <nav class="topbar-nav" aria-label="Primary">
+        <a href="#compare" class="topbar-link">OUTPUT</a>
+        <a href="https://github.com/unixzii/meta-lang" target="_blank" rel="noopener noreferrer" class="topbar-link">
+          <span>GITHUB</span>
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+            <path d="M7 7h10v10" />
+            <path d="M7 17 17 7" />
+          </svg>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- 01 HERO -->
+    <section class="hero" aria-label="Overview">
+      <div class="hero-stage">
+        <div class="hero-index-row">
+          <span class="index-tag">01</span>
+          <span class="index-label">ONE SOURCE, EVERY LANGUAGE</span>
+        </div>
+
+        <h1 class="hero-wordmark">Meta</h1>
+
+        <div class="hero-statement-grid">
+          <p class="hero-lead">
+            Write shared domain logic once in a statically typed language.
+            Compile directly to readable, idiomatic source files for every host.
+          </p>
+          <dl class="hero-specs">
+            <div class="spec-row">
+              <dt>INPUT</dt>
+              <dd>Single <code>.meta</code> module</dd>
+            </div>
+            <div class="spec-row">
+              <dt>TARGETS</dt>
+              <dd>JavaScript, Swift, and maybe more</dd>
+            </div>
+            <div class="spec-row">
+              <dt>RUNTIME</dt>
+              <dd>None</dd>
+            </div>
+          </dl>
+        </div>
+      </div>
+
+      <div class="hero-scroll-cue">
+        <a href="#compare" class="scroll-cue-link">
+          <span>SCROLL TO INSPECT COMPILED OUTPUT</span>
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+            <path d="M12 5v14" />
+            <path d="m19 12-7 7-7-7" />
+          </svg>
+        </a>
+      </div>
+    </section>
+
+    <!-- 02 STICKY SPLIT-SCREEN COMPILATION SHOWCASE -->
+    <section class="compare-runway" id="compare" aria-label="Side-by-side compilation showcase">
+      <div class="compare-sticky" id="compare-sticky">
+        <div class="compare-grid" id="compare-grid">
+          <!-- LEFT PANE: META SOURCE (FIXED) -->
+          <div class="pane pane-left" id="pane-left">
+            <div class="pane-header pane-header-light">
+              <div class="pane-title-group">
+                <span class="pane-index">02</span>
+                <span class="pane-role">META SOURCE</span>
+              </div>
+              <span class="pane-filename">Checkout.meta</span>
+            </div>
+
+            <div class="code-stage" id="stage-meta" aria-label="Meta source code"></div>
+
+            <div class="pane-footer pane-footer-light">
+              <span class="footer-tag" id="meta-block-tag">01 STRUCT</span>
+              <span class="footer-caption" id="meta-block-desc">Immutable value type with Int32 cent fields</span>
+            </div>
+          </div>
+
+          <!-- RIGHT PANE: TARGET OUTPUT (JS -> SWIFT) -->
+          <div class="pane pane-right" id="pane-right">
+            <div class="pane-header pane-header-dark">
+              <div class="target-switch" role="tablist" aria-label="Compiled target language">
+                <button type="button" class="switch-btn is-active" id="btn-js" role="tab" aria-selected="true" data-jump="js">
+                  <span class="switch-num">01</span>
+                  <span>JavaScript</span>
+                </button>
+                <button type="button" class="switch-btn" id="btn-swift" role="tab" aria-selected="false" data-jump="swift">
+                  <span class="switch-num">02</span>
+                  <span>Swift</span>
+                </button>
+                <span class="switch-btn is-disabled" aria-disabled="true">
+                  <span class="switch-num">03</span>
+                  <span>More soon</span>
+                </span>
+              </div>
+              <span class="pane-filename pane-filename-dark" id="right-filename">Checkout.mjs</span>
+            </div>
+
+            <div class="right-layers" id="right-layers">
+              <div class="code-stage code-layer is-active" id="stage-js" aria-label="Compiled JavaScript output"></div>
+              <div class="code-stage code-layer layer-swift" id="stage-swift" aria-label="Compiled Swift output"></div>
+            </div>
+
+            <div class="pane-footer pane-footer-dark">
+              <span class="footer-tag footer-tag-dark" id="target-block-tag">JS CLASS</span>
+              <span class="footer-caption footer-caption-dark" id="target-block-desc">Frozen ES class with Int32 boundary checks</span>
+            </div>
+          </div>
+
+          <!-- CENTER SEAM SVG CORRESPONDENCE OVERLAY -->
+          <svg class="seam-overlay" id="seam-overlay" aria-hidden="true"></svg>
+        </div>
+      </div>
+    </section>
+
+    <!-- 03 CLOSING CTA -->
+    <section class="cta" id="start" aria-label="Get started">
+      <div class="cta-inner">
+        <div class="cta-index-row">
+          <span class="index-tag">03</span>
+          <span class="index-label">GETTING STARTED</span>
+        </div>
+
+        <h2 class="cta-title">Start vibing with Meta</h2>
+
+        <div class="cta-bottom-grid">
+          <div class="cta-action-col">
+            <p class="cta-copy">
+              Inspect the compiler, standard library, and host bindings.
+              Built in Rust with zero third-party dependencies.
+            </p>
+            <a
+              class="cta-button"
+              href="https://github.com/unixzii/meta-lang"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <svg class="icon icon-md" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z" />
+              </svg>
+              <span>GitHub</span>
+              <span class="cta-repo">unixzii/meta-lang</span>
+              <svg class="icon icon-md" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+                <path d="M7 7h10v10" />
+                <path d="M7 17 17 7" />
+              </svg>
+            </a>
+          </div>
+
+          <div class="cta-cli-col">
+            <div class="cli-box">
+              <div class="cli-head">
+                <span class="mono-label">CLI</span>
+                <button type="button" class="copy-btn" id="copy-cli">
+                  <svg class="icon icon-xs" id="copy-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" stroke-linejoin="miter" aria-hidden="true">
+                    <rect width="14" height="14" x="8" y="8" />
+                    <path d="M4 16H2V2h14v2" />
+                  </svg>
+                  <span id="copy-label">COPY</span>
+                </button>
+              </div>
+              <pre class="cli-code" id="cli-code"><code>metac YourMasterpiece.meta --target js
+metac YourMasterpiece.meta --target swift</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-grid">
+      <span>© 2026-PRESENT CYANDEV</span>
+      <span>MITNC-1.1</span>
+    </div>
+  </footer>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
