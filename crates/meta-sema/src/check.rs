@@ -189,14 +189,9 @@ impl<'a> Checker<'a> {
         if let Some(args) = init.and_then(|f| f.super_args.as_ref()) {
             let args = &self.tree.arguments[*args];
             let parent = &self.module.types[data.base.as_ref().unwrap()];
-            let constructor = parent.constructor().unwrap();
             self.simple(args.iter().map(|a| &a.value))?;
-            let values = self.arguments(
-                args,
-                &constructor.params,
-                &Substitution::new(),
-                data.name.span,
-            )?;
+            let (constructor, _, values) =
+                self.initializer_call(parent, args, &[], None, data.name.span)?;
             plan.super_call = Some((constructor.id.clone(), values));
         }
         let body = init
@@ -597,8 +592,32 @@ impl<'a> Checker<'a> {
                     local.read()
                 } else {
                     let text = &self.module.symbols[*name];
-                    let Some(f) = self.module.functions.get(text) else {
-                        return Err(span.error(format!("unknown value '{text}'")));
+                    let f = match self.module.functions.overloads(text) {
+                        [] => return Err(span.error(format!("unknown value '{text}'"))),
+                        [only] => only,
+                        group => {
+                            let Some(TyKind::Function(sig)) =
+                                hint.map(|t| self.module.kind(self.module.tcx.required(*t)))
+                            else {
+                                return Err(span.error(format!("overloaded reference '{text}' requires an expected function type")));
+                            };
+                            group
+                                .iter()
+                                .find(|f| {
+                                    f.generics.is_empty()
+                                        && f.is_async == sig.is_async
+                                        && f.result == sig.result()
+                                        && f.params
+                                            .iter()
+                                            .map(|p| p.ty)
+                                            .eq(sig.params().iter().copied())
+                                })
+                                .ok_or_else(|| {
+                                    span.error(format!(
+                                        "no matching overload for reference '{text}'"
+                                    ))
+                                })?
+                        }
                     };
                     if !f.generics.is_empty() || f.variadic || (f.inline && !f.meta.exported) {
                         return Err(

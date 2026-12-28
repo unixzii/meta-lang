@@ -59,6 +59,22 @@ impl Module {
         }
     }
 
+    /// Match a specialized interface requirement or a native base method
+    /// against its implementation, independent of parameter names.
+    pub fn implementation<'a>(
+        &self,
+        data: &'a Nominal,
+        required: &Function,
+        subst: &Substitution,
+    ) -> Option<&'a Function> {
+        data.methods.overloads(&required.id.name).iter().find(|f| {
+            f.params.iter().map(|p| p.ty).eq(required
+                .params
+                .iter()
+                .map(|p| self.tcx.substitute(p.ty, subst)))
+        })
+    }
+
     pub fn payload_types(&self, ty: Ty, index: usize) -> Vec<Ty> {
         let data = &self.types[self.name(ty)];
         let subst = data
@@ -95,6 +111,7 @@ pub struct Metadata {
     pub access: Access,
     pub native: Option<Attribute>,
     pub operator: Option<Operator>,
+    pub js_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

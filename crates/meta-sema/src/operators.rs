@@ -42,11 +42,15 @@ fn table(module: &Module, data: &Nominal) -> Result<Table> {
             // A witness or override inherits the operator, but retains its
             // own method identity. A refined interface keeps the parent view.
             let name = &requirement.id.name;
-            let (receiver, method) = match data.methods.get(name) {
+            let (receiver, method) = match module.implementation(
+                data,
+                requirement,
+                &substitute_receiver(module, parent, &source),
+            ) {
                 Some(implementation) => (data.ty, implementation),
                 None => (source, requirement),
             };
-            if let Some(previous) = roles.insert(name, op) {
+            if let Some(previous) = roles.insert(&method.id, op) {
                 if previous != op {
                     return Err(method
                         .name

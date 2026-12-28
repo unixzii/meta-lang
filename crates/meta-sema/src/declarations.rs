@@ -45,7 +45,23 @@ fn metadata(
     }
     let mut native = None;
     let mut operator = None;
+    let mut js_name = None;
     for attr in &item.attributes {
+        if attr.name.text == "jsName" {
+            if !exported
+                || external
+                || item.overriding
+                || !attr.options.is_empty()
+                || js_name.is_some()
+            {
+                return Err(attr
+                    .name
+                    .span
+                    .error("expected one @jsName on an exported function, method or initializer"));
+            }
+            js_name = Some(attr.value.text.clone());
+            continue;
+        }
         if attr.name.text == "operator" {
             let Some(arity) = method_arity else {
                 return Err(attr
@@ -103,6 +119,7 @@ fn metadata(
         open: item.open,
         native,
         operator,
+        js_name,
     })
 }
 
@@ -111,20 +128,30 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         symbols,
         ..Default::default()
     };
-    let mut names = BTreeSet::new();
+    let mut names = BTreeMap::new();
     for item in items {
         let text = &module.symbols[item.name.symbol];
-        if builtin(text) || !names.insert(item.name.symbol) {
+        let function = matches!(item.kind, ItemKind::Function(_));
+        if builtin(text)
+            || names
+                .insert(item.name.symbol, function)
+                .is_some_and(|old| !old || !function)
+        {
             return Err(item
                 .name
                 .span
                 .error(format!("duplicate or reserved declaration '{text}'")));
         }
-        if matches!(item.kind, ItemKind::Function(_)) {
+        if function {
             continue;
         }
         let name = item.name.spelling(&module.symbols);
         let meta = metadata(&item.modifiers, &name, target, None, None)?;
+        if meta.js_name.is_some() {
+            return Err(name
+                .span
+                .error("@jsName requires a function, method or initializer"));
+        }
         let kind = match &item.kind {
             ItemKind::Enum(values) => {
                 if values.is_empty() || meta.external {
@@ -192,6 +219,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         match &item.kind {
             ItemKind::Function(decl) => {
                 let f = signature(&module, item, decl, None, target)?;
+                check_overload(&module, &module.functions, &f)?;
                 module.functions.insert(f);
             }
             ItemKind::Nominal(decl) => {
@@ -268,6 +296,12 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                     if !members.insert(field.name.symbol) {
                         return Err(field.name.span.error("duplicate member"));
                     }
+                    if meta.js_name.is_some() {
+                        return Err(field
+                            .name
+                            .span
+                            .error("@jsName requires a function, method or initializer"));
+                    }
                     let ty = value_type(&module, &owner.type_params, &field.ty)?;
                     fields.push(Field {
                         name: field.name.spelling(&module.symbols),
@@ -280,10 +314,11 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                     let ItemKind::Function(decl) = &method.kind else {
                         unreachable!()
                     };
-                    if !members.insert(method.name.symbol) {
+                    if members.contains(&method.name.symbol) {
                         return Err(method.name.span.error("duplicate member"));
                     }
                     let f = signature(&module, method, decl, Some(owner), target)?;
+                    check_overload(&module, &methods, &f)?;
                     methods.insert(f);
                 }
                 let owner = module.types.get_mut(name).unwrap();
@@ -329,6 +364,33 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
         }
     }
     Ok(module)
+}
+
+// Labels, effects and result types cannot distinguish two overloads.
+// Rename generic parameters by position before comparing input types.
+fn check_overload(module: &Module, functions: &Functions, f: &Function) -> Result<()> {
+    for other in functions.overloads(&f.id.name) {
+        if f.variadic || other.variadic {
+            return Err(f.name.span.error("variadic functions cannot be overloaded"));
+        }
+        let subst = other
+            .type_params
+            .iter()
+            .copied()
+            .zip(f.type_params.iter().copied())
+            .collect();
+        if f.params.iter().map(|p| p.ty).eq(other
+            .params
+            .iter()
+            .map(|p| module.tcx.substitute(p.ty, &subst)))
+        {
+            return Err(f.name.span.error(format!(
+                "duplicate overload '{}' with the same parameter types",
+                f.name.text
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn signature(
@@ -487,10 +549,12 @@ pub fn validate(module: &Module) -> Result<()> {
     for ty in module.types.values() {
         let base = ty.base.as_ref().map(|b| &module.types[b]);
         if let Some(parent) = base
-            && (ty.constructor().is_none()
+            && (!ty.methods.contains_key(INIT)
                 || parent
-                    .constructor()
-                    .is_none_or(|f| f.meta.access == Access::Private))
+                    .methods
+                    .overloads(INIT)
+                    .iter()
+                    .all(|f| f.meta.access == Access::Private))
         {
             return Err(ty
                 .name
@@ -524,8 +588,14 @@ pub fn validate(module: &Module) -> Result<()> {
             if base.is_some_and(|t| t.field(&f.id.name).is_some()) {
                 return Err(f.name.span.error("method conflicts with inherited field"));
             }
-            let inherited = base.and_then(|t| t.methods.get(&f.id.name));
+            let inherited = base.and_then(|t| module.implementation(t, f, &Substitution::new()));
             match inherited {
+                None if f.overrides && base.is_some_and(|t| t.methods.contains_key(&f.id.name)) => {
+                    return Err(f
+                        .name
+                        .span
+                        .error("override does not match the inherited signature or access"));
+                }
                 None if f.overrides => {
                     return Err(f.name.span.error("no inherited method to override"));
                 }

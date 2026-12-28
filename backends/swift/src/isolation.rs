@@ -35,9 +35,15 @@ pub(super) fn callers(module: &Module) -> Result<BTreeSet<Rc<FunctionId>>> {
     // A requirement and each witness must agree on the extra parameter.
     for data in module.types.values().filter(|d| !d.interfaces.is_empty()) {
         for parent in module.interfaces(&data.ty) {
-            for requirement in module.types[module.name(parent)].methods.values() {
-                let name = &requirement.id.name;
-                if let Some(witness) = data.methods.get(name)
+            let interface = &module.types[module.name(parent)];
+            let subst = interface
+                .type_params
+                .iter()
+                .copied()
+                .zip(module.args(parent).iter().copied())
+                .collect();
+            for requirement in interface.methods.values() {
+                if let Some(witness) = module.implementation(data, requirement, &subst)
                     && !witness.is_async
                 {
                     edges

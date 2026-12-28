@@ -1,7 +1,8 @@
-//! Static operator dispatch. The result is a normal method call, including
-//! the declaring receiver's type arguments for native bindings and inlining.
+//! Static dispatch shared by functions, methods, initializers and operators.
+//! Only the winning declaration and its typed arguments reach the IR.
 use super::*;
-use crate::calls::substitute_receiver;
+use crate::calls::{infer, substitute_receiver};
+use meta_syntax::ast::Argument;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
@@ -15,8 +16,7 @@ enum Rank {
 struct Candidate<'a> {
     method: &'a Function,
     subst: Substitution,
-    // Operators take at most two explicit operands. The receiver is fixed.
-    ranks: [Rank; 2],
+    ranks: Vec<Rank>,
 }
 
 impl Candidate<'_> {
@@ -36,7 +36,10 @@ impl Candidate<'_> {
 
     // A better key conversion cannot compensate for a worse value conversion.
     fn beats(&self, other: &Self) -> bool {
-        self.ranks != other.ranks && self.ranks.iter().zip(other.ranks).all(|(a, b)| *a <= b)
+        if self.ranks == other.ranks {
+            return self.method.type_params.is_empty() && !other.method.type_params.is_empty();
+        }
+        self.ranks.iter().zip(&other.ranks).all(|(a, b)| a <= b)
     }
 }
 
@@ -84,7 +87,7 @@ impl Checker<'_> {
             candidates.push(Candidate {
                 method,
                 subst: substitute_receiver(self.module, owner, &view),
-                ranks: [Rank::Exact; 2],
+                ranks: vec![Rank::Exact; ids.len()],
             });
         }
         if candidates.is_empty() {
@@ -92,16 +95,119 @@ impl Checker<'_> {
         }
 
         let mut values = [None, None];
+        let (chosen, args) =
+            self.resolve(candidates, ids, &mut values[..ids.len()], span, || {
+                format!("operator '{}' on '{name}'", op.spelling())
+            })?;
+        Ok(self.invoke_method(receiver, chosen.method, &chosen.subst, args, span))
+    }
+
+    pub(crate) fn named_call<'a>(
+        &self,
+        name: &str,
+        variants: Vec<(&'a Function, Substitution)>,
+        args: &[Argument],
+        types: &[Ty],
+        hint: Option<&Ty>,
+        span: Span,
+    ) -> Result<(&'a Function, Substitution, Vec<Expr>)> {
+        let ids = args.iter().map(|a| a.value).collect::<Vec<_>>();
+        let mut values = vec![None; args.len()];
+        let mut candidates = Vec::new();
+        for (method, mut subst) in variants {
+            if method.params.len() != args.len()
+                || method.params.iter().zip(args).any(|(p, a)| {
+                    a.label
+                        .is_some_and(|l| self.module.symbols[l.symbol] != p.name.text)
+                })
+            {
+                continue;
+            }
+            let generics = if method.is_init() {
+                &self.module.types[method.id.owner.as_ref().unwrap()].type_params
+            } else {
+                &method.type_params
+            };
+            if !types.is_empty() {
+                if generics.len() != types.len() {
+                    continue;
+                }
+                subst.extend(generics.iter().copied().zip(types.iter().copied()));
+            } else if !generics.is_empty() {
+                // Infer from inputs before using any remaining generic result context.
+                for (i, param) in method.params.iter().enumerate() {
+                    if !generics
+                        .iter()
+                        .any(|p| !subst.contains_key(p) && self.module.tcx.contains(param.ty, *p))
+                    {
+                        continue;
+                    }
+                    if values[i].is_none() {
+                        values[i] = self.infer_operand(ids[i])?;
+                    }
+                    if let Some(value) = &values[i] {
+                        infer(self.module, &param.ty, &value.ty, &mut subst);
+                    }
+                }
+                if let Some(expected) = hint {
+                    let result = if method.is_init() {
+                        self.module.types[method.id.owner.as_ref().unwrap()].ty
+                    } else {
+                        method.result
+                    };
+                    infer(self.module, &result, expected, &mut subst);
+                }
+                if generics.iter().any(|p| !subst.contains_key(p)) {
+                    let checkpoint = self.pool.borrow().checkpoint();
+                    let trial = self.infer_signature(method, generics, args, span, subst);
+                    self.pool.borrow_mut().rewind(checkpoint);
+                    let Ok(inferred) = trial else { continue };
+                    subst = inferred;
+                }
+            }
+            if self.check_bounds(method, &subst, span).is_err() {
+                continue;
+            }
+            candidates.push(Candidate {
+                method,
+                subst,
+                ranks: vec![Rank::Exact; ids.len()],
+            });
+        }
+        if candidates.is_empty() {
+            return Err(span.error(format!(
+                "no matching overload for '{name}' with {} argument(s)",
+                args.len()
+            )));
+        }
+        let (chosen, args) = self.resolve(candidates, &ids, &mut values, span, || {
+            format!("overload for '{name}'")
+        })?;
+        Ok((chosen.method, chosen.subst, args))
+    }
+
+    fn resolve<'a>(
+        &self,
+        mut candidates: Vec<Candidate<'a>>,
+        ids: &[ast::ExprId],
+        values: &mut [Option<Expr>],
+        span: Span,
+        description: impl Fn() -> String,
+    ) -> Result<(Candidate<'a>, Vec<Expr>)> {
         for (i, id) in ids.iter().enumerate() {
             let first = candidates[0].parameter(self.module, i);
-            if candidates
-                .iter()
-                .all(|c| c.parameter(self.module, i) == first)
+            if values[i].is_none()
+                && candidates
+                    .iter()
+                    .all(|c| c.parameter(self.module, i) == first)
             {
                 values[i] = Some(self.expected(id, &first)?);
                 continue;
             }
-            let value = self.infer_operand(*id)?;
+            let value = match values[i].take() {
+                Some(value) => Some(value),
+                None => self.infer_operand(*id)?,
+            };
             let mut conversions = BTreeMap::new();
             for candidate in &candidates {
                 let param = candidate.parameter(self.module, i);
@@ -115,8 +221,10 @@ impl Checker<'_> {
                     .map(|v| self.module.describe(v.ty))
                     .unwrap_or_else(|| "contextual expression".into());
                 return Err(self.tree.exprs[*id].span.error(format!(
-                    "no matching operator '{}' on '{name}' for argument {} of type {found}; candidates: {}",
-                    op.spelling(), i + 1, signatures(&candidates, self.module)
+                    "no matching {} for argument {} of type {found}; candidates: {}",
+                    description(),
+                    i + 1,
+                    signatures(&candidates, self.module)
                 )));
             }
             candidates.retain_mut(|candidate| {
@@ -142,15 +250,17 @@ impl Checker<'_> {
 
         let mut best = candidates
             .iter()
-            .filter(|c| !candidates.iter().any(|other| other.beats(c)));
-        let chosen = best.next().unwrap();
+            .enumerate()
+            .filter(|(_, c)| !candidates.iter().any(|other| other.beats(c)));
+        let (winner, _) = best.next().unwrap();
         if best.next().is_some() {
             return Err(span.error(format!(
-                "ambiguous operator '{}' on '{name}'; candidates: {}",
-                op.spelling(),
+                "ambiguous {}; candidates: {}",
+                description(),
                 signatures(&candidates, self.module)
             )));
         }
+        let chosen = candidates.swap_remove(winner);
         let mut args = Vec::with_capacity(ids.len());
         for (i, id) in ids.iter().enumerate() {
             let param = chosen.parameter(self.module, i);
@@ -168,7 +278,7 @@ impl Checker<'_> {
             };
             args.push(arg);
         }
-        Ok(self.invoke_method(receiver, chosen.method, &chosen.subst, args, span))
+        Ok((chosen, args))
     }
 
     // Independent inference gives identity(42) and integer-valued switches
@@ -194,6 +304,13 @@ impl Checker<'_> {
     fn accepts_hint(&self, id: ast::ExprId) -> bool {
         match self.tree.exprs[id].kind {
             E::Switch(..) => true,
+            E::Name(n) => {
+                self.module
+                    .functions
+                    .overloads(&self.module.symbols[n])
+                    .len()
+                    > 1
+            }
             E::Integer(n) => n > i32::MAX as f64,
             E::Unary(Unary::Negate, child) => {
                 matches!(self.tree.exprs[child].kind, E::Integer(n) if n > -(i32::MIN as f64))
@@ -206,8 +323,9 @@ impl Checker<'_> {
                         let name = &self.module.symbols[n];
                         self.module
                             .functions
-                            .get(name)
-                            .is_some_and(|f| !f.generics.is_empty())
+                            .overloads(name)
+                            .iter()
+                            .any(|f| !f.generics.is_empty())
                             || self
                                 .module
                                 .types

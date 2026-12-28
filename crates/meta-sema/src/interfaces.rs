@@ -14,6 +14,7 @@ pub fn validate(module: &Module) -> Result<()> {
     for ty in module.types.values().filter(|t| !t.interfaces.is_empty()) {
         let mut seen = BTreeMap::new();
         let mut members = BTreeSet::new();
+        let mut signatures = BTreeSet::new();
         let span = ty.name.span;
         for interface in module.interfaces(&ty.ty) {
             if ty.meta.exported {
@@ -37,7 +38,11 @@ pub fn validate(module: &Module) -> Result<()> {
             for field in &parent.fields {
                 let n = &field.name.text;
                 if ty.kind == Kind::Interface {
-                    if ty.field(n).is_some() || ty.methods.contains_key(n) || !members.insert(n) {
+                    if ty.field(n).is_some()
+                        || ty.methods.contains_key(n)
+                        || signatures.iter().any(|(name, _)| *name == n)
+                        || !members.insert(n)
+                    {
                         return Err(span.error(format!("ambiguous inherited requirement '{n}'")));
                     }
                 } else {
@@ -58,11 +63,23 @@ pub fn validate(module: &Module) -> Result<()> {
             for method in parent.methods.values() {
                 let n = &method.id.name;
                 if ty.kind == Kind::Interface {
-                    if ty.field(n).is_some() || ty.methods.contains_key(n) || !members.insert(n) {
+                    let params = method
+                        .params
+                        .iter()
+                        .map(|p| module.tcx.substitute(p.ty, &subst))
+                        .collect::<Vec<_>>();
+                    if ty.field(n).is_some()
+                        || members.contains(n)
+                        || module.implementation(ty, method, &subst).is_some()
+                        || !signatures.insert((n, params))
+                    {
                         return Err(span.error(format!("ambiguous inherited requirement '{n}'")));
                     }
                 } else {
-                    let Some(actual) = ty.methods.get(n) else {
+                    let Some(actual) = module.implementation(ty, method, &subst) else {
+                        if ty.methods.contains_key(n) {
+                            return Err(span.error(format!("method does not satisfy '{name}.{n}'")));
+                        }
                         return Err(
                             span.error(format!("missing method '{n}' required by '{name}'"))
                         );
@@ -72,10 +89,6 @@ pub fn validate(module: &Module) -> Result<()> {
                         || actual.overrides
                         || actual.is_async != method.is_async
                         || actual.result != module.tcx.substitute(method.result, &subst)
-                        || actual.params.iter().map(|p| p.ty).ne(method
-                            .params
-                            .iter()
-                            .map(|p| module.tcx.substitute(p.ty, &subst)))
                     {
                         return Err(actual
                             .name

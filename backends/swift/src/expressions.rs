@@ -61,7 +61,11 @@ impl<'a> Generator<'a> {
                 let f = self.module.function(id);
                 let name = self.function_name(f);
                 if !self.callers.contains(id) {
-                    return name;
+                    return if self.module.functions.overloads(&id.name).len() > 1 {
+                        format!("({name} as {})", self.ty(&expr.ty))
+                    } else {
+                        name
+                    };
                 }
                 // Taking a reference drops default arguments in Swift. Adapt
                 // the hidden isolation parameter back to the Meta signature.

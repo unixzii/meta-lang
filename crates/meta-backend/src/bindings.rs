@@ -1,6 +1,6 @@
 use meta_ir::{Attribute, Function, Ident, Kind, Metadata, Module};
 use meta_syntax::Result;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Site {
@@ -51,7 +51,9 @@ pub fn original<'a>(module: &'a Module, f: &'a Function) -> &'a Function {
             .base
             .as_ref()
             .unwrap();
-        &module.types[base].methods[&f.id.name]
+        module
+            .implementation(&module.types[base], f, &Default::default())
+            .expect("validated override")
     } else {
         f
     }
@@ -113,10 +115,10 @@ pub fn validate_classes(
                     .error("only construction: direct is supported"));
             }
         }
-        let mut names = BTreeSet::new();
+        let mut names = BTreeMap::new();
         for field in &data.fields {
             let key = native_name(&field.meta, &field.name.text);
-            if !names.insert(key.to_owned()) {
+            if names.insert(key.to_owned(), None).is_some() {
                 return Err(field
                     .name
                     .span
@@ -125,7 +127,9 @@ pub fn validate_classes(
         }
         for method in data.methods.values().filter(|f| !f.is_init()) {
             let key = method_name(original(module, method));
-            if !names.insert(key.clone()) {
+            if let Some(previous) = names.insert(key.clone(), Some(&method.id.name))
+                && previous != Some(&method.id.name)
+            {
                 return Err(method
                     .name
                     .span

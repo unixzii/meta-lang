@@ -89,7 +89,7 @@ pub(crate) fn substitute_receiver(module: &Module, data: &Nominal, ty: &Ty) -> S
 
 // A concrete class need not have the same generic arity or parameter
 // order as an interface it implements. Infer from the actual conformance.
-fn infer(module: &Module, formal: &Ty, actual: &Ty, subst: &mut Substitution) {
+pub(crate) fn infer(module: &Module, formal: &Ty, actual: &Ty, subst: &mut Substitution) {
     match module.kind(*formal) {
         TyKind::Param(_) => {
             subst.entry(*formal).or_insert(*actual);
@@ -215,7 +215,7 @@ impl Checker<'_> {
         let TyKind::Named(n, _) = self.module.kind(*self.bound(&receiver.ty)) else {
             return self.builtin_method(receiver, name, &[], span, true);
         };
-        let (owner, instantiated) = self.declaring_type(self.bound(&receiver.ty), name, false);
+        let (owner, instantiated) = self.declaring_field(self.bound(&receiver.ty), name);
         let f = owner
             .field(name)
             .ok_or_else(|| field.span.error(format!("unknown field '{name}' on '{n}'")))?;
@@ -236,15 +236,9 @@ impl Checker<'_> {
         })
     }
 
-    fn declaring_type(&self, ty: &Ty, name: &str, method: bool) -> (&Nominal, Ty) {
+    fn declaring_field(&self, ty: &Ty, name: &str) -> (&Nominal, Ty) {
         let data = &self.module.types[self.module.name(*ty)];
-        let defines = |t: &Nominal| {
-            if method {
-                t.methods.contains_key(name)
-            } else {
-                t.field(name).is_some()
-            }
-        };
+        let defines = |t: &Nominal| t.field(name).is_some();
         if !defines(data) {
             if let Some(base) = &data.base
                 && defines(&self.module.types[base])
@@ -314,32 +308,28 @@ impl Checker<'_> {
                 if self.locals.contains_key(symbol) {
                     return self.indirect(self.expr(callee, None)?, &types, args, span);
                 }
-                if let Some(f) = self.module.functions.get(name) {
-                    let params = if f.variadic {
-                        Parameters::Repeated(&f.params[0], args.len())
-                    } else {
-                        Parameters::Fixed(&f.params)
-                    };
-                    let mut seed = Substitution::new();
-                    if types.is_empty()
-                        && let Some(expected) = hint
-                    {
-                        infer(self.module, &f.result, expected, &mut seed);
-                    }
-                    let (subst, args) =
-                        self.specialize(&f.type_params, types, params, args, span, seed)?;
-                    for (param, bound) in &f.bounds {
-                        let index = f.generics.iter().position(|n| n == param).unwrap();
-                        let actual = &subst[&f.type_params[index]];
-                        let expected = self.module.tcx.substitute(*bound, &subst);
-                        if !crate::assignable(self.bound(actual), &expected, self.module) {
-                            return Err(span.error(format!(
-                                "type argument {} does not satisfy {param}: {}",
-                                self.module.describe(*actual),
-                                self.module.describe(expected)
-                            )));
+                let group = self.module.functions.overloads(name);
+                if !group.is_empty() {
+                    let (f, subst, args) = if let [f] = group {
+                        let params = if f.variadic {
+                            Parameters::Repeated(&f.params[0], args.len())
+                        } else {
+                            Parameters::Fixed(&f.params)
+                        };
+                        let mut seed = Substitution::new();
+                        if types.is_empty()
+                            && let Some(expected) = hint
+                        {
+                            infer(self.module, &f.result, expected, &mut seed);
                         }
-                    }
+                        let (subst, args) =
+                            self.specialize(&f.type_params, types, params, args, span, seed)?;
+                        self.check_bounds(f, &subst, span)?;
+                        (f, subst, args)
+                    } else {
+                        let variants = group.iter().map(|f| (f, Substitution::new())).collect();
+                        self.named_call(name, variants, args, &types, hint, span)?
+                    };
                     let types = f.type_params.iter().map(|n| subst[n]).collect();
                     Ok(self.invoke(
                         span,
@@ -390,7 +380,7 @@ impl Checker<'_> {
                 let name = &self.module.symbols[member.symbol];
                 let ty = self.bound(&receiver.ty);
                 if matches!(self.module.kind(*ty), TyKind::Named(..))
-                    && self.declaring_type(ty, name, false).0.field(name).is_some()
+                    && self.declaring_field(ty, name).0.field(name).is_some()
                 {
                     let value = self.field(receiver, member, span)?;
                     return self.indirect(value, &types, args, span);
@@ -399,6 +389,47 @@ impl Checker<'_> {
             }
             _ => self.indirect(self.expr(callee, None)?, &types, args, span),
         }
+    }
+
+    pub(crate) fn check_bounds(
+        &self,
+        f: &Function,
+        subst: &Substitution,
+        span: Span,
+    ) -> Result<()> {
+        for (param, bound) in &f.bounds {
+            let index = f.generics.iter().position(|n| n == param).unwrap();
+            let actual = &subst[&f.type_params[index]];
+            let expected = self.module.tcx.substitute(*bound, subst);
+            if !crate::assignable(self.bound(actual), &expected, self.module) {
+                return Err(span.error(format!(
+                    "type argument {} does not satisfy {param}: {}",
+                    self.module.describe(*actual),
+                    self.module.describe(expected)
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn infer_signature(
+        &self,
+        f: &Function,
+        generics: &[Ty],
+        args: &[Argument],
+        span: Span,
+        seed: Substitution,
+    ) -> Result<Substitution> {
+        self.specialize(
+            generics,
+            vec![],
+            Parameters::Fixed(&f.params),
+            args,
+            span,
+            seed,
+        )
+        .map(|(subst, _)| subst)
     }
 
     fn indirect(&self, callee: Expr, types: &[Ty], args: &[Argument], span: Span) -> Result<Expr> {
@@ -453,17 +484,50 @@ impl Checker<'_> {
         let TyKind::Named(n, _) = self.module.kind(*self.bound(&receiver.ty)) else {
             return self.builtin_method(receiver, name, args, span, false);
         };
-        let (owner, instantiated) = self.declaring_type(self.bound(&receiver.ty), name, true);
-        let f = owner
-            .methods
-            .get(name)
-            .ok_or_else(|| span.error(format!("unknown method '{name}' on '{n}'")))?;
-        self.access(owner, &f.meta, span)?;
         if self.initializing && matches!(receiver.node, Node::This | Node::Super) {
             return Err(span.error("cannot call an instance method during initialization"));
         }
-        let subst = substitute_receiver(self.module, owner, &instantiated);
-        let args = self.arguments(args, &f.params, &subst, span)?;
+        let ty = *self.bound(&receiver.ty);
+        let owner = &self.module.types[n];
+        let direct = owner.methods.overloads(name);
+        let (f, subst, args) = if let [only] = direct
+            && owner.base.is_none()
+            && (owner.kind != Kind::Interface || owner.interfaces.is_empty())
+        {
+            self.access(owner, &only.meta, span)?;
+            let subst = substitute_receiver(self.module, owner, &ty);
+            let args = self.arguments(args, &only.params, &subst, span)?;
+            (only, subst, args)
+        } else {
+            let mut sources = vec![ty];
+            if let Some(base) = &owner.base {
+                sources.push(self.module.types[base].ty);
+            }
+            if owner.kind == Kind::Interface {
+                sources.extend(self.module.interfaces(&ty));
+            }
+            let mut variants = Vec::new();
+            let mut hidden = None;
+            for source in sources {
+                let data = &self.module.types[self.module.name(source)];
+                let subst = substitute_receiver(self.module, data, &source);
+                for f in data.methods.overloads(name) {
+                    if source != ty && self.module.implementation(owner, f, &subst).is_some() {
+                        continue;
+                    }
+                    if let Err(error) = self.access(data, &f.meta, span) {
+                        hidden = Some(error);
+                    } else {
+                        variants.push((f, subst.clone()));
+                    }
+                }
+            }
+            if variants.is_empty() {
+                return Err(hidden
+                    .unwrap_or_else(|| span.error(format!("unknown method '{name}' on '{n}'"))));
+            }
+            self.named_call(name, variants, args, &[], None, span)?
+        };
         Ok(self.invoke_method(receiver, f, &subst, args, span))
     }
 
@@ -501,6 +565,17 @@ impl Checker<'_> {
         if data.kind == Kind::Enum {
             return Err(span.error("use an enum case to construct an enum"));
         }
+        if data.methods.overloads(INIT).len() > 1 {
+            let (init, subst, args) = self.initializer_call(data, args, &types, hint, span)?;
+            return Ok(self.invoke(
+                span,
+                self.module.tcx.substitute(data.ty, &subst),
+                Target::Construct(init.id.index),
+                None,
+                args,
+                vec![],
+            ));
+        }
         let params = if let Some(f) = data.constructor() {
             self.access(data, &f.meta, span)?;
             Parameters::Fixed(&f.params)
@@ -532,6 +607,27 @@ impl Checker<'_> {
             args,
             vec![],
         ))
+    }
+
+    pub(crate) fn initializer_call<'a>(
+        &self,
+        data: &'a Nominal,
+        args: &[Argument],
+        types: &[Ty],
+        hint: Option<&Ty>,
+        span: Span,
+    ) -> Result<(&'a Function, Substitution, Vec<Expr>)> {
+        let variants = data
+            .methods
+            .overloads(INIT)
+            .iter()
+            .filter(|f| self.access(data, &f.meta, span).is_ok())
+            .map(|f| (f, Substitution::new()))
+            .collect::<Vec<_>>();
+        if variants.is_empty() {
+            return Err(span.error("initializer is not accessible here"));
+        }
+        self.named_call(&data.name.text, variants, args, types, hint, span)
     }
 
     fn specialize(
