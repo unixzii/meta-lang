@@ -472,8 +472,7 @@ impl<'a> Checker<'a> {
                 .iter()
                 .map(|c| c.name.text.clone())
                 .collect(),
-            TyKind::Result(..) => ["ok".into(), "err".into()].into_iter().collect(),
-            _ => return Err(value.span.error("switch requires an enum or Result")),
+            _ => return Err(value.span.error("switch requires an enum")),
         };
         let mut checked = Vec::new();
         self.switch_depth += 1;
@@ -492,12 +491,20 @@ impl<'a> Checker<'a> {
             } else {
                 pending.clear();
             }
-            let local = match (&arm.binding, self.module.kind(value.ty), pattern.as_deref()) {
-                (None, _, _) => None,
-                (Some(name), TyKind::Result(ok, err), Some(case)) => {
-                    Some((name, if case == "ok" { ok } else { err }))
-                }
-                _ => return Err(arm.span.error("only Result cases have a payload")),
+            let local = if let (Some(name), Some(case)) = (&arm.binding, &pattern) {
+                let data = &self.module.types[self.module.name(value.ty)];
+                let index = data
+                    .cases
+                    .iter()
+                    .position(|c| c.name.text == *case)
+                    .unwrap();
+                let types = self.module.payload_types(value.ty, index);
+                let [ty] = types.as_slice() else {
+                    return Err(name.span.error("expected one associated value"));
+                };
+                Some((name, *ty))
+            } else {
+                None
             };
             checked.push(Arm {
                 pattern,

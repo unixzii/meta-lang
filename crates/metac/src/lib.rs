@@ -15,12 +15,29 @@ pub fn backends() -> Vec<Box<dyn Backend>> {
 }
 
 pub fn compile(input: &Path, name: &str, backend: &dyn Backend) -> Result<Vec<Output>, String> {
+    compile_with_options(input, name, backend, Options::default())
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Options {
+    pub no_prelude: bool,
+}
+
+pub fn compile_with_options(
+    input: &Path,
+    name: &str,
+    backend: &dyn Backend,
+    options: Options,
+) -> Result<Vec<Output>, String> {
     if !meta_backend::identifier(name) {
         return Err(format!(
             "invalid module name '{name}', use --module with an identifier"
         ));
     }
     let mut loader = loader::Loader::new(backend.name());
+    if !options.no_prelude {
+        loader.prelude()?;
+    }
     loader.load(input)?;
     let mut outputs = generate(
         std::mem::take(&mut loader.module),

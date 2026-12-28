@@ -92,13 +92,6 @@ impl Backend for Swift {
             w.line("#endif");
             w.blank();
         }
-        if generator.features.result {
-            w.line("public enum MetaRuntimeResult<Success, Failure> {");
-            w.line("    case ok(Success)");
-            w.line("    case err(Failure)");
-            w.line("}");
-            w.blank();
-        }
         if generator.features.async_coalesce {
             w.line(include_str!("runtime/AsyncCoalesce.swift"));
             w.blank();
@@ -145,7 +138,6 @@ struct Features {
     async_types: bool,
     arithmetic: bool,
     text: bool,
-    result: bool,
 }
 
 struct Generator<'a> {
@@ -236,10 +228,6 @@ impl Generator<'_> {
                 } else {
                     format!("{t}?")
                 }
-            }
-            TyKind::Result(ok, err) => {
-                self.features.result = true;
-                format!("MetaRuntimeResult<{}, {}>", self.ty(&ok), self.ty(&err))
             }
         }
     }

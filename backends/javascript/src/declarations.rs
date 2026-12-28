@@ -35,10 +35,6 @@ impl Generator<'_> {
                 )
             }
             TyKind::Optional(inner) => format!("{} | null", self.ts(&inner)),
-            TyKind::Result(ok, err) => {
-                self.features.result = true;
-                format!("MetaRuntimeResult<{}, {}>", self.ts(&ok), self.ts(&err))
-            }
         }
     }
 

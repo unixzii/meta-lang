@@ -146,7 +146,11 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
     for item in items {
         let name = &module.symbols[item.name.symbol];
         if !matches!(item.kind, ItemKind::Function(_)) {
-            generic_params(&item.generics, &module)?;
+            generic_params(
+                &item.generics,
+                &module,
+                matches!(item.kind, ItemKind::Enum(_)).then_some(name),
+            )?;
             if let Some(bound) = item.generics.iter().find_map(|p| p.bound.as_ref()) {
                 return Err(bound
                     .name
@@ -306,7 +310,7 @@ fn signature(
     let name = item.name.spelling(&module.symbols);
     let meta = metadata(&item.modifiers, &name, target, owner.map(|t| &t.meta))?;
     let span = item.name.span;
-    let generics = generic_params(&item.generics, module)?;
+    let generics = generic_params(&item.generics, module, None)?;
     if !generics.is_empty() && owner.is_some() {
         return Err(span.error("only top-level Meta functions support generic parameters"));
     }
@@ -542,10 +546,6 @@ fn check_layout<'a>(
                 check_layout(module, &field.ty, stack, name)?;
             }
             stack.pop();
-        }
-        TyKind::Result(a, b) => {
-            check_layout(module, &a, stack, name)?;
-            check_layout(module, &b, stack, name)?;
         }
         _ => {}
     }

@@ -57,6 +57,21 @@ impl Module {
         }
     }
 
+    pub fn payload_types(&self, ty: Ty, index: usize) -> Vec<Ty> {
+        let data = &self.types[self.name(ty)];
+        let subst = data
+            .type_params
+            .iter()
+            .copied()
+            .zip(self.args(ty).iter().copied())
+            .collect();
+        data.cases[index]
+            .fields
+            .iter()
+            .map(|p| self.tcx.substitute(p.ty, &subst))
+            .collect()
+    }
+
     pub fn functions(&self) -> impl Iterator<Item = &Function> {
         self.functions
             .values()
@@ -373,6 +388,4 @@ pub enum Builtin {
     EndsWith,
     Contains,
     SliceScalars,
-    Ok,
-    Err,
 }

@@ -540,3 +540,37 @@ fn task_handles_use_ordinary_generic_bindings() {
         "unknown method",
     );
 }
+
+#[test]
+fn prelude_is_an_ordinary_idempotent_import() {
+    let p = Project::new(
+        "import Prelude enum E { case test } export func f() -> Result<Int32, String> { return .err(\"bad\") }",
+    );
+    assert_eq!(
+        p.compile("swift").unwrap().matches("enum Result<").count(),
+        1
+    );
+    let p = Project::new("func f() -> Result<Int32, String> { return .ok(1) }");
+    assert!(p.compile("js").unwrap().contains("Result.ok(1)"));
+    let output = p
+        .command()
+        .args(["-t", "js", "--check", "--no-prelude"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unknown type 'Result'"));
+    let p = Project::new("enum Result { case custom }");
+    assert!(
+        p.command()
+            .args(["-t", "swift", "--check", "--no-prelude"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    for name in ["ok", "err"] {
+        let p = Project::new(&format!(
+            "func f() -> Result<Int32, Int32> {{ return {name}(1) }}"
+        ));
+        assert!(p.compile("js").unwrap_err().contains("unknown function"));
+    }
+}

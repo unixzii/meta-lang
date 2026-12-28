@@ -37,15 +37,12 @@ impl<'a> Generator<'a> {
                             params.push(arg);
                             fields.push(format!("[{}]: {value}", quote(&case.key(i))));
                         }
-                        let factory = if params.is_empty() {
-                            String::new()
+                        let value = format!("Object.freeze({{ {} }})", fields.join(", "));
+                        if params.is_empty() {
+                            format!("[{key}]: {value}")
                         } else {
-                            format!("({}) => ", params.join(", "))
-                        };
-                        format!(
-                            "[{key}]: {factory}Object.freeze({{ {} }})",
-                            fields.join(", ")
-                        )
+                            format!("[{key}]({}) {{ return {value}; }}", params.join(", "))
+                        }
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
@@ -251,12 +248,13 @@ impl<'a> Generator<'a> {
                 }
                 Stmt::Switch(value, arms) => {
                     let tmp = self.temp();
-                    let tag =
-                        if matches!(self.module.kind(pool.nodes[*value].ty), TyKind::Result(..)) {
-                            ".tag"
-                        } else {
-                            ""
-                        };
+                    let tag = if self.module.types[self.module.name(pool.nodes[*value].ty)]
+                        .has_payload()
+                    {
+                        ".tag"
+                    } else {
+                        ""
+                    };
                     w.line_fmt(format_args!(
                         "const {tmp} = {};",
                         self.operand(pool, &pool.nodes[*value])
@@ -270,7 +268,13 @@ impl<'a> Generator<'a> {
                             .unwrap_or_else(|| "default:".into());
                         w.open(label);
                         if let Some(n) = &arm.binding {
-                            w.line_fmt(format_args!("const {} = {tmp}.value;", local(n)));
+                            let data = &self.module.types[self.module.name(pool.nodes[*value].ty)];
+                            let case = data
+                                .cases
+                                .iter()
+                                .find(|c| Some(&c.name.text) == arm.pattern.as_ref())
+                                .unwrap();
+                            w.line_fmt(format_args!("const {} = {tmp}.{};", local(n), case.key(0)));
                         }
                         self.block(pool, &arm.body, w);
                         if !matches!(arm.body.last(), Some(Stmt::Return(_) | Stmt::Continue)) {

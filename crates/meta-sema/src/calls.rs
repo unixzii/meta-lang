@@ -668,7 +668,6 @@ impl Checker<'_> {
         hint: Option<&Ty>,
     ) -> Result<Expr> {
         use Builtin::*;
-        use std::result::Result::{Err, Ok};
         if !types.is_empty() {
             return Err(span.error("unexpected type arguments"));
         }
@@ -702,21 +701,6 @@ impl Checker<'_> {
                 }
                 (SameIdentity, Ty::BOOL, vec![a, b])
             }
-            "ok" | "err" => {
-                arity(span, 1, args.len())?;
-                let Some((ty, TyKind::Result(good, bad))) = hint
-                    .map(|ty| self.module.tcx.required(*ty))
-                    .map(|ty| (ty, self.module.kind(ty)))
-                else {
-                    return Err(span.error("expected a contextual Result type"));
-                };
-                let (op, arg) = if name == "ok" {
-                    (Builtin::Ok, good)
-                } else {
-                    (Builtin::Err, bad)
-                };
-                (op, ty, vec![self.expected(&args[0].value, &arg)?])
-            }
             _ => return Err(span.error(format!("unknown function or type '{name}'"))),
         };
         Ok(self.invoke(span, ty, Target::Builtin(op), None, args, vec![]))
@@ -731,7 +715,6 @@ impl Checker<'_> {
         property: bool,
     ) -> Result<Expr> {
         use Builtin::*;
-        use std::result::Result::{Err, Ok};
         if matches!(self.module.kind(receiver.ty), TyKind::Optional(_)) {
             return Err(span.error(format!(
                 "unwrap '{}' with if let before using '{name}'",

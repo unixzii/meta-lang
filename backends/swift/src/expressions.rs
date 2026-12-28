@@ -158,7 +158,7 @@ impl<'a> Generator<'a> {
                         .as_ref()
                         .map(|r| self.expr(pool, &pool.nodes[*r]))
                         .unwrap_or_default();
-                    self.builtin(pool, *op, r, &pool.nodes[*args], &expr.ty)
+                    self.builtin(pool, *op, r, &pool.nodes[*args])
                 }
             },
             Node::Unary(op, inner) => {
@@ -422,14 +422,7 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn builtin(
-        &mut self,
-        pool: &ExprPool,
-        op: Builtin,
-        r: String,
-        args: &[Expr],
-        ty: &Ty,
-    ) -> String {
+    fn builtin(&mut self, pool: &ExprPool, op: Builtin, r: String, args: &[Expr]) -> String {
         use Builtin::*;
         let values = self.arguments(pool, args, &[]);
         match op {
@@ -450,10 +443,6 @@ impl<'a> Generator<'a> {
                 self.features.text = true;
                 let name = if op == Contains { "Contains" } else { "Slice" };
                 format!("__meta{name}({r}, {values})")
-            }
-            Ok | Err => {
-                let tag = if op == Ok { "ok" } else { "err" };
-                format!("{}.{tag}({values})", self.ty(ty))
             }
         }
     }

@@ -229,10 +229,6 @@ impl<'a> Generator<'a> {
                 self.features.text = true;
                 format!("__metaSlice({r}, {args})")
             }
-            Ok | Err => {
-                let tag = if op == Ok { "ok" } else { "err" };
-                format!("Object.freeze({{ tag: \"{tag}\", value: {args} }})")
-            }
         }
     }
 }

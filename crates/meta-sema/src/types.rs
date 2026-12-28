@@ -6,17 +6,7 @@ use meta_syntax::{Result, ast};
 pub fn builtin(name: &str) -> bool {
     matches!(
         name,
-        "Unit"
-            | "Bool"
-            | "Int32"
-            | "Float64"
-            | "String"
-            | "Result"
-            | "min"
-            | "max"
-            | "sameIdentity"
-            | "ok"
-            | "err"
+        "Unit" | "Bool" | "Int32" | "Float64" | "String" | "min" | "max" | "sameIdentity"
     )
 }
 
@@ -31,13 +21,21 @@ pub fn check_spelling(text: &str, span: meta_syntax::Span) -> Result<()> {
     Ok(())
 }
 
-pub fn generic_params(params: &[ast::TypeParameter], module: &Module) -> Result<Vec<String>> {
+pub fn generic_params(
+    params: &[ast::TypeParameter],
+    module: &Module,
+    enum_owner: Option<&str>,
+) -> Result<Vec<String>> {
     let mut names = BTreeSet::new();
     for parameter in params {
         let param = &parameter.name;
         check_name(param, &module.symbols)?;
         let text = &module.symbols[param.symbol];
-        if builtin(text) || module.types.contains_key(text) || !names.insert(text) {
+        // Enum parameters are lexical inside payload declarations. A consumer
+        // declaring a type named T or E must not invalidate imported enums.
+        let conflicts =
+            enum_owner.map_or_else(|| module.types.contains_key(text), |owner| owner == text);
+        if builtin(text) || conflicts || !names.insert(text) {
             return Err(param
                 .span
                 .error(format!("invalid or duplicate type parameter '{}'", text)));
@@ -75,7 +73,6 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
     let param = params.iter().find(|&&p| module.name(p) == name);
     let arity = match name {
         "Unit" | "Bool" | "Int32" | "Float64" | "String" => 0,
-        "Result" => 2,
         _ if param.is_some() => 0,
         _ => module
             .types
@@ -96,13 +93,6 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
         "Int32" => Ty::I32,
         "Float64" => Ty::F64,
         "String" => Ty::TEXT,
-        "Result" => {
-            if !matches!(module.kind(args[1]), TyKind::Named(n, _) if module.types[n].kind == Kind::Enum)
-            {
-                return Err(span.error("the error type of Result must be an enum"));
-            }
-            module.tcx.result(args[0], args[1])
-        }
         _ => param
             .copied()
             .unwrap_or_else(|| module.tcx.named(DefId(syntax.name.symbol), args)),

@@ -40,9 +40,6 @@ impl Backend for JavaScript {
         js.push_str(&code);
         let declarations = generator.declarations();
         let mut ts = header(module, true);
-        if generator.features.result {
-            ts.push_str("export type MetaRuntimeResult<T, E> = { readonly tag: \"ok\", readonly value: T } | { readonly tag: \"err\", readonly value: E };\n");
-        }
         ts.push_str(&declarations);
         Ok(vec![
             Output {
@@ -222,7 +219,6 @@ struct Features {
     callbacks: bool,
     arithmetic: bool,
     text: bool,
-    result: bool,
 }
 
 struct Generator<'a> {

@@ -228,16 +228,17 @@ enum Problem {
 
 func checkPlay(input: String?, bonus: Bool) -> Result<Play, Problem> {
     if let word = input {
-        if word.isEmpty { return err(Problem.empty) }
-        if word.scalarCount > 7 { return err(Problem.tooLong) }
-        return ok(makePlay(word, bonus))
+        if word.isEmpty { return .err(.empty) }
+        if word.scalarCount > 7 { return .err(.tooLong) }
+        return .ok(makePlay(word, bonus))
     }
-    return err(Problem.skipped)
+    return .err(.skipped)
 }
 ```
 
-The return type tells Meta that `ok` takes a `Play` and `err` takes a
-`Problem`. The error type must be an enum. We left `export` off both
+The return type tells Meta that `.ok` takes a `Play` and `.err` takes a
+`Problem`. The standard library defines `Result<T, E>` in the automatically
+imported Prelude. Both type arguments can be ordinary value types. We left `export` off both
 declarations because only Meta code needs to see these details.
 
 Use `switch` to get the value out. Each name in parentheses exists only
@@ -246,13 +247,13 @@ in its own case.
 ```meta
 export func message(input: String?) -> String {
     switch checkPlay(input, false) {
-        case ok(play):
+        case .ok(play):
             return "Accepted " + play.word
-        case err(reason):
+        case .err(reason):
             switch reason {
-                case skipped: return "Skipped"
-                case empty: return "Enter a word"
-                case tooLong: return "Use at most seven letters"
+                case .skipped: return "Skipped"
+                case .empty: return "Enter a word"
+                case .tooLong: return "Use at most seven letters"
             }
     }
 }
@@ -264,9 +265,8 @@ console.log(game.message("sunshine")); // Use at most seven letters
 ```
 
 A switch must cover every possibility. Cases never fall through. You can
-write `case .empty:` or `case empty:`, and use a final `default:` to cover
-remaining cases. Enum cases have no payload. For a result, write `case err:`
-when you don't need the reason.
+use a final `default:` to cover remaining cases. Write `case .err:` when
+you don't need the reason.
 
 > **Try it.** Add `duplicate` to `Problem` and run `--check`. The diagnostic
 > points to the switch that needs a new message. Adding a case to the enum
@@ -291,8 +291,8 @@ func accepted(words: List<String>) -> List<Play> {
     let plays = mutableListOf<Play>()
     for word in words {
         switch checkPlay(word, false) {
-            case ok(play): plays.add(play)
-            case err: continue
+            case .ok(play): plays.add(play)
+            case .err: continue
         }
     }
     return plays
@@ -472,10 +472,10 @@ export class Player: Scored {
 
     func submit(input: String?, bonus: Bool) -> Bool {
         switch checkPlay(input, bonus) {
-            case ok(play):
+            case .ok(play):
                 this.record(play)
                 return true
-            case err:
+            case .err:
                 return false
         }
     }

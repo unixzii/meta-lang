@@ -14,6 +14,7 @@ Options:
   -t, --target <target>     Select one registered backend
   -o, --output <directory>  Output directory [default: generated]
       --module <name>       Output stem [default: input stem]
+      --no-prelude          Skip the implicit import of Prelude
       --check               Validate without writing files
       --list-targets        List registered backends
   -V, --version             Print the compiler version
@@ -36,6 +37,7 @@ fn run() -> Result<(), String> {
     let mut target = None;
     let mut module = None;
     let mut check = false;
+    let mut options = metac::Options::default();
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -58,6 +60,7 @@ fn run() -> Result<(), String> {
                 }
                 return Ok(());
             }
+            "--no-prelude" => options.no_prelude = true,
             "--check" => check = true,
             "-t" | "--target" => target = Some(value()?),
             "-o" | "--output" => out = PathBuf::from(value()?),
@@ -77,7 +80,7 @@ fn run() -> Result<(), String> {
         .as_deref()
         .or_else(|| input.file_stem()?.to_str())
         .ok_or("missing module name")?;
-    let outputs = metac::compile(&input, name, backend.as_ref())?;
+    let outputs = metac::compile_with_options(&input, name, backend.as_ref(), options)?;
     if !check {
         write_files(&out, outputs).map_err(|e| format!("{}: {e}", out.display()))?;
     }

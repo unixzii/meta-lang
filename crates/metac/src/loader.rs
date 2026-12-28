@@ -39,6 +39,28 @@ impl<'a> Loader<'a> {
         self.file(Source { path, text })
     }
 
+    pub fn prelude(&mut self) -> Result<(), String> {
+        self.library(
+            "Prelude".into(),
+            "Prelude.meta",
+            STDLIB
+                .iter()
+                .find(|(name, _)| *name == "Prelude.meta")
+                .expect("missing embedded Prelude")
+                .1,
+        )
+    }
+
+    fn library(&mut self, module: String, name: &str, text: &str) -> Result<(), String> {
+        if self.libraries.insert(module) {
+            self.file(Source {
+                path: Path::new("stdlib").join(name),
+                text: text.into(),
+            })?;
+        }
+        Ok(())
+    }
+
     fn file(&mut self, source: Source) -> Result<(), String> {
         let file = self.sources.len();
         let dir = source.path.parent().unwrap_or(Path::new(".")).to_owned();
@@ -59,12 +81,7 @@ impl<'a> Loader<'a> {
                         .error(format!("unknown standard module '{}'", import.text))
                         .render(&self.sources));
                 };
-                if self.libraries.insert(import.text) {
-                    self.file(Source {
-                        path: Path::new("stdlib").join(name),
-                        text: (*text).into(),
-                    })?;
-                }
+                self.library(import.text, &name, text)?;
             } else {
                 let path = dir.join(&import.text);
                 if path.extension().is_none_or(|ext| ext != "meta") {

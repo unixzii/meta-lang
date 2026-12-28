@@ -28,8 +28,8 @@ export enum Failure {
 }
 
 export async func lookup(source: NativeSource, offline: Bool) -> Result<Int32, Failure> {
-    if offline { return err(Failure.offline) }
-    return ok(await source.fetch())
+    if offline { return .err(.offline) }
+    return .ok(await source.fetch())
 }
 
 export func start(source: NativeSource) -> Task<Result<Int32, Failure>> {
@@ -48,10 +48,10 @@ export func onClick(source: NativeSource) -> () -> Task<Result<Int32, Failure>> 
 export async func consume(source: NativeSource) -> Int32 {
     let pending = forward(source)
     switch await pending.value() {
-        case ok(value):
+        case .ok(value):
             source.checkContext()
             return value
-        case err: return 0
+        case .err: return 0
     }
 }
 

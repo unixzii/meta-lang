@@ -15,21 +15,21 @@ export func arithmetic(a: Int32, b: Int32) -> Int32 {
 
 export func parseValue(value: Int32?) -> Result<Int32, Problem> {
     if let number = value {
-        if number < 0 { return err(Problem.negative) }
-        return ok(number)
+        if number < 0 { return .err(.negative) }
+        return .ok(number)
     }
-    return err(Problem.missing)
+    return .err(.missing)
 }
 
 export func explain(value: Int32?) -> String {
     switch parseValue(value) {
-        case ok(number):
+        case .ok(number):
             if number == 0 { return "zero" }
             return "positive"
-        case err(reason):
+        case .err(reason):
             switch reason {
-                case missing: return "missing"
-                case negative: return "negative"
+                case .missing: return "missing"
+                case .negative: return "negative"
             }
     }
 }

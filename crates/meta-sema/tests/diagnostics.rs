@@ -32,7 +32,7 @@ fn checks_control_flow() {
     rejects("func f() { if 1 { return } }", "expected Bool");
     rejects("func f() { return; f() }", "unreachable");
     rejects(
-        "enum A { case a, b } func f(x: A) { switch x { case a: } }",
+        "enum A { case a, b } func f(x: A) { switch x { case .a: } }",
         "missing b",
     );
 }

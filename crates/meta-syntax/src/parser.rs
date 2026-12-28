@@ -536,7 +536,7 @@ impl Parser<'_> {
                         None
                     } else {
                         self.expect(K::Case)?;
-                        self.eat(K::Dot);
+                        self.expect(K::Dot)?;
                         Some(self.ident()?)
                     };
                     let binding = if self.eat(K::LParen) {

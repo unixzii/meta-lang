@@ -92,7 +92,6 @@ enum Key {
     Named(DefId, TypeArgs),
     Param(TypeParamId),
     Optional(Ty),
-    Result(Ty, Ty),
     Function(Signature),
 }
 
@@ -108,7 +107,6 @@ pub enum TyKind<'a> {
     Named(&'a str, TypeArgs),
     Param(&'a str),
     Optional(Ty),
-    Result(Ty, Ty),
     Function(Signature),
 }
 
@@ -144,10 +142,6 @@ impl TypeContext {
 
     pub fn param(&self, owner: DefId, name: Symbol) -> Ty {
         self.intern(Key::Param(TypeParamId { owner, name }))
-    }
-
-    pub fn result(&self, ok: Ty, err: Ty) -> Ty {
-        self.intern(Key::Result(ok, err))
     }
 
     pub fn function(&self, params: &[Ty], result: Ty, is_async: bool) -> Ty {
@@ -187,7 +181,6 @@ impl TypeContext {
         match self.key(ty) {
             Key::Param(_) => ty == param,
             Key::Optional(inner) => self.contains(inner, param),
-            Key::Result(a, b) => self.contains(a, param) || self.contains(b, param),
             Key::Named(_, args) | Key::Function(Signature { types: args, .. }) => {
                 args.iter().any(|a| self.contains(*a, param))
             }
@@ -212,7 +205,6 @@ impl TypeContext {
                 self.function(&params, sub(sig.result()), sig.is_async)
             }
             Key::Optional(inner) => self.optional(sub(inner)),
-            Key::Result(a, b) => self.result(sub(a), sub(b)),
         }
     }
 }
@@ -230,7 +222,6 @@ impl Module {
                 Key::Param(p) => TyKind::Param(&self.symbols[p.name]),
                 Key::Function(sig) => TyKind::Function(sig),
                 Key::Optional(t) => TyKind::Optional(t),
-                Key::Result(a, b) => TyKind::Result(a, b),
             },
         }
     }
@@ -244,7 +235,6 @@ impl Module {
             TyKind::Text => "String",
             TyKind::Named(n, _) | TyKind::Param(n) => n,
             TyKind::Optional(_) => "Optional",
-            TyKind::Result(..) => "Result",
             TyKind::Function(_) => "<function>",
         }
     }
@@ -253,7 +243,6 @@ impl Module {
         match self.kind(ty) {
             TyKind::Named(_, args) | TyKind::Function(Signature { types: args, .. }) => args,
             TyKind::Optional(inner) => TypeArgs::new(&[inner]),
-            TyKind::Result(a, b) => TypeArgs::new(&[a, b]),
             _ => TypeArgs::new(&[]),
         }
     }
