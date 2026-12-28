@@ -272,6 +272,70 @@ you don't need the reason.
 > points to the switch that needs a new message. Adding a case to the enum
 > alone doesn't make the game detect repeated words.
 
+## Match associated values
+
+An enum can carry different data in each case. In a separate file, try
+modeling a word lookup with a cached result and a network response.
+
+```meta
+export enum Lookup<T> {
+    case idle
+    case cached(T, Int32)
+    case response(status: Int32, T)
+}
+
+export func display(result: Result<Lookup<String>, String>) -> String {
+    return switch result {
+        case .ok(.idle): "Waiting"
+        case .ok(.cached(word, age)) where age < 60: word
+        case .ok(.cached): "Refresh"
+        case .ok(.response(status: 200, word)): word
+        case .ok(.response(_, _)): "Try again"
+        case .err(message): message
+    }
+}
+
+export func cachedWord(input: Lookup<String>) -> String? {
+    if case .cached(word, _) = input { return word }
+    return null
+}
+```
+
+Construct a value with `Lookup.cached("moon", 3)` or `Lookup<String>.idle`.
+With a known destination type, `let saved: Lookup<String> = .cached("moon", 3)`
+also works. Supply explicit arguments or a type annotation when inference
+cannot determine every generic parameter. In particular, `Result.ok(42)`
+alone gives no information about the error type.
+
+Each associated value can have a label. Constructors and patterns follow
+declaration order. You can omit a label or spell it exactly as declared.
+Use a dot for an enum case at every level. In `.err(.offline)`, `.offline`
+tests another case. In `.err(reason)`, `reason` binds the payload to an
+immutable local for this arm. An underscore ignores one value. Omitting
+the whole parenthesized pattern ignores every payload of that case.
+
+A switch evaluates its subject once. Arms run in source order, and the
+first matching arm wins. A synchronous Boolean `where` guard runs after
+destructuring. If it returns false, matching continues. Guarded arms never
+establish coverage. The compiler rejects unreachable arms and reports a
+missing pattern for incomplete matches. Use `if case` for a partial match.
+
+A switch expression has one expression per arm. Its expected type, or the
+first arm when there is no expected type, determines the result type. Only
+the selected arm evaluates, including any explicit `await` inside it.
+Use a switch statement for multiple statements or control flow in an arm.
+
+Literal patterns support `Bool`, `Int32`, `String` and `null`. Non-null
+patterns can match the contents of a nullable value. Strings compare exact
+Unicode scalars. Include a wildcard or default for an open set of values
+such as strings or integers. Enum equality checks the case and its data,
+and requires comparable payloads in every case of the specialization.
+Class references inside a value retain their identity. Recursive storage
+must pass through a reference.
+
+See the [host representation](bindings.md#enum-values) and the runnable
+[enum fixture](../tests/fixtures/Enums.meta).
+
 ## Play a round
 
 Add this import **at the top** of `Words.meta`. It loads the

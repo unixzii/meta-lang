@@ -115,7 +115,34 @@ Ordered maps and sets keep declaration and import order stable. The CLI
 leaves identical files alone, and replaces each changed file via a sibling
 temporary file.
 
+## Enum construction and matching
+
+The declaration pass resolves each case's ordered payload types in the
+enum's lexical type parameter scope. Constructor calls reuse generic
+specialization and record the case index relative to their result type.
+The checker substitutes the same payload types when descending into
+patterns. Each function stores typed patterns in its expression pool.
+Inline expansion remaps pattern IDs, guards, subjects and branch values.
+
+Statements and expressions share a pattern matrix. An arm is reachable
+when its pattern admits a value outside the preceding unguarded rows.
+A wildcard query after the last arm provides a missing witness. The
+matrix specializes finite domains by constructor and follows the default
+rows for open domains. No expression or guard runs during this analysis.
+
+The JavaScript backend evaluates the subject into a temporary, then tests
+tags before reading fields. Swift normally uses a native switch. Nested
+optionals that require flattening use conditional matching. Both backends
+keep guards and branch bodies inside the selected structural match.
+Suspending Swift switch expressions use a nonsending helper so a captured
+reference remains in the caller's isolation domain.
+
 ## Library boundary
+
+The driver imports [Prelude.meta](../stdlib/Prelude.meta) once by default.
+Its `Result<T, E>` goes through the same declaration, inference and emission
+paths as user enums. The CLI flag `--no-prelude` disables the automatic import.
+An explicit `import Prelude` still works.
 
 `stdlib/` contains only Meta source. A build check rejects other non-hidden files.
 [Collections.meta](../stdlib/Collections.meta) defines interfaces, generic

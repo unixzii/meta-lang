@@ -123,6 +123,33 @@ as events must be delivered. Use explicit unregistration when delivery
 must stop at a specific time. A weak capture alone cannot enforce that
 deadline. The compiler does not check for reference cycles.
 
+## Enum values
+
+Swift emits native enums with the declared type arguments and case labels.
+When importing several modules, qualify the generated `Result` with the
+module name, for example `Enums.Result<Int32, String>`. Use `Swift.Result`
+for the Swift standard library type. Meta imposes no `Error` constraint.
+
+JavaScript exports a frozen object for each enum. If all cases have no
+payload, each constant is a string. Otherwise every case is a frozen
+object with a `tag` property. Payload-free cases are constants. The other
+cases are factories. TypeScript exposes the same name as a discriminated
+union with read-only fields.
+
+| Declaration | JavaScript expression | JavaScript value |
+| --- | --- | --- |
+| `case idle` in a payload enum | `State.idle` | `{ tag: "idle" }` |
+| `case ok(T)` | `Result.ok(42)` | `{ tag: "ok", value: 42 }` |
+| `case pair(T, T)` | `State.pair(2, 3)` | `{ tag: "pair", value0: 2, value1: 3 }` |
+| `case page(index: Int32, T, cached: Bool)` | `State.page(0, 7, true)` | `{ tag: "page", index: 0, value1: 7, cached: true }` |
+
+A single anonymous payload uses `value`. In a multi-value case, anonymous
+fields use their zero-based position in the full argument list. Labels
+must be unique and cannot collide with `tag` or a generated field in the
+same case. Freezing is shallow. Mutating a referenced class instance is
+visible through all aliases. Use the generated factories when passing
+values from JavaScript.
+
 ## Async bindings
 
 Declare native functions and methods with `async func`. Overrides and

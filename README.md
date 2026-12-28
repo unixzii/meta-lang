@@ -61,12 +61,16 @@ generated/demo/example
 ```
 
 Use `--check` for validation without writing output, `--module Name` to override
-the file stem, and `--help` for all options. Compile each target separately.
+the file stem, and `--help` for all options. The compiler imports
+[Prelude](stdlib/Prelude.meta) automatically. Use `--no-prelude` for a
+standalone compilation without that implicit import. Compile each target separately.
 Host symbols are resolved by the host toolchain.
 
 ## Project guide
 
 - [A tour of Meta](docs/language-tour.md) walks you through building a word game.
+- [Enums and patterns](docs/language-tour.md#match-associated-values) covers
+  generic cases, `Result`, guards and switch expressions.
 - [Async functions and tasks](docs/language-tour.md#wait-for-a-score) shows how
   to start work and await its result. Swift async output requires Swift 6.2+
   and [caller isolation support](docs/bindings.md#async-bindings).
