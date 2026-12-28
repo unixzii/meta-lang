@@ -163,6 +163,7 @@ impl Expander {
                 receiver,
                 args,
                 types,
+                ..
             } => {
                 let recv = receiver
                     .map(|id| self.expand(src, &src.nodes[id], ctx))

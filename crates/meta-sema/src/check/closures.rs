@@ -8,6 +8,7 @@ impl Checker<'_> {
         span: Span,
         inputs: Option<&[Ty]>,
         result: Option<Ty>,
+        contextual_async: bool,
     ) -> Result<Expr> {
         if self.function.is_some_and(|f| f.inline) {
             return Err(span.error("closure literals inside inline functions are unsupported"));
@@ -15,7 +16,11 @@ impl Checker<'_> {
         if inputs.is_some_and(|args| args.len() != syntax.params.len()) {
             return Err(span.error("closure parameter count does not match the function type"));
         }
+        // Only the expected signature can infer async. An enclosing async
+        // function must never grant suspension to a synchronous callback.
+        let is_async = syntax.is_async || contextual_async;
         let mut child = Checker {
+            is_async,
             module: self.module,
             tree: self.tree,
             owner: self.owner,
@@ -128,7 +133,7 @@ impl Checker<'_> {
         self.pool.borrow_mut().needs_inline |= pool.needs_inline;
         Ok(Expr {
             span,
-            ty: self.module.tcx.function(&types, result, false),
+            ty: self.module.tcx.function(&types, result, is_async),
             node: Node::Closure(Box::new(Closure {
                 captures,
                 params,

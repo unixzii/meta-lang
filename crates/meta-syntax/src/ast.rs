@@ -221,6 +221,7 @@ pub struct Capture {
 
 #[derive(Debug, Clone)]
 pub struct Closure {
+    pub is_async: bool,
     pub captures: Vec<Capture>,
     pub params: Vec<(Ident, Option<Type>)>,
     pub body: Block,
@@ -228,6 +229,7 @@ pub struct Closure {
 
 #[derive(Debug, Clone)]
 pub enum ExprKind {
+    Await(ExprId),
     Closure(Id<Closure>),
     Integer(f64),
     Float(f64),

@@ -613,6 +613,7 @@ impl Parser<'_> {
 
     fn closure(&mut self) -> Result<Expr> {
         let start = self.current().span;
+        let is_async = self.eat(K::Async);
         self.expect(K::LBrace)?;
         let explicit = self.eat(K::LBracket);
         let captures = if explicit {
@@ -665,6 +666,7 @@ impl Parser<'_> {
         }
         let body = self.block_contents()?;
         let id = self.tree.closures.alloc(Closure {
+            is_async,
             captures,
             params,
             body,
@@ -751,7 +753,16 @@ impl Parser<'_> {
             K::Null => ExprKind::Null,
             K::This => ExprKind::This,
             K::Super => ExprKind::Super,
-            K::LBrace => {
+            K::Await => {
+                self.pos += 1;
+                let call = self.expression(15)?;
+                let expr = Expr {
+                    span: start.through(call.span),
+                    kind: ExprKind::Await(self.tree.exprs.alloc(call)),
+                };
+                return self.postfix(expr, min_bp);
+            }
+            K::Async | K::LBrace => {
                 let closure = self.closure()?;
                 return self.postfix(closure, min_bp);
             }

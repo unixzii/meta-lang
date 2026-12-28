@@ -82,6 +82,7 @@ impl<'a> Generator<'a> {
                 receiver,
                 args,
                 types,
+                ..
             } => match target {
                 Target::Indirect => {
                     let callee = self.expr(pool, &pool.nodes[receiver.unwrap()]);

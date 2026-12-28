@@ -280,6 +280,8 @@ pub enum Node {
         name: Symbol,
     },
     Call {
+        /// After checking, every suspending call has exactly one explicit await.
+        awaited: bool,
         target: Target,
         receiver: Option<ExprId>,
         args: ListId<Expr>,

@@ -18,13 +18,23 @@ impl Checker<'_> {
         types: Vec<Ty>,
     ) -> Expr {
         let mut pool = self.pool.borrow_mut();
-        if let Target::Function(id) = &target {
-            pool.needs_inline |= self.module.function(id).inline;
-        }
+        let awaited = match &target {
+            Target::Function(id) => {
+                let f = self.module.function(id);
+                pool.needs_inline |= f.inline;
+                f.is_async
+            }
+            Target::Indirect => matches!(
+                self.module.kind(receiver.as_ref().unwrap().ty),
+                TyKind::Function(sig) if sig.is_async
+            ),
+            _ => false,
+        };
         Expr {
             span,
             ty,
             node: Node::Call {
+                awaited,
                 target,
                 receiver: receiver.map(|r| pool.nodes.alloc(r)),
                 args: pool.nodes.list(args),
@@ -184,7 +194,39 @@ impl Checker<'_> {
         (data, *ty)
     }
 
-    pub fn call(
+    pub fn call_expression(
+        &self,
+        expr: &ast::Expr,
+        hint: Option<&Ty>,
+        awaited: bool,
+    ) -> Result<Expr> {
+        let E::Call {
+            callee,
+            args,
+            types,
+        } = &expr.kind
+        else {
+            return Err(expr.span.error("await requires an async call"));
+        };
+        let call = self.call(
+            callee,
+            &self.tree.types[*types],
+            &self.tree.arguments[*args],
+            expr.span,
+            hint,
+        )?;
+        match (&call.node, awaited) {
+            (Node::Call { awaited: true, .. }, false) => {
+                Err(expr.span.error("async call requires await"))
+            }
+            (Node::Call { awaited: false, .. }, true) => {
+                Err(expr.span.error("cannot await a synchronous call"))
+            }
+            _ => Ok(call),
+        }
+    }
+
+    fn call(
         &self,
         callee: &ast::ExprId,
         syntax: &[ast::Type],
@@ -319,13 +361,22 @@ impl Checker<'_> {
         ))
     }
 
-    pub fn method(
+    /// Subscripts and iteration have no syntax for a suspension point.
+    pub fn implicit_method(
         &self,
         receiver: Expr,
         name: &str,
         args: &[Argument],
         span: Span,
     ) -> Result<Expr> {
+        let call = self.method(receiver, name, args, span)?;
+        if matches!(call.node, Node::Call { awaited: true, .. }) {
+            return Err(span.error(format!("implicit call to '{name}' must be synchronous")));
+        }
+        Ok(call)
+    }
+
+    fn method(&self, receiver: Expr, name: &str, args: &[Argument], span: Span) -> Result<Expr> {
         let TyKind::Named(n, _) = self.module.kind(*self.bound(&receiver.ty)) else {
             return self.builtin_method(receiver, name, args, span, false);
         };
@@ -470,6 +521,7 @@ impl Checker<'_> {
                         self.tree.exprs[arg.value].span,
                         known.then_some(&inputs),
                         result,
+                        sig.is_async,
                     )?
                 } else {
                     self.expr(&arg.value, None)?

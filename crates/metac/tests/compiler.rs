@@ -410,3 +410,69 @@ fn async_signatures_are_distinct_and_unit_specializes_generics() {
         reject_on_both(source, message);
     }
 }
+
+#[test]
+fn await_is_explicit_and_local_to_the_enclosing_callable() {
+    let prelude = r#"
+        async func read() -> Int32 { return 7 }
+        func sync() -> Int32 { return 1 }
+        func accept(op: () -> Unit) {}
+        func keep<T>(op: async () -> T) -> async () -> T { return op }
+    "#;
+    for (body, message) in [
+        ("func f() { await read() }", "await requires an async"),
+        ("async func f() { read() }", "requires await"),
+        ("async func f() { await sync() }", "synchronous call"),
+        ("async func f() { await 1 }", "await requires an async call"),
+        ("async func f() { let op = read op() }", "requires await"),
+        (
+            "async func f() { accept { await read() } }",
+            "await requires an async",
+        ),
+        (
+            "async func f() { let op = { await read() } }",
+            "await requires an async",
+        ),
+        ("func f() { accept(async { }) }", "found async"),
+        (
+            "async func f() { await keep { await read() } }",
+            "synchronous call",
+        ),
+        (
+            "async func f() { await (await read()) }",
+            "await requires an async call",
+        ),
+        (
+            "class C { async func get(n: Int32) -> Int32 { return n } } func f(c: C) { let x = c[0] }",
+            "must be synchronous",
+        ),
+        (
+            "class C { init() { await read() } }",
+            "await requires an async",
+        ),
+        (
+            "class C { var n: Int32 = await read() }",
+            "initializers require",
+        ),
+        (
+            r#"@native("Base") external open class Base { init() open async func run() }
+            class Sub: Base { init(): super() {} override func run() {} }"#,
+            "override does not match",
+        ),
+    ] {
+        reject_on_both(&format!("{prelude}\n{body}"), message);
+    }
+    let p = Project::new(&format!(
+        "{prelude}\n{}",
+        r#"
+        async func example() -> Int32 {
+            let op = keep { await read() }
+            let add = async { x: Int32 in x + await op() }
+            return await add(await read())
+        }
+    "#
+    ));
+    for target in ["js", "swift"] {
+        p.compile(target).unwrap();
+    }
+}

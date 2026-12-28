@@ -169,6 +169,7 @@ pub(crate) struct Checker<'a> {
     receiver: Option<Symbol>,
     result: Option<Ty>,
     pub in_closure: bool,
+    is_async: bool,
     bindings: Vec<Symbol>,
     pub initializing: bool,
     pub(crate) function: Option<&'a Function>,
@@ -205,6 +206,7 @@ impl<'a> Checker<'a> {
             receiver: None,
             result: function.map(|f| f.result),
             in_closure: false,
+            is_async: function.is_some_and(|f| f.is_async),
             bindings: Vec::new(),
             initializing: false,
             loop_depth: 0,
@@ -382,18 +384,18 @@ impl<'a> Checker<'a> {
                 S::For(name, collection, body) => {
                     let collection = self.expr(collection, None)?;
                     // Iteration is a structural convention available to any type.
-                    let iterator = self.method(collection, "iterator", &[], span)?;
+                    let iterator = self.implicit_method(collection, "iterator", &[], span)?;
                     let temp = LocalId::Iterator(span.start);
                     let local = Expr {
                         span,
                         ty: iterator.ty,
                         node: Node::Local(temp),
                     };
-                    let condition = self.method(local.clone(), "hasNext", &[], span)?;
+                    let condition = self.implicit_method(local.clone(), "hasNext", &[], span)?;
                     if condition.ty != Ty::BOOL {
                         return Err(span.error("hasNext must return Bool"));
                     }
-                    let next = self.method(local, "next", &[], span)?;
+                    let next = self.implicit_method(local, "next", &[], span)?;
                     if next.ty == Ty::UNIT {
                         return Err(span.error("next must return a value"));
                     }
@@ -530,7 +532,7 @@ impl<'a> Checker<'a> {
                     value: *value,
                 },
             ];
-            return Ok(Stmt::Expr(self.alloc(self.method(
+            return Ok(Stmt::Expr(self.alloc(self.implicit_method(
                 receiver,
                 "set",
                 &args,
@@ -627,6 +629,7 @@ impl<'a> Checker<'a> {
                     span,
                     signature.as_ref().map(Signature::params),
                     signature.as_ref().map(Signature::result),
+                    signature.as_ref().is_some_and(|s| s.is_async),
                 );
             }
             E::Name(name) => {
@@ -731,18 +734,12 @@ impl<'a> Checker<'a> {
                 };
                 return self.binary(*op, a, b, span);
             }
-            E::Call {
-                callee,
-                args,
-                types,
-            } => {
-                return self.call(
-                    callee,
-                    &self.tree.types[*types],
-                    &self.tree.arguments[*args],
-                    span,
-                    hint,
-                );
+            E::Call { .. } => return self.call_expression(expr, hint, false),
+            E::Await(id) => {
+                if !self.is_async {
+                    return Err(span.error("await requires an async function or closure"));
+                }
+                return self.call_expression(&self.tree.exprs[*id], hint, true);
             }
             E::Member(obj, member) => return self.member(obj, member, span),
             E::Index(obj, index) => {
@@ -751,7 +748,7 @@ impl<'a> Checker<'a> {
                     label: None,
                     value: *index,
                 };
-                return self.method(receiver, "get", &[arg], span);
+                return self.implicit_method(receiver, "get", &[arg], span);
             }
         };
         Ok(Expr { span, ty, node })
