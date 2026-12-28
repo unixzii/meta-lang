@@ -101,13 +101,7 @@ impl Checker<'_> {
                 values[i] = Some(self.expected(id, &first)?);
                 continue;
             }
-            // Infer ordinary arguments once, even for deeply nested operators.
-            // Context-dependent syntax is checked only against distinct hints.
-            let value = if self.needs_context(*id) {
-                None
-            } else {
-                Some(self.expr(id, None)?)
-            };
+            let value = self.infer_operand(*id)?;
             let mut conversions = BTreeMap::new();
             for candidate in &candidates {
                 let param = candidate.parameter(self.module, i);
@@ -177,9 +171,29 @@ impl Checker<'_> {
         Ok(self.invoke_method(receiver, chosen.method, &chosen.subst, args, span))
     }
 
-    fn needs_context(&self, id: ast::ExprId) -> bool {
+    // Independent inference gives identity(42) and integer-valued switches
+    // their natural Int32 type. Keep successful IR, even for nested operators.
+    fn infer_operand(&self, id: ast::ExprId) -> Result<Option<Expr>> {
+        if matches!(
+            self.tree.exprs[id].kind,
+            E::Null | E::ImplicitCase(_) | E::Closure(_)
+        ) {
+            return Ok(None);
+        }
+        let checkpoint = self.pool.borrow().checkpoint();
+        match self.expr(&id, None) {
+            Ok(value) => Ok(Some(value)),
+            Err(_) if self.accepts_hint(id) => {
+                self.pool.borrow_mut().rewind(checkpoint);
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn accepts_hint(&self, id: ast::ExprId) -> bool {
         match self.tree.exprs[id].kind {
-            E::Null | E::ImplicitCase(_) | E::Closure(_) | E::Switch(..) => true,
+            E::Switch(..) => true,
             E::Integer(n) => n > i32::MAX as f64,
             E::Unary(Unary::Negate, child) => {
                 matches!(self.tree.exprs[child].kind, E::Integer(n) if n > -(i32::MIN as f64))
@@ -204,7 +218,7 @@ impl Checker<'_> {
                 }
             }
             E::Member(obj, _) => self.enum_owner(obj).is_some(),
-            E::Await(call) => self.needs_context(call),
+            E::Await(call) => self.accepts_hint(call),
             _ => false,
         }
     }
@@ -215,9 +229,9 @@ impl Checker<'_> {
         } else {
             // A failed trial must not introduce calls, captures or isolation
             // dependencies into the emitted function's expression pool.
-            let outer = self.pool.take();
+            let checkpoint = self.pool.borrow().checkpoint();
             let probe = self.expr(&id, Some(&param));
-            self.pool.replace(outer);
+            self.pool.borrow_mut().rewind(checkpoint);
             probe.ok()?.ty
         };
         if actual == param {

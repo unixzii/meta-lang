@@ -7,6 +7,7 @@ guard case .missing = indexed(root),
 }
 let child = root.field("items").element(0)
 guard case .text("Meta") = child.field("name").value,
+      case .integer(1) = child.field("choice").value,
       case .decimal(0.5) = child.field("ratio").value,
       case .boolean(true) = child.field("active").value,
       case .integer(let count) = lookup(root) else {

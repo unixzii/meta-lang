@@ -250,7 +250,33 @@ pub struct ExprPool {
     pub needs_inline: bool,
 }
 
+/// A position in a single expression pool before speculative type checking.
+pub struct PoolCheckpoint {
+    nodes: usize,
+    patterns: usize,
+    types: usize,
+    needs_inline: bool,
+}
+
 impl ExprPool {
+    pub fn checkpoint(&self) -> PoolCheckpoint {
+        PoolCheckpoint {
+            nodes: self.nodes.as_slice().len(),
+            patterns: self.patterns.as_slice().len(),
+            types: self.types.as_slice().len(),
+            needs_inline: self.needs_inline,
+        }
+    }
+
+    /// Keep arena capacity for the next trial. Only committed expressions
+    /// should contribute calls and captures to later compiler passes.
+    pub fn rewind(&mut self, checkpoint: PoolCheckpoint) {
+        self.nodes.rewind(checkpoint.nodes);
+        self.patterns.rewind(checkpoint.patterns);
+        self.types.rewind(checkpoint.types);
+        self.needs_inline = checkpoint.needs_inline;
+    }
+
     /// Does evaluating this expression suspend? A closure body runs later,
     /// but its capture initializers are evaluated in the enclosing scope.
     pub fn suspends(&self, expr: &Expr) -> bool {

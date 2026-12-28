@@ -53,6 +53,12 @@ impl<T> Arena<T> {
         &self.0
     }
 
+    /// Discard speculative allocations. No IDs from the discarded tail may escape.
+    pub fn rewind(&mut self, len: usize) {
+        debug_assert!(len <= self.0.len());
+        self.0.truncate(len);
+    }
+
     pub fn alloc(&mut self, value: T) -> Id<T> {
         self.0.push(value);
         Id(

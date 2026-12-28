@@ -64,6 +64,8 @@ func objectDoc() -> JsonDoc {
     return JsonDoc(.object(mutableMapOf<String, JsonDoc>()))
 }
 
+func identity<T>(value: T) -> T { return value }
+
 export func document() -> JsonDoc {
     let root = objectDoc()
     root["0"] = "key"
@@ -71,7 +73,8 @@ export func document() -> JsonDoc {
     root["items"][0] = objectDoc()
     let child = root["items"][0]
     child["name"] = "Meta"
-    child["count"] = 42
+    child["count"] = identity(42)
+    child["choice"] = switch child["count"].value { case .integer(_): 1 default: 2 }
     child["ratio"] = 0.5
     child["active"] = true
     return root
