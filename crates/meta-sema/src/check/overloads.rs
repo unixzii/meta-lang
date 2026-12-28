@@ -9,8 +9,8 @@ enum Rank {
     Exact,
     Upcast,
     Optional,
-    FloatLiteral,
-    OptionalFloatLiteral,
+    NumericLiteral,
+    OptionalNumericLiteral,
 }
 
 // Keep operators and ordinary short calls allocation-free for rank storage.
@@ -302,7 +302,7 @@ impl Checker<'_> {
                 Some(value)
                     if !matches!(
                         chosen.ranks.as_slice()[i],
-                        Rank::FloatLiteral | Rank::OptionalFloatLiteral
+                        Rank::NumericLiteral | Rank::OptionalNumericLiteral
                     ) =>
                 {
                     self.coerce(value, &param)?
@@ -334,7 +334,7 @@ impl Checker<'_> {
         }
     }
 
-    fn accepts_hint(&self, id: ast::ExprId) -> bool {
+    pub(crate) fn accepts_hint(&self, id: ast::ExprId) -> bool {
         match self.tree.exprs[id].kind {
             E::Switch(..) => true,
             E::Name(n) => {
@@ -400,21 +400,30 @@ impl Checker<'_> {
                 },
             );
         }
-        // As in an ordinary call, a literal may be typed as Float64. A
-        // variable of type Int32 never receives an implicit numeric conversion.
-        let literal = match self.tree.exprs[id].kind {
-            E::Integer(_) => true,
-            E::Unary(Unary::Negate, child) => matches!(self.tree.exprs[child].kind, E::Integer(_)),
-            _ => false,
-        };
-        if literal && required == Ty::F64 {
+        if self.literal_fits(id, required) {
             return Some(if param == required {
-                Rank::FloatLiteral
+                Rank::NumericLiteral
             } else {
-                Rank::OptionalFloatLiteral
+                Rank::OptionalNumericLiteral
             });
         }
         None
+    }
+
+    // Only literals can adopt another numeric type. Discard out-of-range
+    // candidates before comparing their ranks.
+    pub(crate) fn literal_fits(&self, id: ast::ExprId, required: Ty) -> bool {
+        let kind = &self.tree.exprs[id].kind;
+        let literal = match kind {
+            E::Unary(Unary::Negate, child) => &self.tree.exprs[*child].kind,
+            _ => kind,
+        };
+        match (required, literal) {
+            (Ty::U8, E::Integer(n)) => matches!(kind, E::Integer(_)) && *n <= u8::MAX as f64,
+            (Ty::F32, E::Float(n) | E::Integer(n)) => (*n as f32).is_finite(),
+            (Ty::F64, E::Integer(_)) => true,
+            _ => false,
+        }
     }
 }
 

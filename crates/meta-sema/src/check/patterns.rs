@@ -24,7 +24,12 @@ impl Checker<'_> {
         let literal = |test| PatternKind::Test(test, Default::default());
         let kind = match &pat.kind {
             P::Bool(b) if ty == Ty::BOOL => literal(Test::Bool(*b)),
-            P::Int(n) if ty == Ty::I32 => literal(Test::Int(*n)),
+            P::Int(n) if ty.integer() => {
+                if ty == Ty::U8 && u8::try_from(*n).is_err() {
+                    return Err(pat.span.error("integer pattern outside UInt8 range"));
+                }
+                literal(Test::Int(*n))
+            }
             P::Text(s) if ty == Ty::TEXT => literal(Test::Text(self.tree.strings[*s].clone())),
             P::Null if matches!(self.module.kind(ty), TyKind::Optional(_)) => literal(Test::Null),
             P::Bool(_) | P::Int(_) | P::Text(_) | P::Null => {

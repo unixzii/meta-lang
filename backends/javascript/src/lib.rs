@@ -33,6 +33,12 @@ impl Backend for JavaScript {
         if generator.features.arithmetic {
             js.push_str(include_str!("runtime/arithmetic.mjs"));
         }
+        if generator.features.float32 {
+            js.push_str(include_str!("runtime/float32.mjs"));
+        }
+        if generator.features.uint8 {
+            js.push_str(include_str!("runtime/uint8.mjs"));
+        }
         if generator.features.text {
             js.push_str(include_str!("runtime/text.mjs"));
         }
@@ -230,6 +236,8 @@ fn export(meta: &Metadata) -> &'static str {
 struct Features {
     callbacks: bool,
     arithmetic: bool,
+    float32: bool,
+    uint8: bool,
     text: bool,
 }
 

@@ -38,6 +38,22 @@ Use `#if` in the bindings or library implementation wherever possible. Building
 one target cannot establish that other targets provide the same API. Test all
 promised targets.
 
+## Numeric values at the host boundary
+
+| Meta | Swift | JavaScript and TypeScript |
+| --- | --- | --- |
+| `Int32` | `Int32` | `number`, signed 32-bit integer |
+| `UInt8` | `UInt8` | `number`, integer from 0 through 255 |
+| `Float32` | `Float` | `number`, rounded with `Math.fround` |
+| `Float64` | `Double` | `number`, double precision |
+
+JavaScript callers must supply a valid byte to a `UInt8` parameter.
+Passing `256`, `-1` or `0.5` throws a `TypeError`. To accept a wider
+integer and keep its low byte, expose an `Int32` parameter and convert it
+with `UInt8(n)` inside Meta. TypeScript's `number` alone cannot enforce
+the range. `Float32` rounds both incoming numbers and arithmetic results.
+Unannotated decimals and `Float64` operations retain double precision.
+
 ## Exporting overloads
 
 Swift clients call overloaded functions, methods and initializers by their
@@ -46,7 +62,7 @@ differ or at least one argument position has disjoint runtime types. For
 example, `describe(42)` and `describe("42")` can use a single entry point.
 TypeScript declarations list each exported signature separately.
 
-JavaScript represents both `Int32` and `Float64` as numbers. Use
+JavaScript cannot distinguish overloads by numeric type alone. Use
 `@jsName` on one or both declarations to separate the host entry points.
 The name only affects the JavaScript and TypeScript API.
 

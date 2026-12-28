@@ -14,7 +14,7 @@ impl Generator<'_> {
         match self.module.kind(*ty) {
             TyKind::Unit => "void".into(),
             TyKind::Bool => "boolean".into(),
-            TyKind::I32 | TyKind::F64 => "number".into(),
+            TyKind::I32 | TyKind::U8 | TyKind::F32 | TyKind::F64 => "number".into(),
             TyKind::Text => "string".into(),
             TyKind::Param(n) => n.to_owned(),
             TyKind::Named(n, args) => {

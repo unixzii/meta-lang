@@ -17,10 +17,20 @@ impl TyId {
     pub const I32: Self = Self(2);
     pub const F64: Self = Self(3);
     pub const TEXT: Self = Self(4);
-    const FIRST_COMPOUND: u32 = 5;
+    pub const U8: Self = Self(5);
+    pub const F32: Self = Self(6);
+    const FIRST_COMPOUND: u32 = 7;
+
+    pub fn integer(self) -> bool {
+        matches!(self, Self::I32 | Self::U8)
+    }
+
+    pub fn floating(self) -> bool {
+        matches!(self, Self::F64 | Self::F32)
+    }
 
     pub fn numeric(self) -> bool {
-        matches!(self, Self::I32 | Self::F64)
+        self.integer() || self.floating()
     }
 }
 
@@ -103,6 +113,8 @@ pub enum TyKind<'a> {
     Unit,
     Bool,
     I32,
+    U8,
+    F32,
     F64,
     Text,
     Named(&'a str, TypeArgs),
@@ -220,6 +232,8 @@ impl Module {
             Ty::UNIT => TyKind::Unit,
             Ty::BOOL => TyKind::Bool,
             Ty::I32 => TyKind::I32,
+            Ty::U8 => TyKind::U8,
+            Ty::F32 => TyKind::F32,
             Ty::F64 => TyKind::F64,
             Ty::TEXT => TyKind::Text,
             _ => match self.tcx.key(ty) {
@@ -236,6 +250,8 @@ impl Module {
             TyKind::Unit => "Unit",
             TyKind::Bool => "Bool",
             TyKind::I32 => "Int32",
+            TyKind::U8 => "UInt8",
+            TyKind::F32 => "Float32",
             TyKind::F64 => "Float64",
             TyKind::Text => "String",
             TyKind::Named(n, _) | TyKind::Param(n) => n,

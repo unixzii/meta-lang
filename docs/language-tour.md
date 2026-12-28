@@ -325,7 +325,7 @@ first arm when there is no expected type, determines the result type. Only
 the selected arm evaluates, including any explicit `await` inside it.
 Use a switch statement for multiple statements or control flow in an arm.
 
-Literal patterns support `Bool`, `Int32`, `String` and `null`. Non-null
+Literal patterns support `Bool`, `Int32`, `UInt8`, `String` and `null`. Non-null
 patterns can match the contents of a nullable value. Strings compare exact
 Unicode scalars. Include a wildcard or default for an open set of values
 such as strings or integers. Enum equality checks the case and its data,
@@ -868,11 +868,43 @@ requires exporting `Problem`.
 - Use `=` for assignment. The shorthand forms `+=`, `-=`, `*=`, `/=` and
   `%=` require a mutable local or a field on a stable receiver such as
   `this.total`.
-- `Int32` wraps on addition, subtraction, multiplication and negation.
-  Division truncates toward zero. The remainder has the dividend's sign.
-  Division by zero traps. Dividing the minimum integer by `-1` wraps back
-  to that minimum. `Float64` uses host double precision. Floating-point
-  serialization and NaN payloads can differ between hosts.
+
+### Numbers and conversions
+
+An integer literal defaults to `Int32` and a decimal literal defaults to
+`Float64`. Use `UInt8` for a byte and `Float32` for single precision. All
+four names are built in. If older code uses `UInt8` or `Float32` for a
+top-level declaration or type parameter, rename it before compiling.
+
+For example, convert a color channel to a value between zero and one.
+
+```meta
+export func intensity(channel: UInt8) -> Float32 {
+    return Float32(channel) / 255
+}
+
+export func byteAfter(n: Int32) -> UInt8 {
+    let b = UInt8(n)
+    return b + 1
+}
+```
+
+In `intensity`, the left operand gives `255` the type `Float32`. Every
+`Float32` operation rounds to single precision. Widening the result with
+`Float64` preserves the rounded value. For example, adding one to
+`16777216` in single precision leaves it unchanged.
+
+A `UInt8` literal must fit in 0 through 255. Explicitly converting an
+`Int32` with `UInt8(n)` keeps the low eight bits, so `UInt8(-1)` is 255
+and `UInt8(256)` is zero. In `byteAfter(-1)`, adding one wraps to zero.
+Use `Int32(b)` to widen a byte. Integer conversions accept only integers.
+Both floating-point conversions accept any numeric type.
+
+Integer addition, subtraction and multiplication wrap. `Int32` also supports
+wrapping negation. Integer division truncates toward zero, the remainder
+has the dividend's sign, and a zero divisor traps. Dividing the minimum
+`Int32` by `-1` wraps back to that minimum. Floating-point serialization
+and NaN payloads can differ between hosts.
 
 ### Function overloading
 
@@ -969,8 +1001,9 @@ binding on the requirement or base method. Parameter types are specialized
 before matching. Labels, return types and declaration order never break ties.
 
 - An exact match wins over an upcast, which wins over optional promotion.
-  An integer literal that fits `Int32` prefers that type to `Float64`.
-  An `Int32` variable cannot implicitly become a `Float64`.
+  Integer literals prefer `Int32` when they fit and decimal literals prefer
+  `Float64`. Other numeric types can match a literal in range. Variables
+  require explicit numeric conversions.
 - A setter must match both arguments. A candidate beats another only when it
   is at least as good for both and better for one. If each wins on a
   different argument, use an explicit type or call the method by name.

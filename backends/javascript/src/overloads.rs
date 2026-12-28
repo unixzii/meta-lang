@@ -14,7 +14,7 @@ enum Shape<'a> {
 
 fn shape(module: &Module, ty: Ty) -> Shape<'_> {
     match module.kind(module.tcx.required(ty)) {
-        TyKind::I32 | TyKind::F64 => Shape::Primitive("number"),
+        TyKind::I32 | TyKind::U8 | TyKind::F32 | TyKind::F64 => Shape::Primitive("number"),
         TyKind::Bool => Shape::Primitive("boolean"),
         TyKind::Text => Shape::Primitive("string"),
         TyKind::Function(_) => Shape::Primitive("function"),

@@ -767,6 +767,29 @@ impl Checker<'_> {
             .collect()
     }
 
+    // Before Float32 and UInt8, Float64 always supplied an Int32 context.
+    // Preserve that inference (including nested arithmetic and generic calls).
+    // Only retry if a contextual expression could infer its own source type.
+    fn float64_input(&self, id: ast::ExprId) -> Result<Expr> {
+        let checkpoint = self.pool.borrow().checkpoint();
+        match self.expr(&id, Some(&Ty::I32)) {
+            Ok(value) => Ok(value),
+            Err(error) if self.numeric_context(id) => {
+                self.pool.borrow_mut().rewind(checkpoint);
+                self.expr(&id, None).map_err(|_| error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn numeric_context(&self, id: ast::ExprId) -> bool {
+        match self.tree.exprs[id].kind {
+            E::Unary(_, child) => self.numeric_context(child),
+            E::Binary(_, a, b) => self.numeric_context(a) || self.numeric_context(b),
+            _ => self.accepts_hint(id),
+        }
+    }
+
     fn builtin(
         &self,
         name: &str,
@@ -786,16 +809,31 @@ impl Checker<'_> {
                 if !x.ty.numeric() {
                     return Err(span.error("expected numeric arguments"));
                 }
-                let y = self.expected(&args[1].value, &x.ty)?;
+                let y = self.expr(&args[1].value, Some(&x.ty))?;
+                let x = self.match_numeric_literal(args[0].value, x, y.ty)?;
+                let y = self.coerce(y, &x.ty)?;
                 (if name == "min" { Min } else { Max }, x.ty, vec![x, y])
             }
-            "Float64" => {
+            "Float64" | "Float32" | "UInt8" | "Int32" => {
                 arity(span, 1, args.len())?;
-                (
-                    ToFloat,
-                    Ty::F64,
-                    vec![self.expected(&args[0].value, &Ty::I32)?],
-                )
+                let (op, ty) = match name {
+                    "Float64" => (ToFloat64, Ty::F64),
+                    "Float32" => (ToFloat32, Ty::F32),
+                    "UInt8" => (ToUInt8, Ty::U8),
+                    _ => (ToInt32, Ty::I32),
+                };
+                let value = if ty == Ty::F64 {
+                    self.float64_input(args[0].value)?
+                } else {
+                    self.expr(&args[0].value, None)?
+                };
+                if ty.integer() && !value.ty.integer() {
+                    return Err(value.span.error("expected an integer argument"));
+                }
+                if !value.ty.numeric() {
+                    return Err(value.span.error("expected a numeric argument"));
+                }
+                (op, ty, vec![value])
             }
             "sameIdentity" => {
                 arity(span, 2, args.len())?;

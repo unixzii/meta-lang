@@ -238,7 +238,7 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn checked(&mut self, ty: &Ty, name: String, enabled: bool) -> String {
+    pub(super) fn checked(&mut self, ty: &Ty, name: String, enabled: bool) -> String {
         if !enabled {
             return name;
         }
@@ -250,6 +250,14 @@ impl<'a> Generator<'a> {
             TyKind::Text => {
                 self.features.text = true;
                 format!("__metaText({name})")
+            }
+            TyKind::F32 => {
+                self.features.float32 = true;
+                format!("__metaFloat32({name})")
+            }
+            TyKind::U8 => {
+                self.features.uint8 = true;
+                format!("__metaUInt8({name})")
             }
             TyKind::I32 | TyKind::Bool | TyKind::F64 => {
                 self.features.arithmetic = true;
@@ -384,7 +392,7 @@ impl<'a> Generator<'a> {
                 }
                 Stmt::Assign { target, value } => w.line_fmt(format_args!(
                     "{} = {};",
-                    self.operand(pool, &pool.nodes[*target]),
+                    self.place(pool, &pool.nodes[*target]),
                     self.operand(pool, &pool.nodes[*value])
                 )),
                 Stmt::Expr(expr) => {

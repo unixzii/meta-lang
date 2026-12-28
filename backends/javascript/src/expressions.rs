@@ -20,6 +20,43 @@ impl<'a> Generator<'a> {
             .join(", ")
     }
 
+    pub(super) fn place(&mut self, pool: &ExprPool, expr: &Expr) -> std::borrow::Cow<'a, str> {
+        if let Node::Field {
+            receiver,
+            owner,
+            name,
+        } = expr.node
+        {
+            let field = self.module.types[&self.module.symbols[owner]]
+                .field(&self.module.symbols[name])
+                .unwrap();
+            format!(
+                "{}.{}",
+                self.operand(pool, &pool.nodes[receiver]),
+                member(&field.meta, &self.module.symbols[name])
+            )
+            .into()
+        } else {
+            self.operand(pool, expr)
+        }
+    }
+
+    // JS can supply a double through a callback, native binding or writable
+    // property. Normalize at the read, before comparisons or widening.
+    fn host_number(&mut self, ty: Ty, value: String) -> String {
+        let required = self.module.tcx.required(ty);
+        if !matches!(required, Ty::U8 | Ty::F32) {
+            return value;
+        }
+        if required == ty {
+            self.checked(&ty, value, true)
+        } else {
+            // Optional checks reference their input twice. Evaluate it once.
+            let checked = self.checked(&ty, "v".into(), true);
+            format!("((v) => {checked})({value})")
+        }
+    }
+
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
             Node::Switch(value, arms) => {
@@ -52,19 +89,17 @@ impl<'a> Generator<'a> {
             Node::This => "this".into(),
             Node::Super => "super".into(),
             Node::Coerce(value) => self.expr(pool, &pool.nodes[*value]),
-            Node::Field {
-                receiver,
-                owner,
-                name,
-            } => {
-                let field = self.module.types[&self.module.symbols[*owner]]
-                    .field(&self.module.symbols[*name])
-                    .unwrap();
-                format!(
-                    "{}.{}",
-                    self.operand(pool, &pool.nodes[*receiver]),
-                    member(&field.meta, &self.module.symbols[*name])
-                )
+            Node::Field { owner, .. } => {
+                let value = self.place(pool, expr).into_owned();
+                let data = &self.module.types[&self.module.symbols[*owner]];
+                if data.meta.external
+                    || data.kind == Kind::Interface
+                    || (data.meta.exported && data.kind == Kind::Class)
+                {
+                    self.host_number(expr.ty, value)
+                } else {
+                    value
+                }
             }
             Node::Call {
                 awaited,
@@ -75,6 +110,7 @@ impl<'a> Generator<'a> {
             } => {
                 let recv = receiver.as_ref().map(|r| self.expr(pool, &pool.nodes[*r]));
                 let args = self.args(pool, &pool.nodes[*args]);
+                let mut from_host = matches!(target, Target::Indirect);
                 let call = match target {
                     Target::Indirect => format!("(0, {})({args})", recv.unwrap()),
                     Target::Case(index) => {
@@ -98,6 +134,11 @@ impl<'a> Generator<'a> {
                     }
                     Target::Function(id) => {
                         let f = self.module.function(id);
+                        from_host = f.meta.external
+                            || id
+                                .owner
+                                .as_ref()
+                                .is_some_and(|n| self.module.types[n].kind == Kind::Interface);
                         if let Some(r) = recv {
                             format!("{r}.{}({args})", self.method(f))
                         } else {
@@ -106,10 +147,15 @@ impl<'a> Generator<'a> {
                     }
                     Target::Builtin(op) => self.builtin(*op, recv.unwrap_or_default(), args),
                 };
-                if *awaited {
+                let result = if *awaited {
                     format!("(await {call})")
                 } else {
                     call
+                };
+                if from_host {
+                    self.host_number(expr.ty, result)
+                } else {
+                    result
                 }
             }
             Node::Unary(op, arg) => {
@@ -159,6 +205,12 @@ impl<'a> Generator<'a> {
             async_prefix(sig.is_async),
             params.join(", ")
         ));
+        for (name, ty) in params.iter().zip(sig.params()) {
+            if matches!(self.module.tcx.required(*ty), Ty::F32 | Ty::U8) {
+                let checked = self.checked(ty, name.to_string(), true);
+                w.line_fmt(format_args!("{name} = {checked};"));
+            }
+        }
         self.block(&closure.pool, &closure.body, &mut w);
         w.close();
         let body = w.finish();
@@ -193,9 +245,11 @@ impl<'a> Generator<'a> {
         use Binary::*;
         let token = operator(op);
         match op {
+            Add | Sub | Mul | Div if *ty == Ty::F32 => format!("Math.fround({l} {token} {r})"),
+            Add | Sub | Mul if *ty == Ty::U8 => format!("(({l} {token} {r}) & 255)"),
             Add | Sub if *ty == Ty::I32 => format!("(({l} {token} {r}) | 0)"),
             Mul if *ty == Ty::I32 => format!("Math.imul({l}, {r})"),
-            Div | Rem if *ty == Ty::I32 => {
+            Div | Rem if ty.integer() => {
                 self.features.arithmetic = true;
                 let name = if op == Div { "Div" } else { "Rem" };
                 format!("__meta{name}({l}, {r})")
@@ -265,7 +319,9 @@ impl<'a> Generator<'a> {
         match op {
             Min => format!("((a, b) => b < a ? b : a)({args})"),
             Max => format!("((a, b) => a <= b ? b : a)({args})"),
-            ToFloat => format!("({args})"),
+            ToFloat64 | ToInt32 => format!("({args})"),
+            ToFloat32 => format!("Math.fround({args})"),
+            ToUInt8 => format!("({args} & 255)"),
             SameIdentity => format!("((a, b) => a === b)({args})"),
             IsEmpty => format!("({r}.length === 0)"),
             ScalarCount => format!("Array.from({r}).length"),

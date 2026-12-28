@@ -97,6 +97,7 @@ impl<'a> Matrix<'a> {
         } else {
             let all = match self.module.kind(ty) {
                 TyKind::Bool => vec![Test::Bool(false), Test::Bool(true)],
+                TyKind::U8 => (0..=i32::from(u8::MAX)).map(Test::Int).collect(),
                 TyKind::Optional(_) => vec![Test::Null, Test::Present],
                 TyKind::Named(n, _) if self.module.types[n].kind == Kind::Enum => {
                     (0..self.module.types[n].cases.len())

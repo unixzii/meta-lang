@@ -198,6 +198,8 @@ impl Generator<'_> {
             TyKind::Bool => "Bool".into(),
             TyKind::Text => "String".into(),
             TyKind::I32 => "Int32".into(),
+            TyKind::U8 => "UInt8".into(),
+            TyKind::F32 => "Swift.Float".into(),
             TyKind::F64 => "Double".into(),
             TyKind::Named(n, args) => {
                 let prefix = if self.module.types[n].kind == Kind::Interface {

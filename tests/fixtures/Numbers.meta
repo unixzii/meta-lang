@@ -1,0 +1,75 @@
+export struct Sample {
+    let channel: UInt8
+    let gain: Float32
+}
+
+export func lowByte(n: Int32) -> UInt8 { return UInt8(n) }
+export func widen(b: UInt8) -> Int32 { return Int32(b) }
+export func normalized(b: UInt8) -> Float32 { return Float32(b) / 255 }
+export func byteOr(b: UInt8?) -> UInt8 { return b ?? 255 }
+export func zeroDivisor(b: UInt8) -> UInt8 { return b / 0 }
+
+export func byteMath(a: UInt8, b: UInt8) -> UInt8 {
+    var result = a
+    result += b
+    result *= 3
+    return (result - 1) / b + a % b
+}
+
+export func classify(b: UInt8) -> Int32 {
+    return switch b {
+        case 0: -1
+        case 255: 1
+        default: 0
+    }
+}
+
+export func rounded(x: Float32) -> Float64 { return Float64(x) }
+export func narrow(x: Float64) -> Float32 { return Float32(x) }
+export func precise(x: Float64) -> Float64 { return (x + 1) - x }
+
+export func increment(x: Float32) -> Float32 {
+    var y = x
+    y += 1
+    return y - x
+}
+
+export func mix(s: Sample, bias: Float32) -> Float32 {
+    return max(-1.5, s.gain * Float32(s.channel) + bias)
+}
+
+export func literals() -> Sample { return Sample(255, 0.1) }
+
+func identity<T>(x: T) -> T { return x }
+
+export func contextual(x: Float32, b: UInt8) -> Bool {
+    let half = 0.5 * x
+    let limit = min(20, b)
+    return -0.5 < half && Float64(identity(half)) == 0.25 && limit == 20
+}
+
+export func readGain(read: () -> Float32?) -> Float64 {
+    return Float64(read() ?? 0)
+}
+
+export func byteReader() -> (UInt8) -> Int32 {
+    return { b in Int32(b) }
+}
+
+export class Meter {
+    var gain: Float32 = 0
+
+    func update(value: Float32) -> Float64 {
+        this.gain += value
+        return Float64(this.gain)
+    }
+}
+
+func kind(x: Int32) -> Int32 { return 1 }
+func kind(x: UInt8) -> Int32 { return 2 }
+func kind(x: Float64) -> Int32 { return 3 }
+func kind(x: Float32) -> Int32 { return 4 }
+
+export func kinds() -> Int32 {
+    return kind(1) * 1000 + kind(UInt8(1)) * 100 + kind(1.0) * 10 + kind(Float32(1))
+}

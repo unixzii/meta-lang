@@ -651,25 +651,41 @@ impl<'a> Checker<'a> {
                 };
                 (*ty, Node::Null)
             }
-            E::Integer(n) if hint.map(|t| self.module.tcx.required(*t)) != Some(Ty::F64) => {
-                // Every Int32 is exactly representable as a double.
-                if *n > i32::MAX as f64 {
-                    return Err(span.error("integer literal outside Int32 range"));
-                }
-                (Ty::I32, Node::Int(*n as i32))
-            }
             E::Integer(n) | E::Float(n) => {
-                let value = *n;
-                if !value.is_finite() {
-                    return Err(span.error("floating-point literal must be finite"));
+                let expected = hint.map(|t| self.module.tcx.required(*t));
+                match expected {
+                    Some(Ty::F32) => {
+                        let value = *n as f32;
+                        if !value.is_finite() {
+                            return Err(span.error("floating-point literal outside Float32 range"));
+                        }
+                        (Ty::F32, Node::Float(f64::from(value)))
+                    }
+                    _ if expected == Some(Ty::F64) || matches!(expr.kind, E::Float(_)) => {
+                        if !n.is_finite() {
+                            return Err(span.error("floating-point literal must be finite"));
+                        }
+                        (Ty::F64, Node::Float(*n))
+                    }
+                    Some(Ty::U8) => {
+                        if *n > u8::MAX as f64 {
+                            return Err(span.error("integer literal outside UInt8 range"));
+                        }
+                        (Ty::U8, Node::Int(*n as i32))
+                    }
+                    _ => {
+                        if *n > i32::MAX as f64 {
+                            return Err(span.error("integer literal outside Int32 range"));
+                        }
+                        (Ty::I32, Node::Int(*n as i32))
+                    }
                 }
-                (Ty::F64, Node::Float(value))
             }
             E::String(s) => (Ty::TEXT, Node::Text(self.tree.strings[*s].clone())),
             E::Bool(b) => (Ty::BOOL, Node::Bool(*b)),
             E::Unary(Unary::Negate, rhs)
                 if matches!(self.tree.exprs[*rhs].kind, E::Integer(2147483648.0))
-                    && hint.map(|t| self.module.tcx.required(*t)) != Some(Ty::F64) =>
+                    && !hint.is_some_and(|t| self.module.tcx.required(*t).floating()) =>
             {
                 (Ty::I32, Node::Int(i32::MIN))
             }
@@ -680,7 +696,7 @@ impl<'a> Checker<'a> {
                 }
                 if !matches!(
                     (op, inner.ty),
-                    (Unary::Negate, Ty::F64 | Ty::I32) | (Unary::Not, Ty::BOOL)
+                    (Unary::Negate, Ty::F64 | Ty::F32 | Ty::I32) | (Unary::Not, Ty::BOOL)
                 ) {
                     return Err(span.error("invalid unary operand"));
                 }
@@ -726,6 +742,7 @@ impl<'a> Checker<'a> {
                             a.ty
                         }),
                     )?;
+                    let a = self.match_numeric_literal(*lhs, a, b.ty)?;
                     (a, b)
                 };
                 return self.binary(*op, a, b, span);
@@ -750,9 +767,25 @@ impl<'a> Checker<'a> {
         Ok(Expr { span, ty, node })
     }
 
+    // A decimal literal on the left of a Float32 operand must round before
+    // the operation, even if there is no result context (e.g. 0.1 < x).
+    pub(crate) fn match_numeric_literal(
+        &self,
+        id: ast::ExprId,
+        value: Expr,
+        ty: Ty,
+    ) -> Result<Expr> {
+        if value.ty != ty && matches!(ty, Ty::F32 | Ty::U8) && self.literal_fits(id, ty) {
+            self.expr(&id, Some(&ty))
+        } else {
+            Ok(value)
+        }
+    }
+
     fn comparable(&self, ty: &Ty) -> bool {
         match self.module.kind(*ty) {
-            TyKind::Bool | TyKind::I32 | TyKind::F64 | TyKind::Text => true,
+            TyKind::Bool | TyKind::Text => true,
+            _ if ty.numeric() => true,
             TyKind::Named(n, args) => {
                 let data = &self.module.types[n];
                 match data.kind {
@@ -795,7 +828,7 @@ impl<'a> Checker<'a> {
             Lt | Le | Gt | Ge if a.ty == b.ty && (a.ty.numeric() || a.ty == Ty::TEXT) => Ty::BOOL,
             Add if a.ty == Ty::TEXT && b.ty == Ty::TEXT => Ty::TEXT,
             Add | Sub | Mul | Div if a.ty.numeric() && a.ty == b.ty => a.ty,
-            Rem if a.ty == Ty::I32 && b.ty == Ty::I32 => Ty::I32,
+            Rem if a.ty.integer() && b.ty == a.ty => a.ty,
             _ => {
                 let tip = if reference(&a.ty, self.module) {
                     ", use sameIdentity for references"

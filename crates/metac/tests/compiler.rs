@@ -651,9 +651,60 @@ fn inline_subscripts_preserve_native_targets_and_evaluate_arguments_once() {
 }
 
 #[test]
+fn numeric_literals_and_conversions_respect_the_destination_type() {
+    for (source, message) in [
+        ("func f() -> UInt8 { return 256 }", "outside UInt8"),
+        ("func f() -> UInt8 { return -1 }", "invalid unary"),
+        ("func f() -> UInt8 { return 1.5 }", "expected UInt8"),
+        ("func f() -> Float32 { return 1e40 }", "outside Float32"),
+        ("func f(n: Int32) -> UInt8 { return n }", "expected UInt8"),
+        (
+            "func f(x: Float64) -> Float32 { return x }",
+            "expected Float32",
+        ),
+        (
+            "func f(x: UInt8) -> Float32 { return x }",
+            "expected Float32",
+        ),
+        (
+            "func f(x: UInt8, y: Int32) { let a = x + y }",
+            "invalid operands",
+        ),
+        ("func f(x: Float32) { let a = x % 2 }", "invalid operands"),
+        ("func f() { let a = UInt8(1.25) }", "integer argument"),
+        ("func f() { let a = Float32(false) }", "numeric argument"),
+        (
+            "func f(x: UInt8) { switch x { case 256: return default: return } }",
+            "pattern outside UInt8",
+        ),
+    ] {
+        reject_on_both(source, message);
+    }
+}
+
+#[test]
+fn javascript_legacy_numbers_keep_their_original_precision_and_helpers() {
+    let p = Project::new("export func calc(x: Int32) -> Float64 { return Float64(x * 2) + 0.1 }");
+    let js = p.compile("js").unwrap();
+    assert!(js.contains("Math.imul") && js.contains("__metaInt32"));
+    for helper in ["__metaUInt8", "__metaFloat32", "Math.fround", "& 255"] {
+        assert!(!js.contains(helper), "{js}");
+    }
+    let contextual = Project::new(
+        r#"@native("nextNumber") external func next<T>() -> T
+        export func endpoint() -> Float64 { return Float64(1 + next()) }"#,
+    );
+    let js = contextual.compile("js").unwrap();
+    assert!(js.contains("(1 + nextNumber()) | 0"), "{js}");
+}
+
+#[test]
 fn javascript_requires_explicit_exports_for_overlapping_runtime_shapes() {
     for source in [
         "export func f(x: Int32) {} export func f(x: Float64) {}",
+        "export func f(x: Float32) {} export func f(x: Float64) {}",
+        "export func f(x: UInt8) {} export func f(x: Int32) {}",
+        "export func f(x: Float32) {} export func f(x: UInt8) {}",
         "export class Foo { init(x: Int32) {} init(x: Float64) {} }",
         "export interface API { func f(x: String?) func f(x: Int32?) }",
         "export struct Box<T> { let value: T } export func f(x: Box<Int32>) {} export func f(x: Box<String>) {}",

@@ -77,7 +77,9 @@ impl<'a> Generator<'a> {
                 format!("({{ {name}({args}) }} as {})", self.ty(&expr.ty))
             }
             Node::WeakRead(id) => id.name(self.module).into_owned(),
+            Node::Int(n) if expr.ty == Ty::U8 => format!("UInt8({n})"),
             Node::Int(n) => format!("Int32({n})"),
+            Node::Float(n) if expr.ty == Ty::F32 => format!("Swift.Float(Double({n:?}))"),
             Node::Float(n) => format!("Double({n:?})"),
             Node::Bool(value) => value.to_string(),
             Node::Text(value) => quote(value),
@@ -396,11 +398,17 @@ impl<'a> Generator<'a> {
         use Binary::*;
         let token = operator(op);
         match op {
-            Add | Sub | Mul if *ty == Ty::I32 => format!("({l} &{token} {r})"),
-            Div | Rem if *ty == Ty::I32 => {
+            Add | Sub | Mul if ty.integer() => format!("({l} &{token} {r})"),
+            Div | Rem if ty.integer() => {
                 self.features.arithmetic = true;
                 let name = if op == Div { "Div" } else { "Rem" };
-                format!("__meta{name}({l}, {r})")
+                if *ty == Ty::U8 {
+                    // Reuse the zero-divisor check even for a literal zero.
+                    // Both quotient and remainder of bytes fit in a byte.
+                    format!("UInt8(__meta{name}(Int32({l}), Int32({r})))")
+                } else {
+                    format!("__meta{name}({l}, {r})")
+                }
             }
             Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct || self.module.types[n].has_payload()) =>
             {
@@ -506,7 +514,10 @@ impl<'a> Generator<'a> {
         match op {
             Min => format!("Swift.min({values})"),
             Max => format!("Swift.max({values})"),
-            ToFloat => format!("Double({values})"),
+            ToFloat64 => format!("Double({values})"),
+            ToFloat32 => format!("Swift.Float({values})"),
+            ToInt32 => format!("Int32({values})"),
+            ToUInt8 => format!("UInt8(truncatingIfNeeded: {values})"),
             SameIdentity => format!(
                 "({} === {})",
                 self.expr(pool, &args[0]),

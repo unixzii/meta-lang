@@ -6,7 +6,16 @@ use meta_syntax::{Result, ast};
 pub fn builtin(name: &str) -> bool {
     matches!(
         name,
-        "Unit" | "Bool" | "Int32" | "Float64" | "String" | "min" | "max" | "sameIdentity"
+        "Unit"
+            | "Bool"
+            | "Int32"
+            | "UInt8"
+            | "Float32"
+            | "Float64"
+            | "String"
+            | "min"
+            | "max"
+            | "sameIdentity"
     )
 }
 
@@ -72,7 +81,7 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
         .collect::<Result<_>>()?;
     let param = params.iter().find(|&&p| module.name(p) == name);
     let arity = match name {
-        "Unit" | "Bool" | "Int32" | "Float64" | "String" => 0,
+        "Unit" | "Bool" | "Int32" | "UInt8" | "Float32" | "Float64" | "String" => 0,
         _ if param.is_some() => 0,
         _ => module
             .types
@@ -91,6 +100,8 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
         "Unit" => Ty::UNIT,
         "Bool" => Ty::BOOL,
         "Int32" => Ty::I32,
+        "UInt8" => Ty::U8,
+        "Float32" => Ty::F32,
         "Float64" => Ty::F64,
         "String" => Ty::TEXT,
         _ => param
