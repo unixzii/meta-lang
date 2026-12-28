@@ -126,9 +126,17 @@ pub fn collect(items: &[ast::Item], symbols: Interner, target: &str) -> Result<M
                 .span
                 .error("generic enums and external interfaces are not supported"));
         }
+        let def = DefId(item.name.symbol);
+        let type_params: Vec<_> = item
+            .generics
+            .iter()
+            .map(|p| module.tcx.param(def, p.name.symbol))
+            .collect();
         module.types.insert(
             name.text.clone(),
             Nominal {
+                ty: module.tcx.named(def, type_params.as_slice()),
+                type_params,
                 name: name.clone(),
                 meta,
                 kind,
@@ -164,9 +172,9 @@ pub fn collect(items: &[ast::Item], symbols: Interner, target: &str) -> Result<M
                 let mut base = None;
                 let mut interfaces = Vec::new();
                 for syntax in &decl.bases {
-                    let ty = value_type(&module, &owner.generics, syntax)?;
+                    let ty = value_type(&module, &owner.type_params, syntax)?;
                     let span = syntax.name.span;
-                    let Ty::Named(n, args) = &ty else {
+                    let TyKind::Named(n, args) = module.kind(ty) else {
                         return Err(span.error("expected a class or interface"));
                     };
                     let parent = &module.types[n];
@@ -185,7 +193,7 @@ pub fn collect(items: &[ast::Item], symbols: Interner, target: &str) -> Result<M
                         && base.is_none()
                         && interfaces.is_empty()
                     {
-                        base = Some(n.clone());
+                        base = Some(n.to_owned());
                     } else {
                         return Err(span.error(
                             "expected an interface or one leading external open base class",
@@ -231,7 +239,7 @@ pub fn collect(items: &[ast::Item], symbols: Interner, target: &str) -> Result<M
                     if !members.insert(field.name.symbol) {
                         return Err(field.name.span.error("duplicate member"));
                     }
-                    let ty = value_type(&module, &owner.generics, &field.ty)?;
+                    let ty = value_type(&module, &owner.type_params, &field.ty)?;
                     fields.push(Field {
                         name: field.name.spelling(&module.symbols),
                         meta,
@@ -305,7 +313,12 @@ fn signature(
             }
         }
     }
-    let type_params = owner.map_or(generics.as_slice(), |t| &t.generics);
+    let own_params: Vec<_> = item
+        .generics
+        .iter()
+        .map(|p| module.tcx.param(DefId(item.name.symbol), p.name.symbol))
+        .collect();
+    let type_params = owner.map_or(own_params.as_slice(), |t| &t.type_params);
     let mut params = Vec::new();
     let mut names = BTreeSet::new();
     for param in &decl.params {
@@ -324,19 +337,20 @@ fn signature(
         .as_ref()
         .map(|ty| resolve(module, type_params, ty))
         .transpose()?
-        .unwrap_or(Ty::Unit);
+        .unwrap_or(Ty::UNIT);
     let mut bounds = BTreeMap::new();
-    for parameter in &item.generics {
+    for (parameter, &id) in item.generics.iter().zip(&own_params) {
         let generic = &parameter.name.spelling(&module.symbols);
         if let Some(syntax) = &parameter.bound {
-            let bound = value_type(module, &generics, syntax)?;
-            if !matches!(&bound, Ty::Named(n, _) if module.types[n].kind == Kind::Interface) {
+            let bound = value_type(module, type_params, syntax)?;
+            if !matches!(module.kind(bound), TyKind::Named(n, _) if module.types[n].kind == Kind::Interface)
+            {
                 return Err(syntax
                     .name
                     .span
                     .error("a type parameter bound must be an interface"));
             }
-            if bound.contains_param(&generic.text) {
+            if module.tcx.contains(bound, id) {
                 return Err(syntax
                     .name
                     .span
@@ -344,8 +358,7 @@ fn signature(
             }
             bounds.insert(generic.text.clone(), bound);
         }
-        if !params.iter().any(|p| p.ty.contains_param(&generic.text))
-            && !result.contains_param(&generic.text)
+        if !params.iter().any(|p| module.tcx.contains(p.ty, id)) && !module.tcx.contains(result, id)
         {
             return Err(generic.span.error("unused function type parameter"));
         }
@@ -363,6 +376,7 @@ fn signature(
         id,
         meta,
         generics,
+        type_params: own_params,
         bounds,
         inline: item.modifiers.inline,
         overrides: item.modifiers.overriding,
@@ -375,7 +389,7 @@ fn signature(
 }
 
 pub(crate) fn public_type(module: &Module, ty: &Ty, name: &Ident) -> Result<()> {
-    if let Ty::Named(n, _) = ty {
+    if let TyKind::Named(n, _) = module.kind(*ty) {
         let data = &module.types[n];
         if !data.meta.external && !data.meta.exported {
             return Err(name.span.error(format!(
@@ -383,7 +397,7 @@ pub(crate) fn public_type(module: &Module, ty: &Ty, name: &Ident) -> Result<()> 
             )));
         }
     }
-    for arg in ty.args() {
+    for arg in module.args(*ty).iter() {
         public_type(module, arg, name)?;
     }
     Ok(())
@@ -468,17 +482,17 @@ pub fn validate(module: &Module) -> Result<()> {
 
 fn check_layout<'a>(
     module: &'a Module,
-    ty: &'a Ty,
+    ty: &Ty,
     stack: &mut Vec<&'a str>,
     name: &Ident,
 ) -> Result<()> {
-    match ty {
-        Ty::Optional(t) => check_layout(module, t, stack, name)?,
-        Ty::Named(n, args) if module.types[n].kind == Kind::Struct => {
-            if stack.contains(&n.as_str()) {
+    match module.kind(*ty) {
+        TyKind::Optional(t) => check_layout(module, &t, stack, name)?,
+        TyKind::Named(n, args) if module.types[n].kind == Kind::Struct => {
+            if stack.contains(&n) {
                 return Err(name.span.error("recursive struct layout"));
             }
-            for arg in args {
+            for arg in args.iter() {
                 check_layout(module, arg, stack, name)?;
             }
             let data = &module.types[n];
@@ -488,9 +502,9 @@ fn check_layout<'a>(
             }
             stack.pop();
         }
-        Ty::Result(a, b) => {
-            check_layout(module, a, stack, name)?;
-            check_layout(module, b, stack, name)?;
+        TyKind::Result(a, b) => {
+            check_layout(module, &a, stack, name)?;
+            check_layout(module, &b, stack, name)?;
         }
         _ => {}
     }

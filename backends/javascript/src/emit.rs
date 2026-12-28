@@ -125,20 +125,20 @@ impl Generator<'_> {
         if !enabled {
             return name;
         }
-        match ty {
-            Ty::Text => {
+        match self.module.kind(*ty) {
+            TyKind::Text => {
                 self.features.text = true;
                 format!("__metaText({name})")
             }
-            Ty::I32 | Ty::Bool | Ty::F64 => {
+            TyKind::I32 | TyKind::Bool | TyKind::F64 => {
                 self.features.arithmetic = true;
-                format!("__meta{}({name})", ty.name())
+                format!("__meta{}({name})", self.module.name(*ty))
             }
-            Ty::Optional(inner) => {
-                let checked = self.checked(inner, name.clone(), true);
+            TyKind::Optional(inner) => {
+                let checked = self.checked(&inner, name.clone(), true);
                 format!("({name} === null ? null : {checked})")
             }
-            Ty::Named(n, _)
+            TyKind::Named(n, _)
                 if !self.module.types[n].meta.external
                     && self.module.types[n].kind == Kind::Struct =>
             {
@@ -205,7 +205,7 @@ impl Generator<'_> {
                 }
                 Stmt::Switch(value, arms) => {
                     let tmp = self.temp();
-                    let tag = if matches!(value.ty, Ty::Result(..)) {
+                    let tag = if matches!(self.module.kind(value.ty), TyKind::Result(..)) {
                         ".tag"
                     } else {
                         ""

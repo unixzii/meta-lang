@@ -124,3 +124,20 @@ fn distinct_generic_arguments_cannot_be_conflated() {
     )
     .unwrap();
 }
+
+#[test]
+fn type_parameters_are_scoped_and_instances_are_canonical() {
+    let module=check("struct A<T> { let value: T } struct B<T> { let value: T } func f(a: A<Int32>, b: A<Int32>) {}").unwrap();
+    let a = module.types["A"].type_params[0];
+    let b = module.types["B"].type_params[0];
+    assert_ne!(a, b);
+    let subst = [(a, meta_ir::Ty::I32)].into_iter().collect();
+    assert_eq!(module.tcx.substitute(b, &subst), b);
+    let params = &module.functions["f"].params;
+    assert_eq!(params[0].ty, params[1].ty);
+    assert_eq!(
+        module.tcx.substitute(module.types["A"].ty, &subst),
+        params[0].ty
+    );
+    assert_eq!(module.describe(params[0].ty), "A<Int32>");
+}

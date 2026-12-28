@@ -42,12 +42,12 @@ impl Backend for Swift {
             if t.kind == Kind::Interface {
                 let mut generic_parent = false;
                 for parent in &t.interfaces {
-                    if parent.args().is_empty() {
+                    if module.args(*parent).is_empty() {
                         continue;
                     }
-                    let mut actual = parent.args().into_iter().cloned().collect::<Vec<_>>();
+                    let mut actual = module.args(*parent).to_vec();
                     actual.sort();
-                    let mut expected = t.ty().args().into_iter().cloned().collect::<Vec<_>>();
+                    let mut expected = t.type_params.clone();
                     expected.sort();
                     if generic_parent || actual != expected {
                         return Err(t.name.span.error("Swift requires a single generic parent forwarding each interface parameter once"));
@@ -153,13 +153,13 @@ impl Generator<'_> {
     }
 
     fn ty(&mut self, ty: &Ty) -> String {
-        match ty {
-            Ty::Unit => "Void".into(),
-            Ty::Bool => "Bool".into(),
-            Ty::Text => "String".into(),
-            Ty::I32 => "Int32".into(),
-            Ty::F64 => "Double".into(),
-            Ty::Named(n, args) => {
+        match self.module.kind(*ty) {
+            TyKind::Unit => "Void".into(),
+            TyKind::Bool => "Bool".into(),
+            TyKind::Text => "String".into(),
+            TyKind::I32 => "Int32".into(),
+            TyKind::F64 => "Double".into(),
+            TyKind::Named(n, args) => {
                 let prefix = if self.module.types[n].kind == Kind::Interface {
                     "any "
                 } else {
@@ -168,18 +168,18 @@ impl Generator<'_> {
                 let types = args.iter().map(|a| self.ty(a)).collect::<Vec<_>>();
                 format!("{prefix}{}{}", self.type_name(n), generic_list(&types))
             }
-            Ty::Param(n) => self.aliases.get(n).cloned().unwrap_or_else(|| ident(n)),
-            Ty::Optional(inner) => {
-                let t = self.ty(inner);
+            TyKind::Param(n) => self.aliases.get(n).cloned().unwrap_or_else(|| ident(n)),
+            TyKind::Optional(inner) => {
+                let t = self.ty(&inner);
                 if t.starts_with("any ") {
                     format!("({t})?")
                 } else {
                     format!("{t}?")
                 }
             }
-            Ty::Result(ok, err) => {
+            TyKind::Result(ok, err) => {
                 self.features.result = true;
-                format!("MetaRuntimeResult<{}, {}>", self.ty(ok), self.ty(err))
+                format!("MetaRuntimeResult<{}, {}>", self.ty(&ok), self.ty(&err))
             }
         }
     }
@@ -187,7 +187,11 @@ impl Generator<'_> {
     /// A refining protocol must reuse its parent's primary associated type.
     /// Renaming with a same-type constraint breaks existential upcasts in Swift.
     fn associated(&self, data: &Nominal) -> Vec<String> {
-        if let Some(Ty::Named(parent, args)) = data.interfaces.iter().find(|t| !t.args().is_empty())
+        if let Some(TyKind::Named(parent, args)) = data
+            .interfaces
+            .iter()
+            .find(|t| !self.module.args(**t).is_empty())
+            .map(|t| self.module.kind(*t))
         {
             let inherited = self.associated(&self.module.types[parent]);
             return data
@@ -196,7 +200,7 @@ impl Generator<'_> {
                 .map(|n| {
                     let i = args
                         .iter()
-                        .position(|ty| ty == &Ty::Param(n.clone()))
+                        .position(|ty| self.module.name(*ty) == n)
                         .unwrap();
                     inherited[i].clone()
                 })

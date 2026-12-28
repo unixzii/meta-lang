@@ -5,7 +5,7 @@ mod declarations;
 mod interfaces;
 mod types;
 
-use meta_ir::{Kind, Module, Ty};
+use meta_ir::{Kind, Module, Ty, TyKind};
 use meta_syntax::{Result, ast};
 
 pub fn analyze(syntax: ast::Module, target: &str) -> Result<Module> {
@@ -17,8 +17,8 @@ pub fn analyze(syntax: ast::Module, target: &str) -> Result<Module> {
 }
 
 fn reference(ty: &Ty, module: &Module) -> bool {
-    match ty {
-        Ty::Named(n, _) => matches!(module.types[n].kind, Kind::Class | Kind::Interface),
+    match module.kind(*ty) {
+        TyKind::Named(n, _) => matches!(module.types[n].kind, Kind::Class | Kind::Interface),
         _ => false,
     }
 }
@@ -27,12 +27,12 @@ fn assignable(from: &Ty, to: &Ty, module: &Module) -> bool {
     if from == to {
         return true;
     }
-    if let Ty::Optional(ty) = to {
-        return assignable(from.required(), ty, module);
+    if let TyKind::Optional(ty) = module.kind(*to) {
+        return assignable(&module.tcx.required(*from), &ty, module);
     }
-    match (from, to) {
-        (Ty::Named(name, _), Ty::Named(base, _)) => {
-            module.types[name].base.as_ref() == Some(base) || module.interfaces(from).contains(to)
+    match (module.kind(*from), module.kind(*to)) {
+        (TyKind::Named(name, _), TyKind::Named(base, _)) => {
+            module.types[name].base.as_deref() == Some(base) || module.interfaces(from).contains(to)
         }
         _ => false,
     }

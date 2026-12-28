@@ -9,12 +9,13 @@ pub use inline::expand_inline;
 use meta_syntax::Span;
 pub use meta_syntax::ast::{Access, Attribute, Binary, Spelling as Ident, Unary};
 pub use meta_syntax::{Interner, Symbol};
-pub use ty::{Substitution, Ty};
+pub use ty::*;
 
 use std::collections::BTreeMap;
 
 #[derive(Default, Debug)]
 pub struct Module {
+    pub tcx: std::rc::Rc<TypeContext>,
     pub symbols: Interner,
     pub types: BTreeMap<String, Nominal>,
     pub functions: BTreeMap<String, Function>,
@@ -25,14 +26,21 @@ impl Module {
     /// The declaration pass rejects cycles and conflicting specializations.
     pub fn interfaces(&self, ty: &Ty) -> Vec<Ty> {
         let mut result = Vec::new();
-        let mut pending = vec![ty.clone()];
-        while let Some(Ty::Named(name, args)) = pending.pop() {
-            let data = &self.types[&name];
-            let subst = data.generics.iter().cloned().zip(args).collect();
+        let mut pending = vec![*ty];
+        while let Some(next) = pending.pop()
+            && let TyKind::Named(name, args) = self.kind(next)
+        {
+            let data = &self.types[name];
+            let subst = data
+                .type_params
+                .iter()
+                .copied()
+                .zip(args.iter().copied())
+                .collect();
             for interface in &data.interfaces {
-                let concrete = interface.substitute(&subst);
+                let concrete = self.tcx.substitute(*interface, &subst);
                 if !result.contains(&concrete) {
-                    pending.push(concrete.clone());
+                    pending.push(concrete);
                     result.push(concrete);
                 }
             }
@@ -79,8 +87,10 @@ pub enum Kind {
 
 #[derive(Debug)]
 pub struct Nominal {
+    pub ty: Ty,
     pub name: Ident,
     pub generics: Vec<String>,
+    pub type_params: Vec<Ty>,
     pub kind: Kind,
     pub meta: Metadata,
     pub base: Option<String>,
@@ -92,13 +102,6 @@ pub struct Nominal {
 }
 
 impl Nominal {
-    pub fn ty(&self) -> Ty {
-        Ty::Named(
-            self.name.text.clone(),
-            self.generics.iter().cloned().map(Ty::Param).collect(),
-        )
-    }
-
     pub fn field(&self, name: &str) -> Option<&Field> {
         self.fields.iter().find(|field| field.name.text == name)
     }
@@ -138,6 +141,7 @@ pub struct Function {
     pub name: Ident,
     pub meta: Metadata,
     pub generics: Vec<String>,
+    pub type_params: Vec<Ty>,
     pub bounds: BTreeMap<String, Ty>,
     pub inline: bool,
     pub variadic: bool,

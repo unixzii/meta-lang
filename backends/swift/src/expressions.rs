@@ -15,13 +15,17 @@ impl Generator<'_> {
             Node::Float(n) => format!("Double({n:?})"),
             Node::Bool(value) => value.to_string(),
             Node::Text(value) => quote(value),
-            Node::Null => format!("(Optional<{}>.none)", self.ty(expr.ty.required())),
+            Node::Null => format!(
+                "(Optional<{}>.none)",
+                self.ty(&self.module.tcx.required(expr.ty))
+            ),
             Node::Local(n) => ident(&n.name(self.module)),
             Node::This => "self".into(),
             Node::Super => "super".into(),
             Node::Case(name) => format!("{}.{}", self.ty(&expr.ty), ident(name)),
             Node::Coerce(inner)
-                if matches!(inner.ty, Ty::Param(_)) && matches!(expr.ty, Ty::Optional(_)) =>
+                if matches!(self.module.kind(inner.ty), TyKind::Param(_))
+                    && matches!(self.module.kind(expr.ty), TyKind::Optional(_)) =>
             {
                 self.features.optional = true;
                 format!("__metaLift({})", self.expr(inner))
@@ -36,7 +40,12 @@ impl Generator<'_> {
                 let r = self.expr(receiver);
                 let field = self.field(f, &r);
                 let parameters = &self.module.types[owner].generics;
-                if needs_flatten(&f.ty, parameters, &receiver.ty.args()) {
+                if needs_flatten(
+                    self.module,
+                    &f.ty,
+                    parameters,
+                    &self.module.args(receiver.ty),
+                ) {
                     format!("({field} ?? nil)")
                 } else {
                     field
@@ -63,9 +72,9 @@ impl Generator<'_> {
                         .map_or(&f.generics, |n| &self.module.types[n].generics);
                     // Swift preserves Optional<Optional<T>> while Meta has one null.
                     // Supply the unflattened result context before discarding a layer.
-                    if needs_flatten(&f.result, generics, &types.iter().collect::<Vec<_>>()) {
+                    if needs_flatten(self.module, &f.result, generics, types) {
                         format!("(({call} as Optional<{}>) ?? nil)", self.ty(&expr.ty))
-                    } else if !f.generics.is_empty() && f.result != Ty::Unit {
+                    } else if !f.generics.is_empty() && f.result != Ty::UNIT {
                         format!("({call} as {})", self.ty(&expr.ty))
                     } else {
                         call
@@ -124,19 +133,21 @@ impl Generator<'_> {
 
     fn coerce(&mut self, inner: &Expr, to: &Ty) -> String {
         let value = self.expr(inner);
-        if let (Ty::Named(from, _), Ty::Named(name, args)) = (inner.ty.required(), to.required())
-            && from != name
+        if let (TyKind::Named(from, _), TyKind::Named(name, args)) = (
+            self.module.kind(self.module.tcx.required(inner.ty)),
+            self.module.kind(self.module.tcx.required(*to)),
+        ) && from != name
             && !args.is_empty()
             && self.module.types[from].kind == Kind::Interface
             && self.module.types[name].kind == Kind::Interface
         {
             // Swift can pair associated types by position when directly casting
             // a refined existential. Open it in a generic function instead.
-            self.features.upcasts.insert(name.clone());
-            if matches!(inner.ty, Ty::Optional(_)) {
+            self.features.upcasts.insert(name.to_owned());
+            if matches!(self.module.kind(inner.ty), TyKind::Optional(_)) {
                 return format!("{value}.map {{ __metaAs{name}($0) }}");
             }
-            if matches!(to, Ty::Optional(_)) {
+            if matches!(self.module.kind(*to), TyKind::Optional(_)) {
                 return format!("Optional.some(__metaAs{name}({value}))");
             }
             return format!("__metaAs{name}({value})");
@@ -157,7 +168,7 @@ impl Generator<'_> {
     }
 
     fn construct(&mut self, ty: &Ty, args: &[Expr]) -> String {
-        let data = &self.module.types[ty.name()];
+        let data = &self.module.types[self.module.name(*ty)];
         let labels = if let Some(f) = data.constructor() {
             self.labels(f)
         } else {
@@ -191,18 +202,18 @@ impl Generator<'_> {
                 let name = if op == Div { "Div" } else { "Rem" };
                 format!("__meta{name}({l}, {r})")
             }
-            Eq | Ne if matches!(ty, Ty::Named(n, _) if self.module.types[n].kind == Kind::Struct) =>
+            Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct) =>
             {
                 let t = self.ty(ty);
                 let eq = self.equality(ty, "a", "b");
                 let not = if op == Ne { "!" } else { "" };
                 format!("({not}({{ (a: {t}, b: {t}) in {eq} }})({l}, {r}))")
             }
-            Eq | Ne if *ty == Ty::Text => {
+            Eq | Ne if *ty == Ty::TEXT => {
                 let not = if op == Ne { "!" } else { "" };
                 format!("({not}{l}.utf8.elementsEqual({r}.utf8))")
             }
-            Lt | Gt | Le | Ge if *ty == Ty::Text => {
+            Lt | Gt | Le | Ge if *ty == Ty::TEXT => {
                 // Keep evaluation left-to-right even when reversing the comparison.
                 let test = match op {
                     Lt => "a.utf8.lexicographicallyPrecedes(b.utf8)",
@@ -217,7 +228,7 @@ impl Generator<'_> {
     }
 
     fn equality(&mut self, ty: &Ty, lhs: &str, rhs: &str) -> String {
-        if let Ty::Named(n, _) = ty
+        if let TyKind::Named(n, _) = self.module.kind(*ty)
             && self.module.types[n].kind == Kind::Struct
         {
             let fields = &self.module.types[n].fields;
@@ -234,7 +245,7 @@ impl Generator<'_> {
                 .collect::<Vec<_>>()
                 .join(" && ");
         }
-        if *ty == Ty::Text {
+        if *ty == Ty::TEXT {
             format!("{lhs}.utf8.elementsEqual({rhs}.utf8)")
         } else {
             format!("{lhs} == {rhs}")
@@ -267,15 +278,15 @@ impl Generator<'_> {
     }
 }
 
-fn needs_flatten(result: &Ty, names: &[String], arguments: &[&Ty]) -> bool {
-    let Ty::Optional(inner) = result else {
+fn needs_flatten(module: &Module, result: &Ty, names: &[String], arguments: &[Ty]) -> bool {
+    let TyKind::Optional(inner) = module.kind(*result) else {
         return false;
     };
-    let Ty::Param(name) = inner.as_ref() else {
+    let TyKind::Param(name) = module.kind(inner) else {
         return false;
     };
     names
         .iter()
         .zip(arguments)
-        .any(|(n, arg)| n == name && matches!(arg, Ty::Optional(_)))
+        .any(|(n, arg)| n == name && matches!(module.kind(*arg), TyKind::Optional(_)))
 }

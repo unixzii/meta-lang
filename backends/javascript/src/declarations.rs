@@ -2,20 +2,20 @@ use super::*;
 
 impl Generator<'_> {
     fn ts(&mut self, ty: &Ty) -> String {
-        match ty {
-            Ty::Unit => "void".into(),
-            Ty::Bool => "boolean".into(),
-            Ty::I32 | Ty::F64 => "number".into(),
-            Ty::Text => "string".into(),
-            Ty::Param(n) => n.clone(),
-            Ty::Named(n, args) => {
+        match self.module.kind(*ty) {
+            TyKind::Unit => "void".into(),
+            TyKind::Bool => "boolean".into(),
+            TyKind::I32 | TyKind::F64 => "number".into(),
+            TyKind::Text => "string".into(),
+            TyKind::Param(n) => n.to_owned(),
+            TyKind::Named(n, args) => {
                 let params = args.iter().map(|ty| self.ts(ty)).collect::<Vec<_>>();
                 format!("{}{}", self.type_name(n), generic_list(&params))
             }
-            Ty::Optional(inner) => format!("{} | null", self.ts(inner)),
-            Ty::Result(ok, err) => {
+            TyKind::Optional(inner) => format!("{} | null", self.ts(&inner)),
+            TyKind::Result(ok, err) => {
                 self.features.result = true;
-                format!("MetaRuntimeResult<{}, {}>", self.ts(ok), self.ts(err))
+                format!("MetaRuntimeResult<{}, {}>", self.ts(&ok), self.ts(&err))
             }
         }
     }

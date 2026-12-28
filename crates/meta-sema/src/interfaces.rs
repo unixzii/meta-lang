@@ -15,20 +15,25 @@ pub fn validate(module: &Module) -> Result<()> {
         let mut seen = BTreeMap::new();
         let mut members = BTreeSet::new();
         let span = ty.name.span;
-        for interface in module.interfaces(&ty.ty()) {
+        for interface in module.interfaces(&ty.ty) {
             if ty.meta.exported {
                 public_type(module, &interface, &ty.name)?;
             }
-            let Ty::Named(name, args) = interface else {
+            let TyKind::Named(name, args) = module.kind(interface) else {
                 unreachable!()
             };
-            if seen.insert(name.clone(), args.clone()).is_some() {
+            if seen.insert(name, interface).is_some() {
                 return Err(
                     span.error(format!("conflicting specializations of interface '{name}'"))
                 );
             }
-            let parent = &module.types[&name];
-            let subst = parent.generics.iter().cloned().zip(args).collect();
+            let parent = &module.types[name];
+            let subst = parent
+                .type_params
+                .iter()
+                .copied()
+                .zip(args.iter().copied())
+                .collect();
             for field in &parent.fields {
                 let n = &field.name.text;
                 if ty.kind == Kind::Interface {
@@ -41,7 +46,7 @@ pub fn validate(module: &Module) -> Result<()> {
                     };
                     if actual.meta.access != Access::Public
                         || (field.mutable && !actual.mutable)
-                        || field.ty.substitute(&subst) != actual.ty
+                        || module.tcx.substitute(field.ty, &subst) != actual.ty
                     {
                         return Err(actual
                             .name
@@ -64,12 +69,11 @@ pub fn validate(module: &Module) -> Result<()> {
                     if actual.meta.access != Access::Public
                         || actual.inline
                         || actual.overrides
-                        || actual.result != method.result.substitute(&subst)
-                        || actual
+                        || actual.result != module.tcx.substitute(method.result, &subst)
+                        || actual.params.iter().map(|p| p.ty).ne(method
                             .params
                             .iter()
-                            .map(|p| p.ty.clone())
-                            .ne(method.params.iter().map(|p| p.ty.substitute(&subst)))
+                            .map(|p| module.tcx.substitute(p.ty, &subst)))
                     {
                         return Err(actual
                             .name
@@ -96,7 +100,7 @@ fn check_cycle<'a>(
         return Err(data.name.span.error("interface inheritance cycle"));
     }
     for parent in &data.interfaces {
-        check_cycle(module, &module.types[parent.name()], active, visited)?;
+        check_cycle(module, &module.types[module.name(*parent)], active, visited)?;
     }
     active.remove(data.name.text.as_str());
     visited.insert(&data.name.text);

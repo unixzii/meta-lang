@@ -35,29 +35,33 @@ fn arity(span: Span, expected: usize, actual: usize) -> Result<()> {
     }
 }
 
-fn substitute_receiver(data: &Nominal, ty: &Ty) -> Substitution {
-    data.generics
+fn substitute_receiver(module: &Module, data: &Nominal, ty: &Ty) -> Substitution {
+    data.type_params
         .iter()
         .cloned()
-        .zip(ty.args().into_iter().cloned())
+        .zip(module.args(*ty).iter().copied())
         .collect()
 }
 
 // A concrete class need not have the same generic arity or parameter
 // order as an interface it implements. Infer from the actual conformance.
 fn infer(module: &Module, formal: &Ty, actual: &Ty, subst: &mut Substitution) {
-    match formal {
-        Ty::Param(n) => {
-            subst.entry(n.clone()).or_insert_with(|| actual.clone());
+    match module.kind(*formal) {
+        TyKind::Param(_) => {
+            subst.entry(*formal).or_insert(*actual);
         }
-        Ty::Optional(inner) => infer(module, inner, actual.required(), subst),
-        Ty::Named(n, _) if n != actual.name() => {
-            if let Some(view) = module.interfaces(actual).iter().find(|v| v.name() == n) {
+        TyKind::Optional(inner) => infer(module, &inner, &module.tcx.required(*actual), subst),
+        TyKind::Named(n, _) if n != module.name(*actual) => {
+            if let Some(view) = module
+                .interfaces(actual)
+                .iter()
+                .find(|v| module.name(**v) == n)
+            {
                 infer(module, formal, view, subst);
             }
         }
         _ => {
-            for (a, b) in formal.args().into_iter().zip(actual.args()) {
+            for (a, b) in module.args(*formal).iter().zip(module.args(*actual).iter()) {
                 infer(module, a, b, subst);
             }
         }
@@ -77,7 +81,7 @@ impl Checker<'_> {
             }
             return Ok(Expr {
                 span,
-                ty: data.ty(),
+                ty: data.ty,
                 node: Node::Case(name.to_owned()),
             });
         }
@@ -85,12 +89,12 @@ impl Checker<'_> {
             Expr {
                 span: obj.span,
                 node: Node::This,
-                ty: self.owner.unwrap().ty(),
+                ty: self.owner.unwrap().ty,
             }
         } else {
             self.expr(obj, None)?
         };
-        let Ty::Named(n, _) = self.bound(&receiver.ty) else {
+        let TyKind::Named(n, _) = self.module.kind(*self.bound(&receiver.ty)) else {
             return self.builtin_method(receiver, name, &[], span, true);
         };
         let (owner, instantiated) = self.declaring_type(self.bound(&receiver.ty), name, false);
@@ -98,7 +102,10 @@ impl Checker<'_> {
             .field(name)
             .ok_or_else(|| field.span.error(format!("unknown field '{name}' on '{n}'")))?;
         self.access(owner, &f.meta, field.span)?;
-        let ty = f.ty.substitute(&substitute_receiver(owner, &instantiated));
+        let ty = self.module.tcx.substitute(
+            f.ty,
+            &substitute_receiver(self.module, owner, &instantiated),
+        );
         let owner = owner.name.text.clone();
         Ok(Expr {
             span,
@@ -112,7 +119,7 @@ impl Checker<'_> {
     }
 
     fn declaring_type(&self, ty: &Ty, name: &str, method: bool) -> (&Nominal, Ty) {
-        let data = &self.module.types[ty.name()];
+        let data = &self.module.types[self.module.name(*ty)];
         let defines = |t: &Nominal| {
             if method {
                 t.methods.contains_key(name)
@@ -124,18 +131,18 @@ impl Checker<'_> {
             if let Some(base) = &data.base
                 && defines(&self.module.types[base])
             {
-                return (&self.module.types[base], Ty::named(base));
+                return (&self.module.types[base], self.module.types[base].ty);
             }
             if data.kind == Kind::Interface {
                 for parent in self.module.interfaces(ty) {
-                    let inherited = &self.module.types[parent.name()];
+                    let inherited = &self.module.types[self.module.name(parent)];
                     if defines(inherited) {
                         return (inherited, parent);
                     }
                 }
             }
         }
-        (data, ty.clone())
+        (data, *ty)
     }
 
     pub fn call(
@@ -172,20 +179,23 @@ impl Checker<'_> {
                         infer(self.module, &f.result, expected, &mut seed);
                     }
                     let (subst, args) =
-                        self.specialize(&f.generics, types, params, args, span, seed)?;
+                        self.specialize(&f.type_params, types, params, args, span, seed)?;
                     for (param, bound) in &f.bounds {
-                        let actual = &subst[param];
-                        let expected = bound.substitute(&subst);
+                        let index = f.generics.iter().position(|n| n == param).unwrap();
+                        let actual = &subst[&f.type_params[index]];
+                        let expected = self.module.tcx.substitute(*bound, &subst);
                         if !crate::assignable(self.bound(actual), &expected, self.module) {
                             return Err(span.error(format!(
-                                "type argument {actual} does not satisfy {param}: {expected}"
+                                "type argument {} does not satisfy {param}: {}",
+                                self.module.describe(*actual),
+                                self.module.describe(expected)
                             )));
                         }
                     }
-                    let types = f.generics.iter().map(|n| subst[n].clone()).collect();
+                    let types = f.type_params.iter().map(|n| subst[n]).collect();
                     Ok(invoke(
                         span,
-                        f.result.substitute(&subst),
+                        self.module.tcx.substitute(f.result, &subst),
                         Target::Function(f.id.clone()),
                         None,
                         args,
@@ -210,7 +220,7 @@ impl Checker<'_> {
                         .and_then(|t| t.base.as_ref())
                         .ok_or_else(|| obj.span.error("no base class in this context"))?;
                     Expr {
-                        ty: Ty::named(base),
+                        ty: self.module.types[base].ty,
                         node: Node::Super,
                         span: obj.span,
                     }
@@ -230,7 +240,7 @@ impl Checker<'_> {
         args: &[Argument],
         span: Span,
     ) -> Result<Expr> {
-        let Ty::Named(n, _) = self.bound(&receiver.ty) else {
+        let TyKind::Named(n, _) = self.module.kind(*self.bound(&receiver.ty)) else {
             return self.builtin_method(receiver, name, args, span, false);
         };
         let (owner, instantiated) = self.declaring_type(self.bound(&receiver.ty), name, true);
@@ -242,12 +252,12 @@ impl Checker<'_> {
         if self.initializing && matches!(receiver.node, Node::This | Node::Super) {
             return Err(span.error("cannot call an instance method during initialization"));
         }
-        let subst = substitute_receiver(owner, &instantiated);
+        let subst = substitute_receiver(self.module, owner, &instantiated);
         let args = self.arguments(args, &f.params, &subst, span)?;
-        let types = owner.generics.iter().map(|n| subst[n].clone()).collect();
+        let types = owner.type_params.iter().map(|n| subst[n]).collect();
         Ok(invoke(
             span,
-            f.result.substitute(&subst),
+            self.module.tcx.substitute(f.result, &subst),
             Target::Function(f.id.clone()),
             Some(receiver),
             args,
@@ -281,7 +291,7 @@ impl Checker<'_> {
                     .iter()
                     .map(|f| Param {
                         name: f.name.clone(),
-                        ty: f.ty.clone(),
+                        ty: f.ty,
                     })
                     .collect()
             } else {
@@ -292,14 +302,19 @@ impl Checker<'_> {
         let mut seed = Substitution::new();
         if types.is_empty()
             && let Some(ty) = hint
-            && ty.required().name() == data.name.text
+            && self.module.name(self.module.tcx.required(*ty)) == data.name.text
         {
-            infer(self.module, &data.ty(), ty.required(), &mut seed);
+            infer(
+                self.module,
+                &data.ty,
+                &self.module.tcx.required(*ty),
+                &mut seed,
+            );
         }
-        let (subst, args) = self.specialize(&data.generics, types, params, args, span, seed)?;
+        let (subst, args) = self.specialize(&data.type_params, types, params, args, span, seed)?;
         Ok(invoke(
             span,
-            data.ty().substitute(&subst),
+            self.module.tcx.substitute(data.ty, &subst),
             Target::Construct,
             None,
             args,
@@ -309,7 +324,7 @@ impl Checker<'_> {
 
     fn specialize(
         &self,
-        generics: &[String],
+        generics: &[Ty],
         types: Vec<Ty>,
         params: &[Param],
         args: &[Argument],
@@ -337,10 +352,10 @@ impl Checker<'_> {
             if !matches!(arg.value.kind, E::Null)
                 && generics
                     .iter()
-                    .any(|n| !subst.contains_key(n) && param.ty.contains_param(n))
+                    .any(|n| !subst.contains_key(n) && self.module.tcx.contains(param.ty, *n))
             {
                 let actual = self.expr(&arg.value, None)?;
-                if actual.ty == Ty::Unit {
+                if actual.ty == Ty::UNIT {
                     return Err(actual.span.error("cannot infer a type argument from Unit"));
                 }
                 infer(self.module, &param.ty, &actual.ty, &mut subst);
@@ -349,7 +364,10 @@ impl Checker<'_> {
         }
         for name in generics {
             if !subst.contains_key(name) {
-                return Err(span.error(format!("cannot infer type argument '{name}'")));
+                return Err(span.error(format!(
+                    "cannot infer type argument '{}'",
+                    self.module.name(*name)
+                )));
             }
         }
         let values = params
@@ -357,7 +375,7 @@ impl Checker<'_> {
             .zip(args)
             .zip(cached)
             .map(|((param, arg), actual)| {
-                let expected = param.ty.substitute(&subst);
+                let expected = self.module.tcx.substitute(param.ty, &subst);
                 if let Some(value) = actual {
                     self.coerce(value, &expected)
                 } else {
@@ -386,7 +404,7 @@ impl Checker<'_> {
                         .span
                         .error(format!("expected argument label '{}'", param.name.text)));
                 }
-                self.expected(&arg.value, &param.ty.substitute(subst))
+                self.expected(&arg.value, &self.module.tcx.substitute(param.ty, subst))
             })
             .collect()
     }
@@ -412,11 +430,7 @@ impl Checker<'_> {
                     return Err(span.error("expected numeric arguments"));
                 }
                 let y = self.expected(&args[1].value, &x.ty)?;
-                (
-                    if name == "min" { Min } else { Max },
-                    x.ty.clone(),
-                    vec![x, y],
-                )
+                (if name == "min" { Min } else { Max }, x.ty, vec![x, y])
             }
             "Float64" => {
                 arity(span, 1, args.len())?;
@@ -436,11 +450,14 @@ impl Checker<'_> {
                 {
                     return Err(span.error("sameIdentity expects compatible references"));
                 }
-                (SameIdentity, Ty::Bool, vec![a, b])
+                (SameIdentity, Ty::BOOL, vec![a, b])
             }
             "ok" | "err" => {
                 arity(span, 1, args.len())?;
-                let Some(ty @ Ty::Result(good, bad)) = hint.map(Ty::required) else {
+                let Some((ty, TyKind::Result(good, bad))) = hint
+                    .map(|ty| self.module.tcx.required(*ty))
+                    .map(|ty| (ty, self.module.kind(ty)))
+                else {
                     return Err(span.error("expected a contextual Result type"));
                 };
                 let (op, arg) = if name == "ok" {
@@ -448,7 +465,7 @@ impl Checker<'_> {
                 } else {
                     (Builtin::Err, bad)
                 };
-                (op, ty.clone(), vec![self.expected(&args[0].value, arg)?])
+                (op, ty, vec![self.expected(&args[0].value, &arg)?])
             }
             _ => return Err(span.error(format!("unknown function or type '{name}'"))),
         };
@@ -465,18 +482,18 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         use Builtin::*;
         use std::result::Result::{Err, Ok};
-        let (op, result, params) = match (&receiver.ty, name, property) {
-            (Ty::Text, "isEmpty", true) => (IsEmpty, Ty::Bool, vec![]),
-            (Ty::Text, "scalarCount", true) => (ScalarCount, Ty::I32, vec![]),
-            (Ty::Text, "utf8Count", true) => (Utf8Count, Ty::I32, vec![]),
-            (Ty::Text, "startsWith", false) => (StartsWith, Ty::Bool, vec![Ty::Text]),
-            (Ty::Text, "endsWith", false) => (EndsWith, Ty::Bool, vec![Ty::Text]),
-            (Ty::Text, "contains", false) => (Contains, Ty::Bool, vec![Ty::Text]),
-            (Ty::Text, "sliceScalars", false) => (SliceScalars, Ty::Text, vec![Ty::I32, Ty::I32]),
+        let (op, result, params) = match (receiver.ty, name, property) {
+            (Ty::TEXT, "isEmpty", true) => (IsEmpty, Ty::BOOL, vec![]),
+            (Ty::TEXT, "scalarCount", true) => (ScalarCount, Ty::I32, vec![]),
+            (Ty::TEXT, "utf8Count", true) => (Utf8Count, Ty::I32, vec![]),
+            (Ty::TEXT, "startsWith", false) => (StartsWith, Ty::BOOL, vec![Ty::TEXT]),
+            (Ty::TEXT, "endsWith", false) => (EndsWith, Ty::BOOL, vec![Ty::TEXT]),
+            (Ty::TEXT, "contains", false) => (Contains, Ty::BOOL, vec![Ty::TEXT]),
+            (Ty::TEXT, "sliceScalars", false) => (SliceScalars, Ty::TEXT, vec![Ty::I32, Ty::I32]),
             _ => {
                 return Err(span.error(format!(
                     "'{}' has no such {} '{name}'",
-                    receiver.ty,
+                    self.module.describe(receiver.ty),
                     if property { "property" } else { "method" }
                 )));
             }

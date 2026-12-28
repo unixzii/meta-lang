@@ -7,12 +7,13 @@ use crate::{Block, Expr, FunctionId, LocalId, Module, Node, Stmt, Substitution, 
 
 struct Template {
     params: Vec<LocalId>,
-    generics: Vec<String>,
+    generics: Vec<crate::Ty>,
     body: Expr,
 }
 
 #[derive(Default)]
 struct Expander {
+    tcx: std::rc::Rc<crate::TypeContext>,
     templates: BTreeMap<FunctionId, Template>,
     active: Vec<FunctionId>,
     next_temp: usize,
@@ -26,7 +27,10 @@ struct Context {
 }
 
 pub fn expand_inline(module: &mut Module) -> Result<()> {
-    let mut pass = Expander::default();
+    let mut pass = Expander {
+        tcx: module.tcx.clone(),
+        ..Default::default()
+    };
     for function in module.functions().filter(|f| f.inline) {
         let [Stmt::Return(Some(body))] = function.body.as_slice() else {
             return Err(function
@@ -46,8 +50,8 @@ pub fn expand_inline(module: &mut Module) -> Result<()> {
                     .id
                     .owner
                     .as_ref()
-                    .map(|n| module.types[n].generics.clone())
-                    .unwrap_or_else(|| function.generics.clone()),
+                    .map(|n| module.types[n].type_params.clone())
+                    .unwrap_or_else(|| function.type_params.clone()),
                 body: body.clone(),
             },
         );
@@ -120,7 +124,7 @@ impl Expander {
 
     fn expand(&mut self, expr: &mut Expr, ctx: &Context) -> Result<()> {
         if !ctx.types.is_empty() {
-            expr.ty = expr.ty.substitute(&ctx.types);
+            expr.ty = self.tcx.substitute(expr.ty, &ctx.types);
         }
         match &mut expr.node {
             Node::Local(name) => {
@@ -157,7 +161,7 @@ impl Expander {
                     self.expand(arg, ctx)?;
                 }
                 for ty in types.iter_mut() {
-                    *ty = ty.substitute(&ctx.types);
+                    *ty = self.tcx.substitute(*ty, &ctx.types);
                 }
                 let Target::Function(id) = target else {
                     return Ok(());
@@ -209,7 +213,7 @@ impl Expander {
                             self.next_temp += 1;
                             let reference = Expr {
                                 span: actual.span,
-                                ty: actual.ty.clone(),
+                                ty: actual.ty,
                                 node: Node::Local(temp),
                             };
                             bindings.push((temp, actual));
@@ -255,7 +259,7 @@ fn promote(value: &mut Expr, block: &mut Block) {
                 block.push(Stmt::Local {
                     name,
                     mutable: false,
-                    ty: argument.ty.clone(),
+                    ty: argument.ty,
                     value: argument,
                 });
             } else {

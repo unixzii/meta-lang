@@ -18,7 +18,7 @@ impl Generator<'_> {
             Node::Null => "null".into(),
             Node::This => "this".into(),
             Node::Super => "super".into(),
-            Node::Case(n) => format!("{}.{n}", expr.ty.name()),
+            Node::Case(n) => format!("{}.{n}", self.module.name(expr.ty)),
             Node::Coerce(value) => self.expr(value),
             Node::Field {
                 receiver,
@@ -37,7 +37,9 @@ impl Generator<'_> {
                 let recv = receiver.as_ref().map(|r| self.expr(r));
                 let args = self.args(args);
                 match target {
-                    Target::Construct => format!("new {}({args})", self.type_name(expr.ty.name())),
+                    Target::Construct => {
+                        format!("new {}({args})", self.type_name(self.module.name(expr.ty)))
+                    }
                     Target::Function(id) => {
                         let f = self.module.function(id);
                         if let Some(r) = recv {
@@ -89,7 +91,7 @@ impl Generator<'_> {
                 let name = if op == Div { "Div" } else { "Rem" };
                 format!("__meta{name}({l}, {r})")
             }
-            Eq | Ne if matches!(ty, Ty::Named(n, _) if self.module.types[n].kind == Kind::Struct) =>
+            Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct) =>
             {
                 let eq = self.equality(ty, "a", "b");
                 let not = if op == Ne { "!" } else { "" };
@@ -97,7 +99,7 @@ impl Generator<'_> {
             }
             Eq => format!("({l} === {r})"),
             Ne => format!("({l} !== {r})"),
-            Lt | Gt | Le | Ge if *ty == Ty::Text => {
+            Lt | Gt | Le | Ge if *ty == Ty::TEXT => {
                 self.features.text = true;
                 format!("(__metaCompare({l}, {r}) {token} 0)")
             }
@@ -106,7 +108,7 @@ impl Generator<'_> {
     }
 
     fn equality(&self, ty: &Ty, lhs: &str, rhs: &str) -> String {
-        if let Ty::Named(n, _) = ty
+        if let TyKind::Named(n, _) = self.module.kind(*ty)
             && self.module.types[n].kind == Kind::Struct
         {
             let fields = &self.module.types[n].fields;

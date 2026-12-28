@@ -119,7 +119,7 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Item>) -> Result<()> {
 pub(crate) struct Checker<'a> {
     pub module: &'a Module,
     pub owner: Option<&'a Nominal>,
-    pub generics: &'a [String],
+    pub generics: &'a [Ty],
     pub locals: BTreeMap<Symbol, (Ty, bool)>,
     bindings: Vec<Symbol>,
     pub initializing: bool,
@@ -133,15 +133,12 @@ impl<'a> Checker<'a> {
         let mut locals = BTreeMap::new();
         if let Some(f) = function {
             for p in &f.params {
-                locals.insert(
-                    module.symbols.lookup(&p.name.text).unwrap(),
-                    (p.ty.clone(), false),
-                );
+                locals.insert(module.symbols.lookup(&p.name.text).unwrap(), (p.ty, false));
             }
         }
         let generics = owner
-            .map(|t| t.generics.as_slice())
-            .or_else(|| function.map(|f| f.generics.as_slice()))
+            .map(|t| t.type_params.as_slice())
+            .or_else(|| function.map(|f| f.type_params.as_slice()))
             .unwrap_or_default();
         Self {
             module,
@@ -159,7 +156,7 @@ impl<'a> Checker<'a> {
     fn function(&mut self, decl: &ast::Function) -> Result<Block> {
         let f = self.function.unwrap();
         let body = self.block(decl.body.as_ref().unwrap())?;
-        if f.result != Ty::Unit && !returns(&body) {
+        if f.result != Ty::UNIT && !returns(&body) {
             return Err(f.name.span.error("not all paths return a value"));
         }
         Ok(body)
@@ -242,14 +239,14 @@ impl<'a> Checker<'a> {
                     } else {
                         self.expr(value, None)?
                     };
-                    if value.ty == Ty::Unit {
+                    if value.ty == Ty::UNIT {
                         return Err(span.error("a local cannot hold Unit"));
                     }
-                    self.bind(name, value.ty.clone(), *mutable)?;
+                    self.bind(name, value.ty, *mutable)?;
                     Stmt::Local {
                         name: LocalId::User(name.symbol),
                         mutable: *mutable,
-                        ty: value.ty.clone(),
+                        ty: value.ty,
                         value,
                     }
                 }
@@ -264,11 +261,16 @@ impl<'a> Checker<'a> {
                 S::Return(value) => {
                     let expected = &self.function.unwrap().result;
                     match value {
-                        Some(expr) if *expected != Ty::Unit => {
+                        Some(expr) if *expected != Ty::UNIT => {
                             Stmt::Return(Some(self.expected(expr, expected)?))
                         }
-                        None if *expected == Ty::Unit => Stmt::Return(None),
-                        _ => return Err(span.error(format!("expected return type {expected}"))),
+                        None if *expected == Ty::UNIT => Stmt::Return(None),
+                        _ => {
+                            return Err(span.error(format!(
+                                "expected return type {}",
+                                self.module.describe(*expected)
+                            )));
+                        }
                     }
                 }
                 S::If {
@@ -280,13 +282,13 @@ impl<'a> Checker<'a> {
                     let condition = if binding.is_some() {
                         self.expr(condition, None)?
                     } else {
-                        self.expected(condition, &Ty::Bool)?
+                        self.expected(condition, &Ty::BOOL)?
                     };
                     let local = if let Some(name) = binding {
-                        let Ty::Optional(inner) = &condition.ty else {
+                        let TyKind::Optional(inner) = self.module.kind(condition.ty) else {
                             return Err(condition.span.error("if let requires a nullable value"));
                         };
-                        Some((name, *inner.clone()))
+                        Some((name, inner))
                     } else {
                         None
                     };
@@ -300,7 +302,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 S::While(condition, body) => {
-                    let condition = self.expected(condition, &Ty::Bool)?;
+                    let condition = self.expected(condition, &Ty::BOOL)?;
                     self.loop_depth += 1;
                     let body = self.scoped(body, None)?;
                     self.loop_depth -= 1;
@@ -313,32 +315,32 @@ impl<'a> Checker<'a> {
                     let temp = LocalId::Iterator(span.start);
                     let local = Expr {
                         span,
-                        ty: iterator.ty.clone(),
+                        ty: iterator.ty,
                         node: Node::Local(temp),
                     };
                     let condition = self.method(local.clone(), "hasNext", &[], span)?;
-                    if condition.ty != Ty::Bool {
+                    if condition.ty != Ty::BOOL {
                         return Err(span.error("hasNext must return Bool"));
                     }
                     let next = self.method(local, "next", &[], span)?;
-                    if next.ty == Ty::Unit {
+                    if next.ty == Ty::UNIT {
                         return Err(span.error("next must return a value"));
                     }
                     result.push(Stmt::Local {
                         name: temp,
                         mutable: false,
-                        ty: iterator.ty.clone(),
+                        ty: iterator.ty,
                         value: iterator,
                     });
                     self.loop_depth += 1;
-                    let mut body = self.scoped(body, Some((name, next.ty.clone())))?;
+                    let mut body = self.scoped(body, Some((name, next.ty)))?;
                     self.loop_depth -= 1;
                     body.insert(
                         0,
                         Stmt::Local {
                             name: LocalId::User(name.symbol),
                             mutable: false,
-                            ty: next.ty.clone(),
+                            ty: next.ty,
                             value: next,
                         },
                     );
@@ -358,11 +360,11 @@ impl<'a> Checker<'a> {
 
     fn switch(&mut self, value: &ast::Expr, arms: &[ast::Arm]) -> Result<Stmt> {
         let value = self.expr(value, None)?;
-        let mut pending: BTreeSet<String> = match &value.ty {
-            Ty::Named(n, _) if self.module.types[n].kind == Kind::Enum => {
+        let mut pending: BTreeSet<String> = match self.module.kind(value.ty) {
+            TyKind::Named(n, _) if self.module.types[n].kind == Kind::Enum => {
                 self.module.types[n].cases.iter().cloned().collect()
             }
-            Ty::Result(..) => ["ok".into(), "err".into()].into_iter().collect(),
+            TyKind::Result(..) => ["ok".into(), "err".into()].into_iter().collect(),
             _ => return Err(value.span.error("switch requires an enum or Result")),
         };
         let mut checked = Vec::new();
@@ -382,16 +384,11 @@ impl<'a> Checker<'a> {
             } else {
                 pending.clear();
             }
-            let local = match (&arm.binding, &value.ty, pattern.as_deref()) {
+            let local = match (&arm.binding, self.module.kind(value.ty), pattern.as_deref()) {
                 (None, _, _) => None,
-                (Some(name), Ty::Result(ok, err), Some(case)) => Some((
-                    name,
-                    if case == "ok" {
-                        *ok.clone()
-                    } else {
-                        *err.clone()
-                    },
-                )),
+                (Some(name), TyKind::Result(ok, err), Some(case)) => {
+                    Some((name, if case == "ok" { ok } else { err }))
+                }
                 _ => return Err(arm.span.error("only Result cases have a payload")),
             };
             checked.push(Arm {
@@ -478,7 +475,7 @@ impl<'a> Checker<'a> {
     }
 
     pub fn bound<'t>(&'t self, ty: &'t Ty) -> &'t Ty {
-        if let Ty::Param(name) = ty
+        if let TyKind::Param(name) = self.module.kind(*ty)
             && let Some(bound) = self.function.and_then(|f| f.bounds.get(name))
         {
             return bound;
@@ -495,13 +492,15 @@ impl<'a> Checker<'a> {
         {
             return Ok(Expr {
                 span: actual.span,
-                ty: expected.clone(),
+                ty: *expected,
                 node: Node::Coerce(Box::new(actual)),
             });
         }
-        Err(actual
-            .span
-            .error(format!("expected {expected}, found {}", actual.ty)))
+        Err(actual.span.error(format!(
+            "expected {}, found {}",
+            self.module.describe(*expected),
+            self.module.describe(actual.ty)
+        )))
     }
 
     pub fn expr(&self, expr: &ast::Expr, hint: Option<&Ty>) -> Result<Expr> {
@@ -511,23 +510,25 @@ impl<'a> Checker<'a> {
                 let (ty, _) = self.locals.get(name).ok_or_else(|| {
                     span.error(format!("unknown value '{}'", &self.module.symbols[*name]))
                 })?;
-                (ty.clone(), Node::Local(LocalId::User(*name)))
+                (*ty, Node::Local(LocalId::User(*name)))
             }
             E::This if self.initializing => {
                 return Err(span.error("cannot publish this during initialization"));
             }
             E::This => {
                 let data = self.owner.ok_or_else(|| span.error("missing receiver"))?;
-                (data.ty(), Node::This)
+                (data.ty, Node::This)
             }
             E::Super => return Err(span.error("super requires a direct method call")),
             E::Null => {
-                let Some(ty @ Ty::Optional(_)) = hint else {
+                let Some(ty) =
+                    hint.filter(|t| matches!(self.module.kind(**t), TyKind::Optional(_)))
+                else {
                     return Err(span.error("null requires a nullable type"));
                 };
-                (ty.clone(), Node::Null)
+                (*ty, Node::Null)
             }
-            E::Integer(n) if hint.map(Ty::required) != Some(&Ty::F64) => (
+            E::Integer(n) if hint.map(|t| self.module.tcx.required(*t)) != Some(Ty::F64) => (
                 Ty::I32,
                 Node::Int(
                     n.parse()
@@ -543,27 +544,27 @@ impl<'a> Checker<'a> {
                 }
                 (Ty::F64, Node::Float(value))
             }
-            E::String(s) => (Ty::Text, Node::Text(s.clone())),
-            E::Bool(b) => (Ty::Bool, Node::Bool(*b)),
+            E::String(s) => (Ty::TEXT, Node::Text(s.clone())),
+            E::Bool(b) => (Ty::BOOL, Node::Bool(*b)),
             E::Unary(Unary::Negate, rhs)
                 if matches!(&rhs.kind, E::Integer(n) if n == "2147483648")
-                    && hint.map(Ty::required) != Some(&Ty::F64) =>
+                    && hint.map(|t| self.module.tcx.required(*t)) != Some(Ty::F64) =>
             {
                 (Ty::I32, Node::Int(i32::MIN))
             }
             E::Unary(op, inner) => {
                 let inner = self.expr(inner, hint)?;
                 if !matches!(
-                    (op, &inner.ty),
-                    (Unary::Negate, Ty::F64 | Ty::I32) | (Unary::Not, Ty::Bool)
+                    (op, inner.ty),
+                    (Unary::Negate, Ty::F64 | Ty::I32) | (Unary::Not, Ty::BOOL)
                 ) {
                     return Err(span.error("invalid unary operand"));
                 }
-                (inner.ty.clone(), Node::Unary(*op, Box::new(inner)))
+                (inner.ty, Node::Unary(*op, Box::new(inner)))
             }
             E::Binary(op, lhs, rhs) => {
                 let numeric_hint = hint.filter(|t| {
-                    t.required().numeric()
+                    self.module.tcx.required(**t).numeric()
                         && matches!(
                             op,
                             Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem
@@ -579,10 +580,10 @@ impl<'a> Checker<'a> {
                     let a = self.expr(lhs, numeric_hint)?;
                     let b = self.expr(
                         rhs,
-                        Some(if *op == Binary::Coalesce {
-                            a.ty.required()
+                        Some(&if *op == Binary::Coalesce {
+                            self.module.tcx.required(a.ty)
                         } else {
-                            &a.ty
+                            a.ty
                         }),
                     )?;
                     (a, b)
@@ -608,9 +609,9 @@ impl<'a> Checker<'a> {
     }
 
     fn comparable(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Bool | Ty::I32 | Ty::F64 | Ty::Text => true,
-            Ty::Named(n, args) if args.is_empty() => {
+        match self.module.kind(*ty) {
+            TyKind::Bool | TyKind::I32 | TyKind::F64 | TyKind::Text => true,
+            TyKind::Named(n, args) if args.is_empty() => {
                 let data = &self.module.types[n];
                 data.kind == Kind::Enum
                     || (data.kind == Kind::Struct
@@ -624,19 +625,24 @@ impl<'a> Checker<'a> {
     fn binary(&self, op: Binary, a: Expr, b: Expr, span: Span) -> Result<Expr> {
         use Binary::*;
         let ty = match op {
-            Coalesce if matches!(a.ty, Ty::Optional(_)) && a.ty.required() == &b.ty => b.ty.clone(),
+            Coalesce
+                if matches!(self.module.kind(a.ty), TyKind::Optional(_))
+                    && self.module.tcx.required(a.ty) == b.ty =>
+            {
+                b.ty
+            }
             Eq | Ne
                 if a.ty == b.ty
                     && (self.comparable(&a.ty)
                         || matches!(a.node, Node::Null)
                         || matches!(b.node, Node::Null)) =>
             {
-                Ty::Bool
+                Ty::BOOL
             }
-            And | Or if a.ty == Ty::Bool && b.ty == Ty::Bool => Ty::Bool,
-            Lt | Le | Gt | Ge if a.ty == b.ty && (a.ty.numeric() || a.ty == Ty::Text) => Ty::Bool,
-            Add if a.ty == Ty::Text && b.ty == Ty::Text => Ty::Text,
-            Add | Sub | Mul | Div if a.ty.numeric() && a.ty == b.ty => a.ty.clone(),
+            And | Or if a.ty == Ty::BOOL && b.ty == Ty::BOOL => Ty::BOOL,
+            Lt | Le | Gt | Ge if a.ty == b.ty && (a.ty.numeric() || a.ty == Ty::TEXT) => Ty::BOOL,
+            Add if a.ty == Ty::TEXT && b.ty == Ty::TEXT => Ty::TEXT,
+            Add | Sub | Mul | Div if a.ty.numeric() && a.ty == b.ty => a.ty,
             Rem if a.ty == Ty::I32 && b.ty == Ty::I32 => Ty::I32,
             _ => {
                 let tip = if reference(&a.ty, self.module) {
@@ -644,7 +650,11 @@ impl<'a> Checker<'a> {
                 } else {
                     ""
                 };
-                return Err(span.error(format!("invalid operands {} and {}{tip}", a.ty, b.ty)));
+                return Err(span.error(format!(
+                    "invalid operands {} and {}{tip}",
+                    self.module.describe(a.ty),
+                    self.module.describe(b.ty)
+                )));
             }
         };
         Ok(Expr {

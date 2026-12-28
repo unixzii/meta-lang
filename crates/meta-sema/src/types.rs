@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use meta_ir::{Interner, Kind, Module, Ty};
+use meta_ir::*;
 use meta_syntax::{Result, ast};
 
 pub fn builtin(name: &str) -> bool {
@@ -49,7 +49,7 @@ pub fn generic_params(params: &[ast::TypeParameter], module: &Module) -> Result<
         .collect())
 }
 
-pub fn resolve(module: &Module, params: &[String], syntax: &ast::Type) -> Result<Ty> {
+pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty> {
     let name = &module.symbols[syntax.name.symbol];
     let span = syntax.name.span;
     let args: Vec<_> = syntax
@@ -57,10 +57,11 @@ pub fn resolve(module: &Module, params: &[String], syntax: &ast::Type) -> Result
         .iter()
         .map(|arg| value_type(module, params, arg))
         .collect::<Result<_>>()?;
+    let param = params.iter().find(|&&p| module.name(p) == name);
     let arity = match name {
         "Unit" | "Bool" | "Int32" | "Float64" | "String" => 0,
         "Result" => 2,
-        _ if params.iter().any(|p| p == name) => 0,
+        _ if param.is_some() => 0,
         _ => module
             .types
             .get(name)
@@ -75,29 +76,34 @@ pub fn resolve(module: &Module, params: &[String], syntax: &ast::Type) -> Result
         )));
     }
     let ty = match name {
-        "Unit" => Ty::Unit,
-        "Bool" => Ty::Bool,
+        "Unit" => Ty::UNIT,
+        "Bool" => Ty::BOOL,
         "Int32" => Ty::I32,
         "Float64" => Ty::F64,
-        "String" => Ty::Text,
+        "String" => Ty::TEXT,
         "Result" => {
-            if !matches!(&args[1], Ty::Named(n, _) if module.types[n].kind == Kind::Enum) {
+            if !matches!(module.kind(args[1]), TyKind::Named(n, _) if module.types[n].kind == Kind::Enum)
+            {
                 return Err(span.error("the error type of Result must be an enum"));
             }
-            Ty::Result(Box::new(args[0].clone()), Box::new(args[1].clone()))
+            module.tcx.result(args[0], args[1])
         }
-        _ if params.iter().any(|p| p == name) => Ty::Param(name.to_owned()),
-        _ => Ty::Named(name.to_owned(), args),
+        _ if let Some(&param) = param => param,
+        _ => module.tcx.named(DefId(syntax.name.symbol), args),
     };
-    if syntax.optional && ty == Ty::Unit {
+    if syntax.optional && ty == Ty::UNIT {
         return Err(span.error("Unit cannot be nullable"));
     }
-    Ok(if syntax.optional { ty.optional() } else { ty })
+    Ok(if syntax.optional {
+        module.tcx.optional(ty)
+    } else {
+        ty
+    })
 }
 
-pub fn value_type(module: &Module, params: &[String], syntax: &ast::Type) -> Result<Ty> {
+pub fn value_type(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty> {
     let ty = resolve(module, params, syntax)?;
-    if ty == Ty::Unit {
+    if ty == Ty::UNIT {
         return Err(syntax.name.span.error("expected a value type, found Unit"));
     }
     Ok(ty)

@@ -9,7 +9,7 @@ impl Generator<'_> {
             let conformances = data
                 .interfaces
                 .iter()
-                .map(|ty| ident(ty.name()))
+                .map(|ty| ident(self.module.name(*ty)))
                 .collect::<Vec<_>>();
             match data.kind {
                 Kind::Interface => {
@@ -23,7 +23,11 @@ impl Generator<'_> {
                         "{prefix}protocol {name}{}: {parents}",
                         generic_list(&primary)
                     ));
-                    if data.interfaces.iter().all(|t| t.args().is_empty()) {
+                    if data
+                        .interfaces
+                        .iter()
+                        .all(|t| self.module.args(*t).is_empty())
+                    {
                         for ty in &primary {
                             w.line(format!("associatedtype {ty}"));
                         }
@@ -69,10 +73,12 @@ impl Generator<'_> {
                         generics(&data.generics)
                     ));
                     let mut defined = BTreeSet::new();
-                    for interface in self.module.interfaces(&data.ty()) {
-                        let source = &self.module.types[interface.name()];
-                        for (associated, concrete) in
-                            self.associated(source).iter().zip(interface.args())
+                    for interface in self.module.interfaces(&data.ty) {
+                        let source = &self.module.types[self.module.name(interface)];
+                        for (associated, concrete) in self
+                            .associated(source)
+                            .iter()
+                            .zip(self.module.args(interface).iter())
                         {
                             if defined.insert(associated.clone()) {
                                 w.line(format!(
@@ -187,7 +193,7 @@ impl Generator<'_> {
     fn signature(&mut self, f: &Function, protocol: bool) -> String {
         let prefix = if protocol { "" } else { access(&f.meta) };
         let qualifier = if f.overrides { "override " } else { "" };
-        let result = if f.result == Ty::Unit {
+        let result = if f.result == Ty::UNIT {
             String::new()
         } else {
             format!(" -> {}", self.ty(&f.result))
@@ -239,7 +245,7 @@ impl Generator<'_> {
                     w.line(format!("{} = {}", self.expr(target), self.expr(value)))
                 }
                 Stmt::Expr(expr) => {
-                    let discard = if expr.ty != Ty::Unit { "_ = " } else { "" };
+                    let discard = if expr.ty != Ty::UNIT { "_ = " } else { "" };
                     w.line(format!("{discard}{}", self.expr(expr)));
                 }
                 Stmt::Return(None) => w.line("return"),
