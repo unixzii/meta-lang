@@ -1,0 +1,80 @@
+import SIMD
+
+export func advance(position: Float64x2, velocity: Float64x2, dt: Float64) -> Float64x2 {
+    return position + velocity * dt
+}
+
+export func project(a: Float64x2, b: Float64x2) -> Float64 {
+    return dot(a, b) / lengthSquared(b)
+}
+
+export func divide(a: Float64x2, b: Float64x2) -> Float64x2 {
+    return -a / b / 2
+}
+
+export func blend(a: Float32x4, b: Float32x4, t: Float32) -> Float32x4 {
+    return clamp(lerp(a, b, t), splat(Float32(0)), splat(Float32(1)))
+}
+
+export func accumulate(a: Float32x4, b: Float32x4, scale: Float32) -> Float32x4 {
+    return addingScaled(a, b, scale)
+}
+
+export func product(a: Float32x4, b: Float32x4) -> Float32x4 {
+    return a * b
+}
+
+export func total(a: Float32x4) -> Float32 {
+    return sum(a)
+}
+
+export func integers(a: Int32x4, b: Int32x4) -> Int32x4 {
+    return -a + b * 3 - a * b
+}
+
+export func intDot(a: Int32x4, b: Int32x4) -> Int32 {
+    return dot(a, b)
+}
+
+export func bytes(a: UInt8x16, b: UInt8x16) -> UInt8x16 {
+    return a * b + a - b * 2
+}
+
+export func byteSum(a: UInt8x16) -> Int32 {
+    return sum(a)
+}
+
+export func byteDot(a: UInt8x16, b: UInt8x16) -> Int32 {
+    return dot(a, b)
+}
+
+export func clip(a: UInt8x16) -> UInt8x16 {
+    return clamp(a, splat(UInt8(3)), splat(UInt8(12)))
+}
+
+export func readByte(a: UInt8x16, index: Int32) -> UInt8 {
+    return a[index]
+}
+
+export func sequence() -> UInt8x16 {
+    return UInt8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+}
+
+export func exercise() -> Bool {
+    let d = Float64x2(1.5, -2)
+    let f = Float32x4(1, 2, 3, 4)
+    let i = Int32x4(1, 2, 3, 4)
+    let u = sequence()
+    return addingScaled(d, d, 2) == d * 3
+        && lerp(d, -d, 0.5) == splat(0.0)
+        && clamp(d, splat(-1.0), splat(1.0)) == Float64x2(1, -1)
+        && sum(d) == -0.5 && d[1] == d.y && simdLane(d, 0) == d.x
+        && (f + f - f) / f == splat(Float32(1))
+        && (-f / 2)[2] == -1.5 && lengthSquared(f) == 30 && simdLane(f, 1) == f.y
+        && clamp(i, splat(2), splat(3)) == Int32x4(2, 2, 3, 3)
+        && sum(i) == 10 && lengthSquared(i) == 30 && i[3] == i.w
+        && simdLane(i, 2) == i.z && simdLane(u, 10) == u.s10
+        && u.s0 == 0 && u.s7 == 7 && u.s8 == 8 && u.s15 == 15 && u == sequence()
+        && splat(UInt8(-1)) + splat(UInt8(1)) == splat(UInt8(0))
+        && lengthSquared(u) == 1240
+}

@@ -1,0 +1,525 @@
+// Swift uses native SIMD storage. Keep the same lane order and scalar
+// arithmetic in the immutable JavaScript records.
+#if swift
+@native("Float64x2")
+external struct Float64x2 {
+    @native("init(_:_:)")
+    init(x: Float64, y: Float64)
+    let x: Float64
+    let y: Float64
+
+    @operator("[]") @native("__metaLane")
+    func lane(index: Int32) -> Float64
+    @operator("+") @native("__metaAdding")
+    func adding(other: Float64x2) -> Float64x2
+    @operator("-") @native("__metaSubtracting")
+    func subtracting(other: Float64x2) -> Float64x2
+    @operator("-") @native("__metaNegated")
+    func negated() -> Float64x2
+    @operator("*") @native("__metaMultiplied")
+    func multiplied(other: Float64x2) -> Float64x2
+    @operator("*") @native("__metaScaled")
+    func scaled(factor: Float64) -> Float64x2
+    @operator("/") @native("__metaDivided")
+    func divided(other: Float64x2) -> Float64x2
+    @operator("/") @native("__metaDividedByScalar")
+    func dividedByScalar(divisor: Float64) -> Float64x2
+}
+
+@native("Float32x4")
+external struct Float32x4 {
+    @native("init(_:_:_:_:)")
+    init(x: Float32, y: Float32, z: Float32, w: Float32)
+    let x: Float32
+    let y: Float32
+    let z: Float32
+    let w: Float32
+
+    @operator("[]") @native("__metaLane")
+    func lane(index: Int32) -> Float32
+    @operator("+") @native("__metaAdding")
+    func adding(other: Float32x4) -> Float32x4
+    @operator("-") @native("__metaSubtracting")
+    func subtracting(other: Float32x4) -> Float32x4
+    @operator("-") @native("__metaNegated")
+    func negated() -> Float32x4
+    @operator("*") @native("__metaMultiplied")
+    func multiplied(other: Float32x4) -> Float32x4
+    @operator("*") @native("__metaScaled")
+    func scaled(factor: Float32) -> Float32x4
+    @operator("/") @native("__metaDivided")
+    func divided(other: Float32x4) -> Float32x4
+    @operator("/") @native("__metaDividedByScalar")
+    func dividedByScalar(divisor: Float32) -> Float32x4
+}
+
+@native("Int32x4")
+external struct Int32x4 {
+    @native("init(_:_:_:_:)")
+    init(x: Int32, y: Int32, z: Int32, w: Int32)
+    let x: Int32
+    let y: Int32
+    let z: Int32
+    let w: Int32
+
+    @operator("[]") @native("__metaLane")
+    func lane(index: Int32) -> Int32
+    @operator("+") @native("__metaAdding")
+    func adding(other: Int32x4) -> Int32x4
+    @operator("-") @native("__metaSubtracting")
+    func subtracting(other: Int32x4) -> Int32x4
+    @operator("-") @native("__metaNegated")
+    func negated() -> Int32x4
+    @operator("*") @native("__metaMultiplied")
+    func multiplied(other: Int32x4) -> Int32x4
+    @operator("*") @native("__metaScaled")
+    func scaled(factor: Int32) -> Int32x4
+}
+
+@native("UInt8x16")
+external struct UInt8x16 {
+    @native("init(_:_:_:_:_:_:_:_:_:_:_:_:_:_:_:_:)")
+    init(
+        s0: UInt8, s1: UInt8, s2: UInt8, s3: UInt8,
+        s4: UInt8, s5: UInt8, s6: UInt8, s7: UInt8,
+        s8: UInt8, s9: UInt8, s10: UInt8, s11: UInt8,
+        s12: UInt8, s13: UInt8, s14: UInt8, s15: UInt8
+    )
+    @native("lowHalf.lowHalf.x")
+    let s0: UInt8
+    @native("lowHalf.lowHalf.y")
+    let s1: UInt8
+    @native("lowHalf.lowHalf.z")
+    let s2: UInt8
+    @native("lowHalf.lowHalf.w")
+    let s3: UInt8
+    @native("lowHalf.highHalf.x")
+    let s4: UInt8
+    @native("lowHalf.highHalf.y")
+    let s5: UInt8
+    @native("lowHalf.highHalf.z")
+    let s6: UInt8
+    @native("lowHalf.highHalf.w")
+    let s7: UInt8
+    @native("highHalf.lowHalf.x")
+    let s8: UInt8
+    @native("highHalf.lowHalf.y")
+    let s9: UInt8
+    @native("highHalf.lowHalf.z")
+    let s10: UInt8
+    @native("highHalf.lowHalf.w")
+    let s11: UInt8
+    @native("highHalf.highHalf.x")
+    let s12: UInt8
+    @native("highHalf.highHalf.y")
+    let s13: UInt8
+    @native("highHalf.highHalf.z")
+    let s14: UInt8
+    @native("highHalf.highHalf.w")
+    let s15: UInt8
+
+    @operator("[]") @native("__metaLane")
+    func lane(index: Int32) -> UInt8
+    @operator("+") @native("__metaAdding")
+    func adding(other: UInt8x16) -> UInt8x16
+    @operator("-") @native("__metaSubtracting")
+    func subtracting(other: UInt8x16) -> UInt8x16
+    @operator("*") @native("__metaMultiplied")
+    func multiplied(other: UInt8x16) -> UInt8x16
+    @operator("*") @native("__metaScaled")
+    func scaled(factor: UInt8) -> UInt8x16
+}
+
+#else
+export struct Float64x2 {
+    let x: Float64
+    let y: Float64
+
+    @operator("[]")
+    inline func lane(index: Int32) -> Float64 {
+        return simdLane(this, index)
+    }
+
+    @operator("+")
+    inline func adding(other: Float64x2) -> Float64x2 {
+        return Float64x2(this.x + other.x, this.y + other.y)
+    }
+
+    @operator("-")
+    inline func subtracting(other: Float64x2) -> Float64x2 {
+        return Float64x2(this.x - other.x, this.y - other.y)
+    }
+
+    @operator("-")
+    inline func negated() -> Float64x2 {
+        return Float64x2(-this.x, -this.y)
+    }
+
+    @operator("*")
+    inline func multiplied(other: Float64x2) -> Float64x2 {
+        return Float64x2(this.x * other.x, this.y * other.y)
+    }
+
+    @operator("*")
+    inline func scaled(factor: Float64) -> Float64x2 {
+        return Float64x2(this.x * factor, this.y * factor)
+    }
+
+    @operator("/")
+    inline func divided(other: Float64x2) -> Float64x2 {
+        return Float64x2(this.x / other.x, this.y / other.y)
+    }
+
+    @operator("/")
+    inline func dividedByScalar(divisor: Float64) -> Float64x2 {
+        return Float64x2(this.x / divisor, this.y / divisor)
+    }
+}
+
+export struct Float32x4 {
+    let x: Float32
+    let y: Float32
+    let z: Float32
+    let w: Float32
+
+    @operator("[]")
+    inline func lane(index: Int32) -> Float32 {
+        return simdLane(this, index)
+    }
+
+    @operator("+")
+    inline func adding(other: Float32x4) -> Float32x4 {
+        return Float32x4(this.x + other.x, this.y + other.y, this.z + other.z, this.w + other.w)
+    }
+
+    @operator("-")
+    inline func subtracting(other: Float32x4) -> Float32x4 {
+        return Float32x4(this.x - other.x, this.y - other.y, this.z - other.z, this.w - other.w)
+    }
+
+    @operator("-")
+    inline func negated() -> Float32x4 {
+        return Float32x4(-this.x, -this.y, -this.z, -this.w)
+    }
+
+    @operator("*")
+    inline func multiplied(other: Float32x4) -> Float32x4 {
+        return Float32x4(this.x * other.x, this.y * other.y, this.z * other.z, this.w * other.w)
+    }
+
+    @operator("*")
+    inline func scaled(factor: Float32) -> Float32x4 {
+        return Float32x4(this.x * factor, this.y * factor, this.z * factor, this.w * factor)
+    }
+
+    @operator("/")
+    inline func divided(other: Float32x4) -> Float32x4 {
+        return Float32x4(this.x / other.x, this.y / other.y, this.z / other.z, this.w / other.w)
+    }
+
+    @operator("/")
+    inline func dividedByScalar(divisor: Float32) -> Float32x4 {
+        return Float32x4(this.x / divisor, this.y / divisor, this.z / divisor, this.w / divisor)
+    }
+}
+
+export struct Int32x4 {
+    let x: Int32
+    let y: Int32
+    let z: Int32
+    let w: Int32
+
+    @operator("[]")
+    inline func lane(index: Int32) -> Int32 {
+        return simdLane(this, index)
+    }
+
+    @operator("+")
+    inline func adding(other: Int32x4) -> Int32x4 {
+        return Int32x4(this.x + other.x, this.y + other.y, this.z + other.z, this.w + other.w)
+    }
+
+    @operator("-")
+    inline func subtracting(other: Int32x4) -> Int32x4 {
+        return Int32x4(this.x - other.x, this.y - other.y, this.z - other.z, this.w - other.w)
+    }
+
+    @operator("-")
+    inline func negated() -> Int32x4 {
+        return Int32x4(-this.x, -this.y, -this.z, -this.w)
+    }
+
+    @operator("*")
+    inline func multiplied(other: Int32x4) -> Int32x4 {
+        return Int32x4(this.x * other.x, this.y * other.y, this.z * other.z, this.w * other.w)
+    }
+
+    @operator("*")
+    inline func scaled(factor: Int32) -> Int32x4 {
+        return Int32x4(this.x * factor, this.y * factor, this.z * factor, this.w * factor)
+    }
+}
+
+export struct UInt8x16 {
+    let s0: UInt8
+    let s1: UInt8
+    let s2: UInt8
+    let s3: UInt8
+    let s4: UInt8
+    let s5: UInt8
+    let s6: UInt8
+    let s7: UInt8
+    let s8: UInt8
+    let s9: UInt8
+    let s10: UInt8
+    let s11: UInt8
+    let s12: UInt8
+    let s13: UInt8
+    let s14: UInt8
+    let s15: UInt8
+
+    @operator("[]")
+    inline func lane(index: Int32) -> UInt8 {
+        return simdLane(this, index)
+    }
+
+    @operator("+")
+    func adding(other: UInt8x16) -> UInt8x16 {
+        return UInt8x16(
+            this.s0 + other.s0, this.s1 + other.s1,
+            this.s2 + other.s2, this.s3 + other.s3,
+            this.s4 + other.s4, this.s5 + other.s5,
+            this.s6 + other.s6, this.s7 + other.s7,
+            this.s8 + other.s8, this.s9 + other.s9,
+            this.s10 + other.s10, this.s11 + other.s11,
+            this.s12 + other.s12, this.s13 + other.s13,
+            this.s14 + other.s14, this.s15 + other.s15
+        )
+    }
+
+    @operator("-")
+    func subtracting(other: UInt8x16) -> UInt8x16 {
+        return UInt8x16(
+            this.s0 - other.s0, this.s1 - other.s1,
+            this.s2 - other.s2, this.s3 - other.s3,
+            this.s4 - other.s4, this.s5 - other.s5,
+            this.s6 - other.s6, this.s7 - other.s7,
+            this.s8 - other.s8, this.s9 - other.s9,
+            this.s10 - other.s10, this.s11 - other.s11,
+            this.s12 - other.s12, this.s13 - other.s13,
+            this.s14 - other.s14, this.s15 - other.s15
+        )
+    }
+
+    @operator("*")
+    func multiplied(other: UInt8x16) -> UInt8x16 {
+        return UInt8x16(
+            this.s0 * other.s0, this.s1 * other.s1,
+            this.s2 * other.s2, this.s3 * other.s3,
+            this.s4 * other.s4, this.s5 * other.s5,
+            this.s6 * other.s6, this.s7 * other.s7,
+            this.s8 * other.s8, this.s9 * other.s9,
+            this.s10 * other.s10, this.s11 * other.s11,
+            this.s12 * other.s12, this.s13 * other.s13,
+            this.s14 * other.s14, this.s15 * other.s15
+        )
+    }
+
+    @operator("*")
+    func scaled(factor: UInt8) -> UInt8x16 {
+        return UInt8x16(
+            this.s0 * factor, this.s1 * factor, this.s2 * factor, this.s3 * factor,
+            this.s4 * factor, this.s5 * factor, this.s6 * factor, this.s7 * factor,
+            this.s8 * factor, this.s9 * factor, this.s10 * factor, this.s11 * factor,
+            this.s12 * factor, this.s13 * factor, this.s14 * factor, this.s15 * factor
+        )
+    }
+}
+
+#endif
+
+@native("__metaSIMDLane")
+external func simdLane(value: Float64x2, index: Int32) -> Float64
+
+@native("__metaSIMDLane")
+external func simdLane(value: Float32x4, index: Int32) -> Float32
+
+@native("__metaSIMDLane")
+external func simdLane(value: Int32x4, index: Int32) -> Int32
+
+@native("__metaSIMDLane")
+external func simdLane(value: UInt8x16, index: Int32) -> UInt8
+
+// Float64x2
+inline func splat(value: Float64) -> Float64x2 {
+    return Float64x2(value, value)
+}
+
+inline func sum(value: Float64x2) -> Float64 {
+    return value.x + value.y
+}
+
+inline func dot(a: Float64x2, b: Float64x2) -> Float64 {
+    return a.x * b.x + a.y * b.y
+}
+
+inline func lengthSquared(value: Float64x2) -> Float64 {
+    return dot(value, value)
+}
+
+inline func simdMin(a: Float64x2, b: Float64x2) -> Float64x2 {
+    return Float64x2(min(a.x, b.x), min(a.y, b.y))
+}
+
+inline func simdMax(a: Float64x2, b: Float64x2) -> Float64x2 {
+    return Float64x2(max(a.x, b.x), max(a.y, b.y))
+}
+
+inline func clamp(value: Float64x2, lower: Float64x2, upper: Float64x2) -> Float64x2 {
+    return simdMin(simdMax(value, lower), upper)
+}
+
+inline func addingScaled(a: Float64x2, b: Float64x2, scale: Float64) -> Float64x2 {
+    return Float64x2(a.x + b.x * scale, a.y + b.y * scale)
+}
+
+inline func lerp(a: Float64x2, b: Float64x2, t: Float64) -> Float64x2 {
+    return Float64x2(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t)
+}
+
+// Float32x4
+inline func splat(value: Float32) -> Float32x4 {
+    return Float32x4(value, value, value, value)
+}
+
+inline func sum(value: Float32x4) -> Float32 {
+    return value.x + value.y + value.z + value.w
+}
+
+inline func dot(a: Float32x4, b: Float32x4) -> Float32 {
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+inline func lengthSquared(value: Float32x4) -> Float32 {
+    return dot(value, value)
+}
+
+inline func simdMin(a: Float32x4, b: Float32x4) -> Float32x4 {
+    return Float32x4(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z), min(a.w, b.w))
+}
+
+inline func simdMax(a: Float32x4, b: Float32x4) -> Float32x4 {
+    return Float32x4(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w))
+}
+
+inline func clamp(value: Float32x4, lower: Float32x4, upper: Float32x4) -> Float32x4 {
+    return simdMin(simdMax(value, lower), upper)
+}
+
+inline func addingScaled(a: Float32x4, b: Float32x4, scale: Float32) -> Float32x4 {
+    return Float32x4(a.x + b.x * scale, a.y + b.y * scale, a.z + b.z * scale, a.w + b.w * scale)
+}
+
+inline func lerp(a: Float32x4, b: Float32x4, t: Float32) -> Float32x4 {
+    return Float32x4(
+        a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t,
+        a.z + (b.z - a.z) * t, a.w + (b.w - a.w) * t
+    )
+}
+
+// Int32x4
+inline func splat(value: Int32) -> Int32x4 {
+    return Int32x4(value, value, value, value)
+}
+
+inline func sum(value: Int32x4) -> Int32 {
+    return value.x + value.y + value.z + value.w
+}
+
+inline func dot(a: Int32x4, b: Int32x4) -> Int32 {
+    return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w
+}
+
+inline func lengthSquared(value: Int32x4) -> Int32 {
+    return dot(value, value)
+}
+
+inline func simdMin(a: Int32x4, b: Int32x4) -> Int32x4 {
+    return Int32x4(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z), min(a.w, b.w))
+}
+
+inline func simdMax(a: Int32x4, b: Int32x4) -> Int32x4 {
+    return Int32x4(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w))
+}
+
+inline func clamp(value: Int32x4, lower: Int32x4, upper: Int32x4) -> Int32x4 {
+    return simdMin(simdMax(value, lower), upper)
+}
+
+// UInt8x16
+func splat(value: UInt8) -> UInt8x16 {
+    return UInt8x16(
+        value, value, value, value,
+        value, value, value, value,
+        value, value, value, value,
+        value, value, value, value
+    )
+}
+
+// Widen before multiplying or accumulating. All sixteen products fit in Int32.
+#if swift
+@native("__metaByteSum")
+external func sum(value: UInt8x16) -> Int32
+@native("__metaByteDot")
+external func dot(a: UInt8x16, b: UInt8x16) -> Int32
+@native("pointwiseMin")
+external func simdMin(a: UInt8x16, b: UInt8x16) -> UInt8x16
+@native("pointwiseMax")
+external func simdMax(a: UInt8x16, b: UInt8x16) -> UInt8x16
+#else
+func sum(value: UInt8x16) -> Int32 {
+    var total = 0
+    var index = 0
+    while index < 16 {
+        total += Int32(value[index])
+        index += 1
+    }
+    return total
+}
+
+func dot(a: UInt8x16, b: UInt8x16) -> Int32 {
+    var total = 0
+    var index = 0
+    while index < 16 {
+        total += Int32(a[index]) * Int32(b[index])
+        index += 1
+    }
+    return total
+}
+
+func simdMin(a: UInt8x16, b: UInt8x16) -> UInt8x16 {
+    return UInt8x16(
+        min(a.s0, b.s0), min(a.s1, b.s1), min(a.s2, b.s2), min(a.s3, b.s3),
+        min(a.s4, b.s4), min(a.s5, b.s5), min(a.s6, b.s6), min(a.s7, b.s7),
+        min(a.s8, b.s8), min(a.s9, b.s9), min(a.s10, b.s10), min(a.s11, b.s11),
+        min(a.s12, b.s12), min(a.s13, b.s13), min(a.s14, b.s14), min(a.s15, b.s15)
+    )
+}
+
+func simdMax(a: UInt8x16, b: UInt8x16) -> UInt8x16 {
+    return UInt8x16(
+        max(a.s0, b.s0), max(a.s1, b.s1), max(a.s2, b.s2), max(a.s3, b.s3),
+        max(a.s4, b.s4), max(a.s5, b.s5), max(a.s6, b.s6), max(a.s7, b.s7),
+        max(a.s8, b.s8), max(a.s9, b.s9), max(a.s10, b.s10), max(a.s11, b.s11),
+        max(a.s12, b.s12), max(a.s13, b.s13), max(a.s14, b.s14), max(a.s15, b.s15)
+    )
+}
+#endif
+
+inline func lengthSquared(value: UInt8x16) -> Int32 {
+    return dot(value, value)
+}
+
+inline func clamp(value: UInt8x16, lower: UInt8x16, upper: UInt8x16) -> UInt8x16 {
+    return simdMin(simdMax(value, lower), upper)
+}

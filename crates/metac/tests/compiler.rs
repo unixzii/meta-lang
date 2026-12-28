@@ -683,6 +683,27 @@ fn numeric_literals_and_conversions_respect_the_destination_type() {
 }
 
 #[test]
+fn simd_operators_require_matching_lanes_and_read_only_subscripts() {
+    for (source, message) in [
+        (
+            "func f(a: Float32x4, b: Int32x4) -> Float32x4 { return a + b }",
+            "expected Float32x4, found Int32x4",
+        ),
+        (
+            "func f(a: Float32x4, n: Float64) -> Float32x4 { return a * n }",
+            "no matching operator '*' on 'Float32x4'",
+        ),
+        (
+            "func f(a: UInt8x16) -> UInt8x16 { return a * 256 }",
+            "no matching operator '*' on 'UInt8x16'",
+        ),
+        ("func f(a: UInt8x16) { a[0] = 0 }", "has no operator '[]='"),
+    ] {
+        reject_on_both(&format!("import SIMD\n{source}"), message);
+    }
+}
+
+#[test]
 fn javascript_legacy_numbers_keep_their_original_precision_and_helpers() {
     let p = Project::new("export func calc(x: Int32) -> Float64 { return Float64(x * 2) + 0.1 }");
     let js = p.compile("js").unwrap();

@@ -72,6 +72,7 @@ Host symbols are resolved by the host toolchain.
 - [Enums and patterns](docs/language-tour.md#match-associated-values) covers
   generic cases, `Result`, guards and switch expressions.
 - [JSON documents](docs/json.md) shows how to read, build and encode JSON.
+- [SIMD vectors](docs/simd.md) covers vector arithmetic, scaling and dot products.
 - [Async functions and tasks](docs/language-tour.md#wait-for-a-score) shows how
   to start work and await its result. Swift async output requires Swift 6.2+
   and [caller isolation support](docs/bindings.md#async-bindings).

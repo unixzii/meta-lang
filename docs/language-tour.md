@@ -1010,6 +1010,23 @@ before matching. Labels, return types and declaration order never break ties.
 - If syntax such as `.ok(value)` needs context, the compiler tries the
   possible parameter types. Multiple equally good matches are an error.
 
+### Work with vectors
+
+The [SIMD module](simd.md) overloads `*` for two common operations. A scalar
+on the right scales every lane. A vector on the right multiplies matching
+lanes. Use `dot` to reduce the products to a single number.
+
+```meta
+import SIMD
+
+export func advance(position: Float64x2, velocity: Float64x2, dt: Float64) -> Float64x2 {
+    return position + velocity * dt
+}
+```
+
+Starting at `Float64x2(1, 2)` with velocity `Float64x2(4, -2)`, a half-second
+step gives `Float64x2(3, 1)`. Read its second lane with `.y` or `[1]`.
+
 ### Collections and custom types
 
 To migrate a custom collection, add `@operator("[]")` to its reader and
