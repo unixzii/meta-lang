@@ -9,8 +9,11 @@ export func numberKind(value: Int32) -> Int32 { return 10 }
 @jsName("numberAsDecimal")
 export func numberKind(value: Float64) -> Int32 { return 20 }
 
-export interface Lookup {
+export interface NamedLookup {
     @operator("[]") func read(key: String) -> Int32
+}
+
+export interface Lookup: NamedLookup {
     @operator("[]") func read(key: Int32) -> Int32
 }
 
@@ -44,4 +47,24 @@ export func exercise() -> Int32 {
     let classify: (Float64) -> Int32 = numberKind
     return fromInterface(table) + decimal.seed + classify(42.0)
         + numberKind(value: 42) + table.score(42.0) + offset("text") + offset(0)
+}
+
+// Reverse the declaration order in the witness. Both inputs become JS numbers.
+interface Numeric {
+    func tag(value: Int32) -> Int32
+    func tag(value: Float64) -> Int32
+}
+
+class NumericTags: Numeric {
+    func tag(value: Float64) -> Int32 { return 2 }
+    func tag(value: Int32) -> Int32 { return 1 }
+}
+
+@jsName("genericTag")
+export func tag<T>(value: T) -> Int32 { return 3 }
+export func tag(value: Int32) -> Int32 { return 4 }
+
+export func dispatch() -> Int32 {
+    let numbers: Numeric = NumericTags()
+    return numbers.tag(1) + numbers.tag(1.0) + tag<Int32>(1) + tag(1)
 }

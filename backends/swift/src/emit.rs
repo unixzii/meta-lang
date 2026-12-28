@@ -51,7 +51,7 @@ impl<'a> Generator<'a> {
                         ));
                     }
                     for method in data.methods.values() {
-                        w.line(self.signature(method, true));
+                        w.line(self.signature(method, true, false));
                     }
                     self.aliases.clear();
                 }
@@ -231,8 +231,14 @@ impl<'a> Generator<'a> {
         out
     }
 
-    fn signature(&mut self, f: &Function, protocol: bool) -> String {
-        let prefix = if protocol { "" } else { access(&f.meta) };
+    fn signature(&mut self, f: &Function, protocol: bool, wrapper: bool) -> String {
+        let prefix = if protocol {
+            ""
+        } else if !wrapper && self.generic_overload(f) {
+            "private "
+        } else {
+            access(&f.meta)
+        };
         let effect = if f.is_async { " async" } else { "" };
         let isolation = if f.is_async {
             "nonisolated(nonsending) "
@@ -257,7 +263,11 @@ impl<'a> Generator<'a> {
         };
         format!(
             "{prefix}{qualifier}{isolation}func {}{}({}){effect}{result}",
-            self.function_name(f),
+            if wrapper {
+                ident(&f.name.text)
+            } else {
+                self.function_name(f)
+            },
             generic_list(
                 &f.generics
                     .iter()
@@ -276,8 +286,21 @@ impl<'a> Generator<'a> {
     }
 
     fn function(&mut self, f: &Function, w: &mut Writer) {
-        w.open(self.signature(f, false));
         self.forwards_isolation = self.callers.contains(&f.id);
+        if f.meta.exported && self.generic_overload(f) {
+            w.open(self.signature(f, false, true));
+            let params = f
+                .params
+                .iter()
+                .map(|p| ident(&p.name.text))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let args = self.isolated_arguments(f, params);
+            let effect = if f.is_async { "await " } else { "" };
+            w.line(format!("return {effect}{}({args})", self.function_name(f)));
+            w.close();
+        }
+        w.open(self.signature(f, false, false));
         self.block(&f.pool, &f.body, w);
         self.forwards_isolation = false;
         w.close();

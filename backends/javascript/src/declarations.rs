@@ -46,6 +46,51 @@ impl Generator<'_> {
             .join(", ")
     }
 
+    // A derived TypeScript interface replaces a property with its own
+    // declaration. Repeat inherited signatures when the method is overloaded.
+    fn inherited_overloads(&mut self, data: &Nominal, w: &mut Writer) {
+        let mut names = BTreeSet::new();
+        let mut shared = BTreeSet::new();
+        let views = self.module.interfaces(&data.ty);
+        for view in std::iter::once(&data.ty).chain(&views) {
+            let parent = &self.module.types[self.module.name(*view)];
+            for method in parent.methods.values() {
+                let name = self.dispatch.name(method).to_owned();
+                if !names.insert(name.clone()) {
+                    shared.insert(name);
+                }
+            }
+        }
+        for view in views {
+            let parent = &self.module.types[self.module.name(view)];
+            let subst = parent
+                .type_params
+                .iter()
+                .copied()
+                .zip(self.module.args(view).iter().copied())
+                .collect();
+            for f in parent.methods.values() {
+                let name = self.dispatch.name(f).to_owned();
+                if shared.contains(&name) {
+                    let params = f
+                        .params
+                        .iter()
+                        .map(|p| {
+                            let ty = self.module.tcx.substitute(p.ty, &subst);
+                            format!("{}: {}", local(&p.name.text), self.ts(&ty))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let result = self.module.tcx.substitute(f.result, &subst);
+                    w.line(format!(
+                        "{name}({params}): {};",
+                        self.return_type(result, f.is_async)
+                    ));
+                }
+            }
+        }
+    }
+
     fn enum_declaration(&mut self, data: &Nominal, w: &mut Writer) {
         let name = &data.name.text;
         let generic = generic_list(&data.generics);
@@ -176,6 +221,9 @@ impl Generator<'_> {
                     self.ts_params(f),
                     self.return_type(f.result, f.is_async)
                 ));
+            }
+            if interface && !data.interfaces.is_empty() {
+                self.inherited_overloads(data, &mut w);
             }
             w.close();
             w.blank();

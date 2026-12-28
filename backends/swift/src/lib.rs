@@ -287,7 +287,18 @@ impl Generator<'_> {
             .collect()
     }
 
+    // Swift cannot spell explicit type arguments on a free function call.
+    // Avoid a second overload search that could choose a concrete sibling.
+    fn generic_overload(&self, f: &Function) -> bool {
+        !f.generics.is_empty()
+            && !f.meta.external
+            && self.module.functions.overloads(&f.id.name).len() > 1
+    }
+
     fn function_name(&self, f: &Function) -> String {
+        if self.generic_overload(f) {
+            return format!("__metaOverload{}_{}", f.id.index, f.id.name);
+        }
         let f = original(self.module, f);
         let raw = native_name(&f.meta, &f.name.text);
         ident(raw.split('(').next().unwrap())

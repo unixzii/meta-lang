@@ -259,7 +259,7 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn isolated_arguments(&self, f: &Function, args: String) -> String {
+    pub(super) fn isolated_arguments(&self, f: &Function, args: String) -> String {
         if !self.callers.contains(&f.id) {
             return args;
         }

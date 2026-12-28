@@ -76,6 +76,7 @@ impl<'a> Generator<'a> {
                     w.line_fmt(format_args!("this.{n} = {value};"));
                 }
                 w.line("Object.freeze(this);");
+                w.close();
             } else {
                 for field in &data.fields {
                     w.line_fmt(format_args!("{};", member(&field.meta, &field.name.text)));
@@ -93,9 +94,6 @@ impl<'a> Generator<'a> {
                 }
                 self.factories(data, inits, &mut w);
             }
-            if data.kind == Kind::Struct {
-                w.close();
-            }
             for f in data
                 .methods
                 .values()
@@ -111,6 +109,12 @@ impl<'a> Generator<'a> {
                 self.check_params(f, &mut w);
                 self.block(&f.pool, &f.body, &mut w);
                 w.close();
+                for slot in self.dispatch.bridges(f) {
+                    let method = self.method(f);
+                    w.line(format!(
+                        "{slot}(...args) {{ return this.{method}(...args); }}"
+                    ));
+                }
             }
             self.wrappers(&data.methods, &mut w);
             w.close();

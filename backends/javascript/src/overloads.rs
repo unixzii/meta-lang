@@ -91,6 +91,7 @@ pub(super) fn function(module: &Module, f: &Function) -> String {
 pub(super) struct Dispatch {
     // A class must expose the same JS entry point as each requirement it implements.
     aliases: BTreeMap<Rc<FunctionId>, String>,
+    bridges: BTreeMap<Rc<FunctionId>, Vec<String>>,
 }
 
 impl Dispatch {
@@ -133,6 +134,20 @@ impl Dispatch {
                     let Some(witness) = module.implementation(data, req, &subst) else {
                         continue;
                     };
+                    // A private interface has no structural host callers. Give
+                    // each requirement its own slot even if JS erases the types.
+                    if !parent.meta.exported {
+                        let slot = format!(
+                            "__metaWitness{}${}${}",
+                            req.id.index, parent.name.text, req.id.name
+                        );
+                        plan.aliases.insert(req.id.clone(), slot.clone());
+                        plan.bridges
+                            .entry(witness.id.clone())
+                            .or_default()
+                            .push(slot);
+                        continue;
+                    }
                     let name = plan.name(req).to_owned();
                     if let Some(old) = plan.aliases.insert(witness.id.clone(), name.clone())
                         && name != old
@@ -145,6 +160,9 @@ impl Dispatch {
         plan.validate(module, None, &module.functions)?;
         for data in module.types.values().filter(|d| !d.meta.external) {
             plan.validate(module, Some(data), &data.methods)?;
+            if data.kind == Kind::Interface && data.meta.exported && !data.interfaces.is_empty() {
+                plan.validate_inherited(module, data)?;
+            }
         }
         Ok(plan)
     }
@@ -153,8 +171,48 @@ impl Dispatch {
         self.aliases.get(&f.id).map_or(&f.id.name, String::as_str)
     }
 
+    pub fn bridges(&self, f: &Function) -> &[String] {
+        self.bridges
+            .get(&f.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
     pub fn exposed(&self, f: &Function) -> bool {
         f.meta.exported || self.aliases.contains_key(&f.id)
+    }
+
+    fn validate_inherited(&self, module: &Module, data: &Nominal) -> Result<()> {
+        let mut seen = BTreeMap::<_, Vec<Vec<Ty>>>::new();
+        for view in std::iter::once(data.ty).chain(module.interfaces(&data.ty)) {
+            let parent = &module.types[module.name(view)];
+            let subst = parent
+                .type_params
+                .iter()
+                .copied()
+                .zip(module.args(view).iter().copied())
+                .collect();
+            for method in parent.methods.values() {
+                let name = self.name(method);
+                let params = method
+                    .params
+                    .iter()
+                    .map(|p| module.tcx.substitute(p.ty, &subst))
+                    .collect::<Vec<_>>();
+                let group = seen.entry(name).or_default();
+                if group.iter().any(|other| {
+                    other.len() == params.len()
+                        && !params
+                            .iter()
+                            .zip(other)
+                            .any(|(&a, &b)| disjoint(module, a, b))
+                }) {
+                    return Err(data.name.span.error(format!("JavaScript cannot distinguish inherited overloads of '{name}'. Use @jsName(\"...\") on the requirement")));
+                }
+                group.push(params);
+            }
+        }
+        Ok(())
     }
 
     fn validate(&self, module: &Module, owner: Option<&Nominal>, scope: &Functions) -> Result<()> {
