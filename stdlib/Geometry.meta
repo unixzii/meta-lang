@@ -1,6 +1,26 @@
+#if swift
+@native("CoreGraphics.CGPoint")
+external struct Point {
+    init(x: Float64, y: Float64)
+
+    @native("x", as: "CGFloat")
+    let x: Float64
+    @native("y", as: "CGFloat")
+    let y: Float64
+}
+
+@native("CoreGraphics.CGSize")
+external struct Size {
+    init(width: Float64, height: Float64)
+
+    @native("width", as: "CGFloat")
+    let width: Float64
+    @native("height", as: "CGFloat")
+    let height: Float64
+}
+
 // Rect preserves the sign of each dimension. Swift's standardized width
 // property would lose that information, so bind the stored dimensions.
-#if swift
 @native("CoreGraphics.CGRect")
 external struct Rect {
     init(x: Float64, y: Float64, width: Float64, height: Float64)
@@ -15,6 +35,16 @@ external struct Rect {
     let height: Float64
 }
 #else
+export struct Point {
+    let x: Float64
+    let y: Float64
+}
+
+export struct Size {
+    let width: Float64
+    let height: Float64
+}
+
 export struct Rect {
     let x: Float64
     let y: Float64
@@ -22,6 +52,34 @@ export struct Rect {
     let height: Float64
 }
 #endif
+
+inline func translatedPoint(point: Point, dx: Float64, dy: Float64) -> Point {
+    return Point(x: point.x + dx, y: point.y + dy)
+}
+
+inline func scaledSize(size: Size, scale: Float64) -> Size {
+    return Size(width: size.width * scale, height: size.height * scale)
+}
+
+inline func signedSizeArea(size: Size) -> Float64 {
+    return size.width * size.height
+}
+
+inline func rectFrom(origin: Point, size: Size) -> Rect {
+    return Rect(x: origin.x, y: origin.y, width: size.width, height: size.height)
+}
+
+inline func rectOrigin(rect: Rect) -> Point {
+    return Point(x: rect.x, y: rect.y)
+}
+
+inline func rectSize(rect: Rect) -> Size {
+    return Size(width: rect.width, height: rect.height)
+}
+
+inline func rectCenter(rect: Rect) -> Point {
+    return Point(x: rect.x + rect.width * 0.5, y: rect.y + rect.height * 0.5)
+}
 
 inline func signedArea(rect: Rect) -> Float64 {
     return rect.width * rect.height

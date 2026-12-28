@@ -109,6 +109,9 @@ pub fn run(options: Options) -> Result<()> {
                         .args(["--target", target, "--output"])
                         .arg(&out),
                 )?;
+                if name == "Geometry" {
+                    check_geometry(&out, target)?;
+                }
                 if target == "js" {
                     js(&out, name, &args, options.tsc.as_deref())
                 } else {
@@ -132,6 +135,37 @@ pub fn run(options: Options) -> Result<()> {
                 .into());
             }
             println!("{target} / {name} passed");
+        }
+    }
+    Ok(())
+}
+
+fn check_geometry(out: &Path, target: &str) -> Result<()> {
+    let ext = if target == "js" { "mjs" } else { "swift" };
+    let text = fs::read_to_string(out.join(format!("Geometry.{ext}")))?;
+    for helper in [
+        "translatedPoint",
+        "scaledSize",
+        "signedSizeArea",
+        "rectFrom",
+        "rectOrigin",
+        "rectSize",
+        "rectCenter",
+        "signedArea",
+        "translated",
+    ] {
+        if text.contains(&format!("{helper}(")) {
+            return Err(format!("{helper} was not inlined").into());
+        }
+    }
+    if target == "swift" {
+        for ty in ["Point", "Size", "Rect"] {
+            if text.contains(&format!("struct {ty}")) || !text.contains(&format!("CG{ty}")) {
+                return Err(format!("expected native CG{ty} representation").into());
+            }
+        }
+        if !text.contains("size.width") {
+            return Err("expected stored rectangle width".into());
         }
     }
     Ok(())
@@ -202,16 +236,6 @@ fn swift(out: &Path, name: &str, args: &[String], optimized: bool) -> Result<Str
         build("Host", Path::new("tests/hosts/Host.swift"))?;
     }
     let source = out.join(format!("{name}.swift"));
-    if name == "Geometry" {
-        let text = fs::read_to_string(&source)?;
-        if text.contains("signedArea")
-            || text.contains("struct Rect")
-            || !text.contains("CGRect")
-            || !text.contains("size.width")
-        {
-            return Err("native representation or inline expansion regression".into());
-        }
-    }
     build(name, &source)?;
     let host = out.join(format!("Test{name}"));
     execute(

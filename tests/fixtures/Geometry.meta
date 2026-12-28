@@ -7,3 +7,23 @@ export func scaledArea(rect: Rect, scale: Float64) -> Float64 {
 export func move(rect: Rect, dx: Float64, dy: Float64) -> Rect {
     return translated(rect, dx, dy)
 }
+
+export func frame(origin: Point, size: Size) -> Rect {
+    return rectFrom(origin, size)
+}
+
+export func movedOrigin(rect: Rect, dx: Float64, dy: Float64) -> Point {
+    return translatedPoint(rectOrigin(rect), dx, dy)
+}
+
+export func resized(rect: Rect, scale: Float64) -> Size {
+    return scaledSize(rectSize(rect), scale)
+}
+
+export func areaOfSize(size: Size) -> Float64 {
+    return signedSizeArea(size)
+}
+
+export func center(rect: Rect) -> Point {
+    return rectCenter(rect)
+}

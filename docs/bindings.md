@@ -106,12 +106,37 @@ through the base class and compares an ordered callback trace.
 
 ## Native representation and inlining
 
-[Geometry.meta](../stdlib/Geometry.meta) binds `Rect` to `CGRect` on Swift.
-Other targets use a normal exported Meta record. `signedArea` is a Meta
-function that disappears at internal call sites. The Swift public signature
-uses `CGRect` directly. The binding reads `size.width` and `size.height` to
-preserve negative dimensions, which a standardized rectangle accessor can
-change.
+Use `import Geometry` to work with points, sizes and rectangles. The
+[module](../stdlib/Geometry.meta) uses `Float64` for every component.
+Swift signatures use `CGPoint`, `CGSize` and `CGRect` directly. JavaScript
+exports immutable `Point`, `Size` and `Rect` records.
+
+```swift
+import Geometry
+
+export func centeredFrame(center: Point, size: Size) -> Rect {
+    let origin = translatedPoint(center, -size.width * 0.5, -size.height * 0.5)
+    return rectFrom(origin, size)
+}
+```
+
+For example, `centeredFrame(Point(5, 4), Size(6, 2))` returns
+`Rect(2, 3, 6, 2)`. Both helpers expand at the call site. Only
+`centeredFrame` needs to be exported to call it from the host.
+
+| Meta expression | Result |
+| --- | --- |
+| `translatedPoint(point, dx, dy)` | A point offset by `dx` and `dy` |
+| `scaledSize(size, scale)` | Both dimensions multiplied by the same factor |
+| `rectFrom(origin, size)` | A rectangle with the given origin and dimensions |
+| `rectOrigin(rect)`, `rectSize(rect)` | The stored origin and dimensions as a `Point` and a `Size` |
+| `rectCenter(rect)` | The origin plus half the signed dimensions |
+| `translated(rect, dx, dy)` | A rectangle with a shifted origin and unchanged size |
+| `signedSizeArea(size)`, `signedArea(rect)` | Width times height, preserving the sign of the product |
+
+The Swift binding reads `origin.x`, `origin.y`, `size.width` and `size.height`
+directly. This keeps negative dimensions intact when you take a rectangle
+apart and put it back together.
 
 Inline expansion preserves argument evaluation order and count, including
 unused arguments. Expressions under `&&`, `||` and `??` remain lazy. Native
