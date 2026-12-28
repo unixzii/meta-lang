@@ -194,7 +194,7 @@ impl<'a> Generator<'a> {
                 let name = if op == Div { "Div" } else { "Rem" };
                 format!("__meta{name}({l}, {r})")
             }
-            Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct) =>
+            Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct || self.module.types[n].has_payload()) =>
             {
                 let eq = self.equality(ty, "a", "b");
                 let not = if op == Ne { "!" } else { "" };
@@ -211,6 +211,30 @@ impl<'a> Generator<'a> {
     }
 
     fn equality(&self, ty: &Ty, lhs: &str, rhs: &str) -> String {
+        if let TyKind::Named(n, _) = self.module.kind(*ty)
+            && self.module.types[n].has_payload()
+        {
+            let data = &self.module.types[n];
+            let choices = data
+                .cases
+                .iter()
+                .enumerate()
+                .map(|(index, case)| {
+                    let mut checks = vec![format!("{lhs}.tag === {}", quote(&case.name.text))];
+                    for (i, field) in self.module.payload_types(*ty, index).iter().enumerate() {
+                        let key = case.key(i);
+                        checks.push(self.equality(
+                            field,
+                            &format!("{lhs}.{key}"),
+                            &format!("{rhs}.{key}"),
+                        ));
+                    }
+                    format!("({})", checks.join(" && "))
+                })
+                .collect::<Vec<_>>()
+                .join(" || ");
+            return format!("({lhs}.tag === {rhs}.tag && ({choices}))");
+        }
         if let TyKind::Named(n, _) = self.module.kind(*ty)
             && self.module.types[n].kind == Kind::Struct
         {

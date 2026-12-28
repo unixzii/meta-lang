@@ -391,7 +391,7 @@ impl<'a> Generator<'a> {
                 let name = if op == Div { "Div" } else { "Rem" };
                 format!("__meta{name}({l}, {r})")
             }
-            Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct) =>
+            Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct || self.module.types[n].has_payload()) =>
             {
                 let t = self.ty(ty);
                 let eq = self.equality(ty, "a", "b");
@@ -417,6 +417,54 @@ impl<'a> Generator<'a> {
     }
 
     fn equality(&mut self, ty: &Ty, lhs: &str, rhs: &str) -> String {
+        if let TyKind::Named(n, _) = self.module.kind(*ty)
+            && self.module.types[n].has_payload()
+        {
+            let data = &self.module.types[n];
+            // Synthesized Equatable would use Swift's normalized String equality.
+            let mut out = Writer::new(4);
+            out.open_fmt(format_args!("switch ({lhs}, {rhs})"));
+            for (index, case) in data.cases.iter().enumerate() {
+                let pattern = |prefix: &str| {
+                    let name = ident(&case.name.text);
+                    if case.fields.is_empty() {
+                        return format!(".{name}");
+                    }
+                    let fields = case
+                        .fields
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| {
+                            labeled(
+                                f.label.as_deref().unwrap_or("_"),
+                                format!("let {prefix}{i}"),
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(".{name}({fields})")
+                };
+                let mut checks = Vec::new();
+                for (i, field) in self.module.payload_types(*ty, index).iter().enumerate() {
+                    checks.push(self.equality(field, &format!("l{i}"), &format!("r{i}")));
+                }
+                let check = if checks.is_empty() {
+                    "true".into()
+                } else {
+                    checks.join(" && ")
+                };
+                out.line_fmt(format_args!(
+                    "case ({}, {}): return {check}",
+                    pattern("l"),
+                    pattern("r")
+                ));
+            }
+            if data.cases.len() > 1 {
+                out.line("default: return false");
+            }
+            out.close();
+            return format!("({{ () -> Bool in\n{}}})()", out.finish());
+        }
         if let TyKind::Named(n, _) = self.module.kind(*ty)
             && self.module.types[n].kind == Kind::Struct
         {

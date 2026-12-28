@@ -241,3 +241,16 @@ fn checks_switch_expression_results() {
         }";
     meta_sema::analyze(parse(0, source, "js").unwrap(), "js").unwrap();
 }
+
+#[test]
+fn equality_checks_all_specialized_payloads() {
+    let source = "enum Choice<T> { case first(T), second(String) }";
+    let valid = format!("{source} func f(x: Choice<Int32>) -> Bool {{ return .first(1) == x }}");
+    meta_sema::analyze(parse(0, &valid, "js").unwrap(), "js").unwrap();
+    rejects(
+        &format!(
+            "{source} class C {{}} func f(x: Choice<C>) -> Bool {{ return x != .second(\"abc\") }}"
+        ),
+        "invalid operands",
+    );
+}

@@ -671,7 +671,16 @@ impl<'a> Checker<'a> {
                             Binary::Add | Binary::Sub | Binary::Mul | Binary::Div | Binary::Rem
                         )
                 });
-                let (a, b) = if matches!(self.tree.exprs[*lhs].kind, E::Null) {
+                let contextual = |id: ast::ExprId| match self.tree.exprs[id].kind {
+                    E::ImplicitCase(_) => true,
+                    E::Call { callee, .. } => {
+                        matches!(self.tree.exprs[callee].kind, E::ImplicitCase(_))
+                    }
+                    _ => false,
+                };
+                let (a, b) = if matches!(self.tree.exprs[*lhs].kind, E::Null)
+                    || (matches!(op, Binary::Eq | Binary::Ne) && contextual(*lhs))
+                {
                     let b = self.expr(rhs, None)?;
                     (self.expr(lhs, Some(&b.ty))?, b)
                 } else if matches!(self.tree.exprs[*lhs].kind, E::Integer(_))
@@ -720,12 +729,22 @@ impl<'a> Checker<'a> {
     fn comparable(&self, ty: &Ty) -> bool {
         match self.module.kind(*ty) {
             TyKind::Bool | TyKind::I32 | TyKind::F64 | TyKind::Text => true,
-            TyKind::Named(n, args) if args.is_empty() => {
+            TyKind::Named(n, args) => {
                 let data = &self.module.types[n];
-                (data.kind == Kind::Enum && !data.has_payload())
-                    || (data.kind == Kind::Struct
-                        && (!data.meta.external || !data.fields.is_empty())
-                        && data.fields.iter().all(|f| self.comparable(&f.ty)))
+                match data.kind {
+                    Kind::Enum => (0..data.cases.len()).all(|i| {
+                        self.module
+                            .payload_types(*ty, i)
+                            .iter()
+                            .all(|field| self.comparable(field))
+                    }),
+                    Kind::Struct => {
+                        args.is_empty()
+                            && (!data.meta.external || !data.fields.is_empty())
+                            && data.fields.iter().all(|f| self.comparable(&f.ty))
+                    }
+                    _ => false,
+                }
             }
             _ => false,
         }
