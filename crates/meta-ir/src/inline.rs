@@ -130,6 +130,17 @@ impl Expander {
         let mut expr = input.clone();
         expr.ty = self.tcx.substitute(expr.ty, &ctx.types);
         match &mut expr.node {
+            Node::Closure(closure) => {
+                for capture in &mut closure.captures {
+                    capture.value = self.child(src, capture.value, ctx)?;
+                }
+                if closure.pool.needs_inline {
+                    let outer = std::mem::take(&mut self.dest);
+                    self.block(&closure.pool, &mut closure.body)?;
+                    closure.pool = std::mem::replace(&mut self.dest, outer);
+                }
+            }
+            Node::FunctionRef(_) | Node::WeakRead(_) => {}
             Node::Local(name) => {
                 if let Some(actual) = ctx.values.get(&Some(*name)) {
                     return Ok(actual.clone());
@@ -187,7 +198,12 @@ impl Expander {
                         .chain(template.params.iter().copied().map(Some).zip(values))
                     {
                         let actual = match actual.node {
-                            Node::Local(_)
+                            Node::Local(
+                                LocalId::User(_)
+                                | LocalId::Temp(_)
+                                | LocalId::Capture(_)
+                                | LocalId::Iterator(_),
+                            )
                             | Node::This
                             | Node::Int(_)
                             | Node::Float(_)
@@ -264,6 +280,11 @@ fn promote(pool: &mut ExprPool, value: &mut Expr, block: &mut Block) {
 
 fn reads(pool: &ExprPool, expr: &Expr, name: &LocalId) -> bool {
     match &expr.node {
+        Node::Closure(c) => c
+            .captures
+            .iter()
+            .any(|item| reads(pool, &pool.nodes[item.value], name)),
+        Node::FunctionRef(_) | Node::WeakRead(_) => false,
         Node::Local(n) => n == name,
         Node::Unary(_, inner)
         | Node::Coerce(inner)

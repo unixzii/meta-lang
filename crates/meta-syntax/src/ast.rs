@@ -23,6 +23,9 @@ pub struct Spelling {
     pub span: Span,
 }
 
+/// Unspellable by a user. Function arguments store the result last.
+pub const FUNCTION_TYPE: &str = "<function>";
+
 #[derive(Debug, Clone)]
 pub struct Type {
     pub name: Ident,
@@ -58,6 +61,7 @@ pub struct Tree {
     pub arguments: Arena<Argument>,
     pub types: Arena<Type>,
     pub strings: Arena<String>,
+    pub closures: Arena<Closure>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -206,7 +210,23 @@ pub struct Expr {
 }
 
 #[derive(Debug, Clone)]
+pub struct Capture {
+    pub name: Ident,
+    pub receiver: bool,
+    pub weak: bool,
+    pub value: ExprId,
+}
+
+#[derive(Debug, Clone)]
+pub struct Closure {
+    pub captures: Vec<Capture>,
+    pub params: Vec<(Ident, Option<Type>)>,
+    pub body: Block,
+}
+
+#[derive(Debug, Clone)]
 pub enum ExprKind {
+    Closure(Id<Closure>),
     Integer(f64),
     Float(f64),
     Bool(bool),

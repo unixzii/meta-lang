@@ -4,3 +4,8 @@ export class NativeView {
   layout(width) { this.events.push(width); }
   resize(width) { this.events.push(width); }
 }
+
+export class NativeButton {
+  setOnClick(handler) { this.onClick = handler; }
+  click() { this.onClick?.(); }
+}

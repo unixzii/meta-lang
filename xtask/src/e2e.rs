@@ -11,6 +11,7 @@ const CASES: &[(&str, &str)] = &[
     ("Interfaces", "interfaces 995"),
     ("Collections", "collections 32 9"),
     ("Geometry", "geometry -60"),
+    ("Closures", "closures 140 12"),
     ("View", "view 7,100,84,5,1,9,9"),
     ("Semantics", ""),
 ];
@@ -175,7 +176,7 @@ fn js(out: &Path, name: &str, args: &[String], tsc: Option<&Path>) -> Result<Str
     let hosts = Path::new("tests/hosts");
     // Plain .d.ts consumers require an ESM package for native ESM imports.
     fs::write(out.join("package.json"), r#"{"type":"module"}"#)?;
-    if name == "View" {
+    if matches!(name, "View" | "Closures") {
         for dep in ["Host.mjs", "Host.d.mts"] {
             fs::copy(hosts.join(dep), out.join(dep))?;
         }
@@ -232,7 +233,7 @@ fn swift(out: &Path, name: &str, args: &[String], optimized: bool) -> Result<Str
         objects.push(obj);
         Ok(())
     };
-    if name == "View" {
+    if matches!(name, "View" | "Closures") {
         build("Host", Path::new("tests/hosts/Host.swift"))?;
     }
     let source = out.join(format!("{name}.swift"));

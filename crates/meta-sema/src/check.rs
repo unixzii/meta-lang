@@ -1,3 +1,5 @@
+mod closures;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use meta_ir::*;
@@ -126,13 +128,47 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Binding {
+    ty: Ty,
+    id: LocalId,
+    weak: bool,
+}
+
+impl Binding {
+    fn local(symbol: Symbol, ty: Ty, mutable: bool) -> Self {
+        let id = if mutable {
+            LocalId::Mutable(symbol)
+        } else {
+            LocalId::User(symbol)
+        };
+        Self {
+            ty,
+            id,
+            weak: false,
+        }
+    }
+
+    fn read(self) -> (Ty, Node) {
+        let node = if self.weak {
+            Node::WeakRead(self.id)
+        } else {
+            Node::Local(self.id)
+        };
+        (self.ty, node)
+    }
+}
+
 pub(crate) struct Checker<'a> {
     pub pool: std::cell::RefCell<ExprPool>,
     pub tree: &'a ast::Tree,
     pub module: &'a Module,
     pub owner: Option<&'a Nominal>,
     pub generics: &'a [Ty],
-    pub locals: BTreeMap<Symbol, (Ty, bool)>,
+    pub locals: BTreeMap<Symbol, Binding>,
+    receiver: Option<Symbol>,
+    result: Option<Ty>,
+    pub in_closure: bool,
     bindings: Vec<Symbol>,
     pub initializing: bool,
     pub(crate) function: Option<&'a Function>,
@@ -150,7 +186,8 @@ impl<'a> Checker<'a> {
         let mut locals = BTreeMap::new();
         if let Some(f) = function {
             for p in &f.params {
-                locals.insert(module.symbols.lookup(&p.name.text).unwrap(), (p.ty, false));
+                let symbol = module.symbols.lookup(&p.name.text).unwrap();
+                locals.insert(symbol, Binding::local(symbol, p.ty, false));
             }
         }
         let generics = owner
@@ -165,6 +202,9 @@ impl<'a> Checker<'a> {
             function,
             generics,
             locals,
+            receiver: None,
+            result: function.map(|f| f.result),
+            in_closure: false,
             bindings: Vec::new(),
             initializing: false,
             loop_depth: 0,
@@ -226,7 +266,8 @@ impl<'a> Checker<'a> {
             )));
         }
         self.bindings.push(name.symbol);
-        self.locals.insert(name.symbol, (ty, mutable));
+        self.locals
+            .insert(name.symbol, Binding::local(name.symbol, ty, mutable));
         Ok(())
     }
 
@@ -272,7 +313,7 @@ impl<'a> Checker<'a> {
                     }
                     self.bind(name, value.ty, *mutable)?;
                     Stmt::Local {
-                        name: LocalId::User(name.symbol),
+                        name: self.locals[&name.symbol].id,
                         mutable: *mutable,
                         ty: value.ty,
                         value: self.alloc(value),
@@ -286,21 +327,7 @@ impl<'a> Checker<'a> {
                     }
                     Stmt::Expr(self.alloc(value))
                 }
-                S::Return(value) => {
-                    let expected = &self.function.unwrap().result;
-                    match value {
-                        Some(expr) if *expected != Ty::UNIT => {
-                            Stmt::Return(Some(self.alloc(self.expected(expr, expected)?)))
-                        }
-                        None if *expected == Ty::UNIT => Stmt::Return(None),
-                        _ => {
-                            return Err(span.error(format!(
-                                "expected return type {}",
-                                self.module.describe(*expected)
-                            )));
-                        }
-                    }
-                }
+                S::Return(value) => self.return_statement(*value, span)?,
                 S::If {
                     binding,
                     condition,
@@ -320,12 +347,28 @@ impl<'a> Checker<'a> {
                     } else {
                         None
                     };
+                    // Optional binding shadows the nullable name only in the yes branch.
+                    let (binding, yes) = if let Some((name, ty)) = local {
+                        types::check_name(name, &self.module.symbols)?;
+                        let mut binding = Binding::local(name.symbol, ty, false);
+                        if self.locals.contains_key(&name.symbol) {
+                            binding.id = LocalId::Capture(name.span.start);
+                        }
+                        let old = self.locals.insert(name.symbol, binding);
+                        let body = self.scoped(&self.tree.statements[*yes], None)?;
+                        if let Some(old) = old {
+                            self.locals.insert(name.symbol, old);
+                        } else {
+                            self.locals.remove(&name.symbol);
+                        }
+                        (Some(binding.id.name(self.module).into_owned()), body)
+                    } else {
+                        (None, self.scoped(&self.tree.statements[*yes], None)?)
+                    };
                     Stmt::If {
-                        binding: binding
-                            .as_ref()
-                            .map(|n| self.module.symbols[n.symbol].to_owned()),
+                        binding,
                         condition: self.alloc(condition),
-                        yes: self.scoped(&self.tree.statements[*yes], local)?,
+                        yes,
                         no: self.scoped(&self.tree.statements[*no], None)?,
                     }
                 }
@@ -385,6 +428,31 @@ impl<'a> Checker<'a> {
             result.push(checked);
         }
         Ok(result)
+    }
+
+    fn return_statement(&mut self, value: Option<ast::ExprId>, span: Span) -> Result<Stmt> {
+        // An unannotated closure learns its result from the first return.
+        match (value, self.result) {
+            (None, None | Some(Ty::UNIT)) => {
+                self.result = Some(Ty::UNIT);
+                Ok(Stmt::Return(None))
+            }
+            (None, Some(expected)) | (Some(_), Some(expected @ Ty::UNIT)) => Err(span.error(
+                format!("expected return type {}", self.module.describe(expected)),
+            )),
+            (Some(id), expected) => {
+                let value = if let Some(ty) = expected {
+                    self.expected(&id, &ty)?
+                } else {
+                    self.expr(&id, None)?
+                };
+                if value.ty == Ty::UNIT {
+                    return Err(span.error("use a bare return for Unit"));
+                }
+                self.result = Some(value.ty);
+                Ok(Stmt::Return(Some(self.alloc(value))))
+            }
+        }
     }
 
     fn switch(&mut self, value: &ast::ExprId, arms: &[ast::Arm]) -> Result<Stmt> {
@@ -471,7 +539,7 @@ impl<'a> Checker<'a> {
         }
         let target = self.expr(target, None)?;
         let mutable = match &target.node {
-            Node::Local(LocalId::User(n)) => self.locals[n].1,
+            Node::Local(LocalId::Mutable(_)) => true,
             Node::Field {
                 owner,
                 name,
@@ -547,18 +615,50 @@ impl<'a> Checker<'a> {
         let expr = &self.tree.exprs[*expr];
         let span = expr.span;
         let (ty, node) = match &expr.kind {
+            E::Closure(id) => {
+                let hint = hint.map(|ty| self.module.tcx.required(*ty));
+                let signature = match hint.map(|ty| self.module.kind(ty)) {
+                    Some(TyKind::Function(sig)) => Some(sig),
+                    Some(_) => return Err(span.error("expected a function type for closure")),
+                    None => None,
+                };
+                return self.closure(
+                    &self.tree.closures[*id],
+                    span,
+                    signature.as_ref().map(Signature::params),
+                    signature.as_ref().map(Signature::result),
+                );
+            }
             E::Name(name) => {
-                let (ty, _) = self.locals.get(name).ok_or_else(|| {
-                    span.error(format!("unknown value '{}'", &self.module.symbols[*name]))
-                })?;
-                (*ty, Node::Local(LocalId::User(*name)))
+                if let Some(local) = self.locals.get(name) {
+                    local.read()
+                } else {
+                    let text = &self.module.symbols[*name];
+                    let Some(f) = self.module.functions.get(text) else {
+                        return Err(span.error(format!("unknown value '{text}'")));
+                    };
+                    if !f.generics.is_empty() || f.variadic || (f.inline && !f.meta.exported) {
+                        return Err(
+                            span.error("function reference requires a concrete emitted signature")
+                        );
+                    }
+                    let inputs = f.params.iter().map(|p| p.ty).collect::<Vec<_>>();
+                    (
+                        self.module.tcx.function(&inputs, f.result),
+                        Node::FunctionRef(f.id.clone()),
+                    )
+                }
             }
             E::This if self.initializing => {
                 return Err(span.error("cannot publish this during initialization"));
             }
             E::This => {
-                let data = self.owner.ok_or_else(|| span.error("missing receiver"))?;
-                (data.ty, Node::This)
+                if let Some(symbol) = self.receiver {
+                    self.locals[&symbol].read()
+                } else {
+                    let data = self.owner.ok_or_else(|| span.error("missing receiver"))?;
+                    (data.ty, Node::This)
+                }
             }
             E::Super => return Err(span.error("super requires a direct method call")),
             E::Null => {

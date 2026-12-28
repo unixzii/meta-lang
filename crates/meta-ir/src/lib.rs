@@ -171,6 +171,9 @@ impl Function {
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Ord, PartialOrd)]
 pub enum LocalId {
     User(Symbol),
+    /// A callback can mutate this binding between reads in an inline body.
+    Mutable(Symbol),
+    Capture(u32),
     Iterator(u32),
     Temp(usize),
 }
@@ -178,7 +181,8 @@ pub enum LocalId {
 impl LocalId {
     pub fn name(self, module: &Module) -> std::borrow::Cow<'_, str> {
         match self {
-            Self::User(s) => (&module.symbols[s]).into(),
+            Self::User(s) | Self::Mutable(s) => (&module.symbols[s]).into(),
+            Self::Capture(n) => format!("__metaCapture{n}").into(),
             Self::Iterator(n) => format!("__metaIterator{n}").into(),
             Self::Temp(n) => format!("__meta{n}").into(),
         }
@@ -238,8 +242,28 @@ pub struct Expr {
     pub node: Node,
 }
 
+/// Initializers are evaluated in the enclosing pool. The body owns a new
+/// pool and control-flow scope, just like a named function.
+#[derive(Clone, Debug)]
+pub struct Closure {
+    pub captures: Vec<Capture>,
+    pub params: Vec<Symbol>,
+    pub pool: ExprPool,
+    pub body: Block,
+}
+
+#[derive(Clone, Debug)]
+pub struct Capture {
+    pub name: LocalId,
+    pub weak: bool,
+    pub value: ExprId,
+}
+
 #[derive(Clone, Debug)]
 pub enum Node {
+    Closure(Box<Closure>),
+    FunctionRef(Rc<FunctionId>),
+    WeakRead(LocalId),
     Int(i32),
     Float(f64),
     Bool(bool),
@@ -270,6 +294,8 @@ pub enum Node {
 
 #[derive(Clone, Debug)]
 pub enum Target {
+    /// The receiver evaluates to a function value.
+    Indirect,
     Function(Rc<FunctionId>),
     Construct,
     Builtin(Builtin),

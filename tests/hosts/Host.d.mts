@@ -5,3 +5,8 @@ export class NativeView {
   protected layout(width: number): void;
   protected resize(width: number): void;
 }
+
+export class NativeButton {
+  setOnClick(handler: () => void): void;
+  click(): void;
+}

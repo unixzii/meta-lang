@@ -4,7 +4,9 @@ impl<'a> Generator<'a> {
     /// Most leaf references can point straight into the session's symbol table.
     pub fn operand(&mut self, pool: &ExprPool, expr: &Expr) -> std::borrow::Cow<'a, str> {
         match expr.node {
-            Node::Local(LocalId::User(name)) => escaped(&self.module.symbols[name]),
+            Node::Local(LocalId::User(name) | LocalId::Mutable(name)) => {
+                escaped(&self.module.symbols[name])
+            }
             Node::Bool(true) => "true".into(),
             Node::Bool(false) => "false".into(),
             _ => self.expr(pool, expr).into(),
@@ -20,6 +22,9 @@ impl<'a> Generator<'a> {
 
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
+            Node::Closure(c) => self.closure(pool, c),
+            Node::WeakRead(id) => format!("({}?.deref() ?? null)", id.name(self.module)),
+            Node::FunctionRef(id) => symbol(&self.module.function(id).meta, &id.name),
             Node::Int(n) => n.to_string(),
             Node::Float(n) => format!("{n:?}"),
             Node::Bool(b) => b.to_string(),
@@ -53,6 +58,7 @@ impl<'a> Generator<'a> {
                 let recv = receiver.as_ref().map(|r| self.expr(pool, &pool.nodes[*r]));
                 let args = self.args(pool, &pool.nodes[*args]);
                 match target {
+                    Target::Indirect => format!("(0, {})({args})", recv.unwrap()),
                     Target::Construct => {
                         format!("new {}({args})", self.type_name(self.module.name(expr.ty)))
                     }
@@ -97,6 +103,44 @@ impl<'a> Generator<'a> {
                 )
             }
         }
+    }
+
+    fn closure(&mut self, pool: &ExprPool, closure: &Closure) -> String {
+        let params = closure
+            .params
+            .iter()
+            .map(|&n| escaped(&self.module.symbols[n]))
+            .collect::<Vec<_>>();
+        let mut w = Writer::new(2);
+        w.open_fmt(format_args!("({}) =>", params.join(", ")));
+        self.block(&closure.pool, &closure.body, &mut w);
+        w.close();
+        let body = w.finish();
+        if closure.captures.is_empty() {
+            return format!("({})", body.trim_end());
+        }
+        // Pass snapshots as arguments to a factory. Only the weak handle may
+        // enter its lexical environment, never the original strong reference.
+        let mut names = Vec::new();
+        let mut values = Vec::new();
+        for capture in &closure.captures {
+            names.push(capture.name.name(self.module));
+            let expr = &pool.nodes[capture.value];
+            let value = self.expr(pool, expr);
+            values.push(if !capture.weak {
+                value
+            } else if matches!(self.module.kind(expr.ty), TyKind::Optional(_)) {
+                format!("(v => v === null ? null : new globalThis.WeakRef(v))({value})")
+            } else {
+                format!("new globalThis.WeakRef({value})")
+            });
+        }
+        format!(
+            "(({}) => {})({})",
+            names.join(", "),
+            body.trim_end(),
+            values.join(", ")
+        )
     }
 
     fn binary(&mut self, op: Binary, ty: &Ty, l: &str, r: &str) -> String {

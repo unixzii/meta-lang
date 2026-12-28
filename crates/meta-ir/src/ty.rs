@@ -70,12 +70,27 @@ impl std::ops::Deref for TypeArgs {
     }
 }
 
+/// A signature stores its result last so generic traversal sees every type.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct Signature(TypeArgs);
+
+impl Signature {
+    pub fn params(&self) -> &[Ty] {
+        &self.0[..self.0.len() - 1]
+    }
+
+    pub fn result(&self) -> Ty {
+        *self.0.last().unwrap()
+    }
+}
+
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 enum Key {
     Named(DefId, TypeArgs),
     Param(TypeParamId),
     Optional(Ty),
     Result(Ty, Ty),
+    Function(Signature),
 }
 
 /// Short-lived inspection view. No borrow of the interning table escapes,
@@ -91,6 +106,7 @@ pub enum TyKind<'a> {
     Param(&'a str),
     Optional(Ty),
     Result(Ty, Ty),
+    Function(Signature),
 }
 
 #[derive(Debug, Default)]
@@ -131,6 +147,15 @@ impl TypeContext {
         self.intern(Key::Result(ok, err))
     }
 
+    pub fn function(&self, params: &[Ty], result: Ty) -> Ty {
+        let args = match params {
+            [] => TypeArgs::new(&[result]),
+            [a] => TypeArgs::new(&[*a, result]),
+            _ => TypeArgs::new(&[params, &[result]].concat()),
+        };
+        self.intern(Key::Function(Signature(args)))
+    }
+
     pub fn optional(&self, ty: Ty) -> Ty {
         if self.required(ty) != ty {
             ty
@@ -157,7 +182,9 @@ impl TypeContext {
             Key::Param(_) => ty == param,
             Key::Optional(inner) => self.contains(inner, param),
             Key::Result(a, b) => self.contains(a, param) || self.contains(b, param),
-            Key::Named(_, args) => args.iter().any(|a| self.contains(*a, param)),
+            Key::Named(_, args) | Key::Function(Signature(args)) => {
+                args.iter().any(|a| self.contains(*a, param))
+            }
         }
     }
 
@@ -174,6 +201,10 @@ impl TypeContext {
                 [a, b] => self.named(def, [sub(*a), sub(*b)]),
                 _ => self.named(def, args.iter().copied().map(sub).collect::<Vec<_>>()),
             },
+            Key::Function(sig) => {
+                let params = sig.params().iter().copied().map(sub).collect::<Vec<_>>();
+                self.function(&params, sub(sig.result()))
+            }
             Key::Optional(inner) => self.optional(sub(inner)),
             Key::Result(a, b) => self.result(sub(a), sub(b)),
         }
@@ -191,6 +222,7 @@ impl Module {
             _ => match self.tcx.key(ty) {
                 Key::Named(def, args) => TyKind::Named(&self.symbols[def.0], args),
                 Key::Param(p) => TyKind::Param(&self.symbols[p.name]),
+                Key::Function(sig) => TyKind::Function(sig),
                 Key::Optional(t) => TyKind::Optional(t),
                 Key::Result(a, b) => TyKind::Result(a, b),
             },
@@ -207,12 +239,13 @@ impl Module {
             TyKind::Named(n, _) | TyKind::Param(n) => n,
             TyKind::Optional(_) => "Optional",
             TyKind::Result(..) => "Result",
+            TyKind::Function(_) => "<function>",
         }
     }
 
     pub fn args(&self, ty: Ty) -> TypeArgs {
         match self.kind(ty) {
-            TyKind::Named(_, args) => args,
+            TyKind::Named(_, args) | TyKind::Function(Signature(args)) => args,
             TyKind::Optional(inner) => TypeArgs::new(&[inner]),
             TyKind::Result(a, b) => TypeArgs::new(&[a, b]),
             _ => TypeArgs::new(&[]),
@@ -220,8 +253,20 @@ impl Module {
     }
 
     pub fn describe(&self, ty: Ty) -> String {
-        if let TyKind::Optional(t) = self.kind(ty) {
-            return format!("{}?", self.describe(t));
+        match self.kind(ty) {
+            TyKind::Function(sig) => {
+                let params = sig
+                    .params()
+                    .iter()
+                    .map(|&t| self.describe(t))
+                    .collect::<Vec<_>>();
+                return format!("({}) -> {}", params.join(", "), self.describe(sig.result()));
+            }
+            TyKind::Optional(t) if matches!(self.kind(t), TyKind::Function(_)) => {
+                return format!("({})?", self.describe(t));
+            }
+            TyKind::Optional(t) => return format!("{}?", self.describe(t)),
+            _ => {}
         }
         let args = self.args(ty);
         let name = self.name(ty);

@@ -17,3 +17,17 @@ open class NativeView {
         events.append(width)
     }
 }
+
+public final class NativeButton {
+    private var onClick: (() -> Void)?
+
+    public init() {}
+
+    public func setOnClick(_ handler: @escaping () -> Void) {
+        onClick = handler
+    }
+
+    public func click() {
+        onClick?()
+    }
+}

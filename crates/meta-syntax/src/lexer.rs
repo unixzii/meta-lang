@@ -35,7 +35,7 @@ tokens! {
     Import => "import", Export => "export", External => "external", Inline => "inline",
     Open => "open", Override => "override", Private => "private", Protected => "protected",
     Struct => "struct", Class => "class", Interface => "interface", Enum => "enum", Func => "func", Init => "init",
-    Let => "let", Var => "var", This => "this", Super => "super", Return => "return",
+    Weak => "weak", Let => "let", Var => "var", This => "this", Super => "super", Return => "return",
     If => "if", Else => "else", While => "while", For => "for", In => "in",
     Switch => "switch", Case => "case", Default => "default",
     Break => "break", Continue => "continue", True => "true", False => "false", Null => "null",

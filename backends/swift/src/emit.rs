@@ -132,7 +132,7 @@ impl<'a> Generator<'a> {
         } else if data.kind == Kind::Struct {
             data.fields
                 .iter()
-                .map(|f| format!("{}: {}", ident(&f.name.text), self.ty(&f.ty)))
+                .map(|f| format!("{}: {}", ident(&f.name.text), self.parameter_type(&f.ty)))
                 .collect::<Vec<_>>()
                 .join(", ")
         } else {
@@ -184,7 +184,13 @@ impl<'a> Generator<'a> {
             if label != p.name.text {
                 write!(out, "{} ", escaped(&label)).unwrap();
             }
-            write!(out, "{}: {}", escaped(&p.name.text), self.ty(&p.ty)).unwrap();
+            write!(
+                out,
+                "{}: {}",
+                escaped(&p.name.text),
+                self.parameter_type(&p.ty)
+            )
+            .unwrap();
         }
         out
     }
@@ -223,7 +229,7 @@ impl<'a> Generator<'a> {
         w.close();
     }
 
-    fn block(&mut self, pool: &ExprPool, body: &Block, w: &mut Writer) {
+    pub(super) fn block(&mut self, pool: &ExprPool, body: &Block, w: &mut Writer) {
         for stmt in body {
             match stmt {
                 Stmt::Local {

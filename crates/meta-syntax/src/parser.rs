@@ -22,6 +22,7 @@ pub fn parse_into(module: &mut Module, file: usize, source: &str, target: &str) 
         pos: 0,
         source,
         depth: 0,
+        trailing: true,
     }
     .module(&mut module.imports, &mut module.items)
 }
@@ -36,6 +37,7 @@ struct Parser<'a> {
     pos: usize,
     source: &'a str,
     depth: usize,
+    trailing: bool,
 }
 
 impl Parser<'_> {
@@ -77,6 +79,14 @@ impl Parser<'_> {
     fn ident(&mut self) -> Result<Ident> {
         self.expect(K::Ident)?;
         Ok(self.previous_ident())
+    }
+
+    fn binding_name(&mut self) -> Result<Ident> {
+        if self.eat(K::This) {
+            Ok(self.previous_ident())
+        } else {
+            self.ident()
+        }
     }
 
     fn previous_ident(&mut self) -> Ident {
@@ -241,6 +251,30 @@ impl Parser<'_> {
     }
 
     fn ty(&mut self) -> Result<Type> {
+        let span = self.current().span;
+        if self.eat(K::LParen) {
+            return self.nested(|p| {
+                let mut args = p.list(K::RParen, Self::ty)?;
+                if p.eat(K::Arrow) {
+                    args.push(p.ty()?);
+                    let name = Ident {
+                        symbol: p.symbols.intern(FUNCTION_TYPE),
+                        span,
+                    };
+                    return Ok(Type {
+                        name,
+                        args,
+                        optional: false,
+                    });
+                }
+                if args.len() != 1 {
+                    return Err(span.error("expected a function result after '->'"));
+                }
+                let mut ty = args.pop().unwrap();
+                ty.optional |= p.eat(K::Question);
+                Ok(ty)
+            });
+        }
         let name = self.ident()?;
         let args = if self.eat(K::Lt) {
             self.nested(Self::type_args)?
@@ -350,7 +384,7 @@ impl Parser<'_> {
         };
         let super_args = if initializer && self.eat(K::Colon) {
             self.expect(K::Super)?;
-            Some(self.arguments()?)
+            Some(self.arguments(false)?)
         } else {
             None
         };
@@ -373,6 +407,10 @@ impl Parser<'_> {
 
     fn block(&mut self) -> Result<Block> {
         self.expect(K::LBrace)?;
+        self.block_contents()
+    }
+
+    fn block_contents(&mut self) -> Result<Block> {
         self.nested(|p| {
             let mark = p.pending_stmts.len();
             while !p.eat(K::RBrace) {
@@ -418,13 +456,17 @@ impl Parser<'_> {
             K::If => {
                 self.pos += 1;
                 let binding = if self.eat(K::Let) {
-                    let name = self.ident()?;
-                    self.expect(K::Assign)?;
-                    Some(name)
+                    Some(self.binding_name()?)
                 } else {
                     None
                 };
-                let condition = self.expr()?;
+                let condition = if let Some(name) = binding
+                    && (self.is_receiver(name) || !self.eat(K::Assign))
+                {
+                    self.binding_read(name)
+                } else {
+                    self.condition()?
+                };
                 let yes = self.block()?;
                 let no = if !self.eat(K::Else) {
                     Block::default()
@@ -443,17 +485,17 @@ impl Parser<'_> {
             }
             K::While => {
                 self.pos += 1;
-                StmtKind::While(self.expr()?, self.block()?)
+                StmtKind::While(self.condition()?, self.block()?)
             }
             K::For => {
                 self.pos += 1;
                 let name = self.ident()?;
                 self.expect(K::In)?;
-                StmtKind::For(name, self.expr()?, self.block()?)
+                StmtKind::For(name, self.condition()?, self.block()?)
             }
             K::Switch => {
                 self.pos += 1;
-                let expr = self.expr()?;
+                let expr = self.condition()?;
                 self.expect(K::LBrace)?;
                 let mut arms = Vec::new();
                 while !self.eat(K::RBrace) {
@@ -528,29 +570,146 @@ impl Parser<'_> {
         })
     }
 
-    fn arguments(&mut self) -> Result<ListId<Argument>> {
-        self.expect(K::LParen)?;
-        let mark = self.pending_args.len();
-        while !self.at(K::RParen) {
-            let label = if self.at(K::Ident) && self.tokens[self.pos + 1].kind == K::Colon {
-                let label = self.ident()?;
-                self.pos += 1;
-                Some(label)
-            } else {
-                None
-            };
-            let value = self.expr()?;
-            self.pending_args.push(Argument { label, value });
-            if !self.eat(K::Comma) {
-                break;
+    fn is_receiver(&self, name: Ident) -> bool {
+        &self.symbols[name.symbol] == K::This.spelling()
+    }
+
+    fn binding_read(&mut self, name: Ident) -> ExprId {
+        let kind = if self.is_receiver(name) {
+            ExprKind::This
+        } else {
+            ExprKind::Name(name.symbol)
+        };
+        self.tree.exprs.alloc(Expr {
+            span: name.span,
+            kind,
+        })
+    }
+
+    fn starts_parameter_list(&self) -> bool {
+        let mut depth = 0;
+        for (i, token) in self.tokens.iter().enumerate().skip(self.pos) {
+            match token.kind {
+                K::LParen => depth += 1,
+                K::RParen => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return self.tokens[i + 1].kind == K::In;
+                    }
+                }
+                K::LBrace | K::RBrace => break,
+                _ => {}
             }
         }
-        self.expect(K::RParen)?;
+        false
+    }
+
+    fn closure(&mut self) -> Result<Expr> {
+        let start = self.current().span;
+        self.expect(K::LBrace)?;
+        let explicit = self.eat(K::LBracket);
+        let captures = if explicit {
+            self.list(K::RBracket, |p| {
+                let weak = p.eat(K::Weak);
+                let name = p.binding_name()?;
+                let receiver = p.is_receiver(name);
+                let value = if !receiver && p.eat(K::Assign) {
+                    p.expr()?
+                } else {
+                    p.binding_read(name)
+                };
+                Ok(Capture {
+                    name,
+                    receiver,
+                    weak,
+                    value,
+                })
+            })?
+        } else {
+            vec![]
+        };
+        let mut params = vec![];
+        // A leading parenthesis can also start the first body expression.
+        let grouped = self.at(K::LParen) && self.starts_parameter_list();
+        if grouped {
+            self.expect(K::LParen)?;
+        }
+        if self.at(K::Ident)
+            && (grouped || matches!(self.tokens[self.pos + 1].kind, K::Comma | K::In | K::Colon))
+        {
+            loop {
+                let name = self.ident()?;
+                let ty = if self.eat(K::Colon) {
+                    Some(self.ty()?)
+                } else {
+                    None
+                };
+                params.push((name, ty));
+                if !self.eat(K::Comma) {
+                    break;
+                }
+            }
+        }
+        if grouped {
+            self.expect(K::RParen)?;
+        }
+        if explicit || grouped || !params.is_empty() {
+            self.expect(K::In)?;
+        }
+        let body = self.block_contents()?;
+        let id = self.tree.closures.alloc(Closure {
+            captures,
+            params,
+            body,
+        });
+        Ok(Expr {
+            span: start.through(self.end()),
+            kind: ExprKind::Closure(id),
+        })
+    }
+
+    fn arguments(&mut self, trailing: bool) -> Result<ListId<Argument>> {
+        let mark = self.pending_args.len();
+        if !trailing || self.at(K::LParen) {
+            self.expect(K::LParen)?;
+            while !self.at(K::RParen) {
+                let label = if self.at(K::Ident) && self.tokens[self.pos + 1].kind == K::Colon {
+                    let label = self.ident()?;
+                    self.pos += 1;
+                    Some(label)
+                } else {
+                    None
+                };
+                let value = self.expr()?;
+                self.pending_args.push(Argument { label, value });
+                if !self.eat(K::Comma) {
+                    break;
+                }
+            }
+            self.expect(K::RParen)?;
+        }
+        if trailing && self.at(K::LBrace) {
+            let closure = self.closure()?;
+            let value = self.tree.exprs.alloc(closure);
+            self.pending_args.push(Argument { label: None, value });
+        }
         Ok(self.tree.arguments.list(self.pending_args.drain(mark..)))
     }
 
+    // A control-flow body cannot be a trailing argument. Nested parenthesized
+    // expressions and call arguments are unambiguous and can enable it again.
+    fn condition(&mut self) -> Result<ExprId> {
+        self.parse_expr(false)
+    }
+
     fn expr(&mut self) -> Result<ExprId> {
+        self.parse_expr(true)
+    }
+
+    fn parse_expr(&mut self, trailing: bool) -> Result<ExprId> {
+        let previous = std::mem::replace(&mut self.trailing, trailing);
         let expr = self.expression(0)?;
+        self.trailing = previous;
         Ok(self.tree.exprs.alloc(expr))
     }
 
@@ -585,9 +744,15 @@ impl Parser<'_> {
             K::Null => ExprKind::Null,
             K::This => ExprKind::This,
             K::Super => ExprKind::Super,
+            K::LBrace => {
+                let closure = self.closure()?;
+                return self.postfix(closure, min_bp);
+            }
             K::LParen => {
                 self.pos += 1;
+                let previous = std::mem::replace(&mut self.trailing, true);
                 let inner = self.expression(0)?;
+                self.trailing = previous;
                 self.expect(K::RParen)?;
                 return self.postfix(inner, min_bp);
             }
@@ -625,7 +790,7 @@ impl Parser<'_> {
                 ExprKind::Call {
                     callee: self.tree.exprs.alloc(expr),
                     types: self.tree.types.list(types),
-                    args: self.arguments()?,
+                    args: self.arguments(self.trailing)?,
                 }
             } else if let Some((op, left, right)) = infix(self.current().kind) {
                 if left < min_bp {
@@ -648,7 +813,7 @@ impl Parser<'_> {
     // Only commit to explicit type arguments if the entire call prefix matches.
     // Otherwise '<' belongs to a comparison.
     fn call_types(&mut self, expr: &Expr) -> Option<Vec<Type>> {
-        if self.at(K::LParen) {
+        if self.at(K::LParen) || (self.trailing && self.at(K::LBrace)) {
             return Some(Vec::new());
         }
         if !matches!(expr.kind, ExprKind::Name(_) | ExprKind::Member(..))
@@ -660,7 +825,7 @@ impl Parser<'_> {
         let saved = self.pos;
         self.pos += 1;
         if let Ok(types) = self.nested(Self::type_args)
-            && self.at(K::LParen)
+            && (self.at(K::LParen) || (self.trailing && self.at(K::LBrace)))
         {
             return Some(types);
         }

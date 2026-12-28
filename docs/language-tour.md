@@ -606,6 +606,84 @@ methods can use those parameters. Only top-level functions can introduce
 a bound, with one interface per parameter. Type arguments are invariant,
 so a `List<Player>` doesn't automatically become a `List<Scored>`.
 
+## Pass a rule as a value
+
+A function type lists its inputs and result. A closure can use names from the
+scope where you create it.
+
+```meta
+func accepts(word: String, rule: (String) -> Bool) -> Bool {
+    return rule(word)
+}
+
+export func meetsMinimum(word: String, minimum: Int32) -> Bool {
+    return accepts(word) { candidate in candidate.scalarCount >= minimum }
+}
+```
+
+The last argument can follow the closing parenthesis. If it is the only
+argument, you can omit the parentheses. In a control-flow condition, put the
+closure inside the call parentheses so the final braces start the body.
+A single expression can supply the return value. Write explicit returns in
+a longer body. A closure's `return` exits only that closure.
+
+```js
+console.log(game.meetsMinimum("sun", 3)) // true
+console.log(game.meetsMinimum("sun", 4)) // false
+```
+
+You can store a function, return it, pass a concrete top-level function like
+`points` by name, or accept a function from a host. Function values take
+positional arguments. When there is no expected type, annotate the parameters
+as in `let add = { (a: Int32, b: Int32) in a + b }`. Use `Unit` for a
+callback with no result. The type `(() -> Int32)?` makes the callback
+optional. The type `() -> Int32?` makes its result optional.
+
+### Share a variable or save its current value
+
+```meta
+export func makeCounter(start: Int32) -> () -> Int32 {
+    var count = start
+    return {
+        count += 1
+        return count
+    }
+}
+```
+
+```js
+const next = game.makeCounter(10)
+console.log(next(), next()) // 11 12
+```
+
+An implicit capture of a `var` shares the variable with the enclosing scope
+and other closures. Explicit captures like `[count]` or `[initial = count]`
+create immutable bindings. Their expressions run once, from left to right,
+in the enclosing scope when you create the closure. Capturing a reference
+keeps the same object. A read-only list still observes later mutations.
+
+### Avoid keeping a receiver alive
+
+An escaping callback can outlive the object that registered it. Use a weak
+capture to let the receiver go away while the host still holds the callback.
+Here is an excerpt from the [button fixture](../tests/fixtures/Closures.meta).
+
+```meta
+button.setOnClick { [weak this, foo = someTempVariable] in
+    if let this {
+        this.doSomething(with: foo)
+    }
+}
+```
+
+Inside the closure, `this` is nullable. The shorthand `if let this` reads it
+once and binds a strong reference for the successful branch. Outside that
+branch it is nullable again. The same shorthand works with named optionals.
+Use `[weak target = listener]` to rename a weak capture. Only classes and
+interfaces, including their optional forms, can be captured weakly.
+A separate strong capture of the same object can still keep it alive.
+See [native callbacks](bindings.md#escaping-callbacks) for host requirements.
+
 ## Run the game from Swift
 
 With a Swift 6 toolchain, generate Swift from the same `Words.meta`.
@@ -691,8 +769,12 @@ The compiler rejects cycles and ambiguous specializations.
 
 ### Current limits and host behavior
 
-- Meta has no overloads, method-specific type parameters, closures, escaping
-  callbacks, async functions, reflection or cross-language exceptions.
+- Meta has no overloads, method-specific type parameters, async functions,
+  reflection or cross-language exceptions.
+- Closure literals are unavailable in inline bodies and field initializers.
+  You can pass a closure to an inline function and call inline functions
+  inside a closure. Wrap a method or generic call in a closure when passing
+  it as a value. Closures cannot call `super`.
 - An `inline` function must contain one return expression. Recursive and
   virtual inlining and expansion that exposes private members are rejected.
   [Geometry.meta](../tests/fixtures/Geometry.meta) uses an inline helper with

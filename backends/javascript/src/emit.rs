@@ -129,6 +129,10 @@ impl<'a> Generator<'a> {
             return name;
         }
         match self.module.kind(*ty) {
+            TyKind::Function(_) => {
+                self.features.callbacks = true;
+                format!("__metaCallback({name})")
+            }
             TyKind::Text => {
                 self.features.text = true;
                 format!("__metaText({name})")
@@ -157,7 +161,7 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn block(&mut self, pool: &ExprPool, block: &Block, w: &mut Writer) {
+    pub(super) fn block(&mut self, pool: &ExprPool, block: &Block, w: &mut Writer) {
         for stmt in block {
             match stmt {
                 Stmt::Local {

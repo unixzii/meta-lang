@@ -34,6 +34,9 @@ impl Backend for JavaScript {
         if generator.features.text {
             js.push_str(include_str!("runtime/text.mjs"));
         }
+        if generator.features.callbacks {
+            js.push_str(include_str!("runtime/callback.mjs"));
+        }
         js.push_str(&code);
         let declarations = generator.declarations();
         let mut ts = header(module, true);
@@ -211,6 +214,7 @@ fn export(meta: &Metadata) -> &'static str {
 
 #[derive(Default)]
 struct Features {
+    callbacks: bool,
     arithmetic: bool,
     text: bool,
     result: bool,

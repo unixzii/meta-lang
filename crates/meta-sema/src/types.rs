@@ -52,6 +52,21 @@ pub fn generic_params(params: &[ast::TypeParameter], module: &Module) -> Result<
 pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty> {
     let name = &module.symbols[syntax.name.symbol];
     let span = syntax.name.span;
+    if name == ast::FUNCTION_TYPE {
+        let (result, inputs) = syntax.args.split_last().unwrap();
+        let inputs = inputs
+            .iter()
+            .map(|t| value_type(module, params, t))
+            .collect::<Result<Vec<_>>>()?;
+        let ty = module
+            .tcx
+            .function(&inputs, resolve(module, params, result)?);
+        return Ok(if syntax.optional {
+            module.tcx.optional(ty)
+        } else {
+            ty
+        });
+    }
     let args: Vec<_> = syntax
         .args
         .iter()

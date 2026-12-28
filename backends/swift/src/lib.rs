@@ -166,6 +166,16 @@ impl Generator<'_> {
         self.type_names.entry(*ty).or_insert(name).clone()
     }
 
+    /// Direct function arguments may escape. Optional and generic storage
+    /// already permit escaping in Swift and cannot carry this annotation.
+    fn parameter_type(&mut self, ty: &Ty) -> std::rc::Rc<str> {
+        if matches!(self.module.kind(*ty), TyKind::Function(_)) {
+            format!("@escaping {}", self.ty(ty)).into()
+        } else {
+            self.ty(ty)
+        }
+    }
+
     fn render_type(&mut self, ty: &Ty) -> String {
         match self.module.kind(*ty) {
             TyKind::Unit => "Void".into(),
@@ -186,9 +196,17 @@ impl Generator<'_> {
                 format!("{prefix}{}{}", self.type_name(n), generic_list(&types))
             }
             TyKind::Param(n) => self.aliases.get(n).cloned().unwrap_or_else(|| ident(n)),
+            TyKind::Function(sig) => {
+                let args = sig
+                    .params()
+                    .iter()
+                    .map(|t| self.parameter_type(t))
+                    .collect::<Vec<_>>();
+                format!("({}) -> {}", args.join(", "), self.ty(&sig.result()))
+            }
             TyKind::Optional(inner) => {
                 let t = self.ty(&inner);
-                if t.starts_with("any ") {
+                if t.starts_with("any ") || matches!(self.module.kind(inner), TyKind::Function(_)) {
                     format!("({t})?")
                 } else {
                     format!("{t}?")

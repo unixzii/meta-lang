@@ -88,6 +88,14 @@ and introduces compiler-reserved temporaries for nontrivial argument
 expressions. A scoped expression keeps temporaries inside a short-circuit
 operand. Inline cycles and excessive expansion are diagnostics.
 
+Function types use interned signatures. Checking a closure starts a new
+return and loop scope with the enclosing lexical bindings. Its body has a
+separate expression pool. Explicit capture initializers belong to the parent
+pool and run at creation time. Weak reads and indirect calls are explicit
+in the IR. The inline pass remaps capture initializers in the caller and
+expands calls inside each closure in its own pool. Mutable local arguments
+are evaluated once because callbacks can change them during an inline call.
+
 The compiler generates all outputs in memory before the driver writes them.
 Ordered maps and sets keep declaration and import order stable. The CLI
 leaves identical files alone, and replaces each changed file via a sibling

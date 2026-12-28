@@ -116,7 +116,10 @@ impl Checker<'_> {
                 node: Node::Case(field.symbol),
             });
         }
-        let receiver = if self.initializing && matches!(self.tree.exprs[*obj].kind, E::This) {
+        let receiver = if self.initializing
+            && !self.in_closure
+            && matches!(self.tree.exprs[*obj].kind, E::This)
+        {
             Expr {
                 span: self.tree.exprs[*obj].span,
                 node: Node::This,
@@ -125,6 +128,11 @@ impl Checker<'_> {
         } else {
             self.expr(obj, None)?
         };
+        self.field(receiver, field, span)
+    }
+
+    fn field(&self, receiver: Expr, field: &ast::Ident, span: Span) -> Result<Expr> {
+        let name = &self.module.symbols[field.symbol];
         let TyKind::Named(n, _) = self.module.kind(*self.bound(&receiver.ty)) else {
             return self.builtin_method(receiver, name, &[], span, true);
         };
@@ -193,7 +201,7 @@ impl Checker<'_> {
                 let symbol = name;
                 let name = &self.module.symbols[*symbol];
                 if self.locals.contains_key(symbol) {
-                    return Err(span.error(format!("'{name}' is not callable")));
+                    return self.indirect(self.expr(callee, None)?, &types, args, span);
                 }
                 if let Some(f) = self.module.functions.get(name) {
                     let params = if f.variadic {
@@ -248,6 +256,9 @@ impl Checker<'_> {
                         .error("super is unavailable in inline functions"));
                 }
                 let receiver = if matches!(self.tree.exprs[*obj].kind, E::Super) {
+                    if self.in_closure {
+                        return Err(span.error("super is unavailable inside closures"));
+                    }
                     let base = self.owner.and_then(|t| t.base.as_ref()).ok_or_else(|| {
                         self.tree.exprs[*obj]
                             .span
@@ -261,10 +272,51 @@ impl Checker<'_> {
                 } else {
                     self.expr(obj, None)?
                 };
-                self.method(receiver, &self.module.symbols[member.symbol], args, span)
+                let name = &self.module.symbols[member.symbol];
+                let ty = self.bound(&receiver.ty);
+                if matches!(self.module.kind(*ty), TyKind::Named(..))
+                    && self.declaring_type(ty, name, false).0.field(name).is_some()
+                {
+                    let value = self.field(receiver, member, span)?;
+                    return self.indirect(value, &types, args, span);
+                }
+                self.method(receiver, name, args, span)
             }
-            _ => Err(span.error("expected a function, method or type")),
+            _ => self.indirect(self.expr(callee, None)?, &types, args, span),
         }
+    }
+
+    fn indirect(&self, callee: Expr, types: &[Ty], args: &[Argument], span: Span) -> Result<Expr> {
+        if !types.is_empty() {
+            return Err(span.error("function values do not take type arguments"));
+        }
+        let TyKind::Function(sig) = self.module.kind(callee.ty) else {
+            return Err(callee.span.error(format!(
+                "'{}' is not callable",
+                self.module.describe(callee.ty)
+            )));
+        };
+        arity(span, sig.params().len(), args.len())?;
+        let values = args
+            .iter()
+            .zip(sig.params())
+            .map(|(arg, ty)| {
+                if let Some(label) = arg.label {
+                    return Err(label
+                        .span
+                        .error("function values take positional arguments"));
+                }
+                self.expected(&arg.value, ty)
+            })
+            .collect::<Result<_>>()?;
+        Ok(self.invoke(
+            span,
+            sig.result(),
+            Target::Indirect,
+            Some(callee),
+            values,
+            vec![],
+        ))
     }
 
     pub fn method(
@@ -378,7 +430,7 @@ impl Checker<'_> {
         let mut cached = vec![None; args.len()];
         for (index, ((name, ty), arg)) in params.iter().zip(args).enumerate() {
             self.check_label(arg, name)?;
-            if !matches!(self.tree.exprs[arg.value].kind, E::Null)
+            if !matches!(self.tree.exprs[arg.value].kind, E::Null | E::Closure(_))
                 && generics
                     .iter()
                     .any(|n| !subst.contains_key(n) && self.module.tcx.contains(ty, *n))
@@ -390,6 +442,43 @@ impl Checker<'_> {
                 infer(self.module, &ty, &actual.ty, &mut subst);
                 cached[index] = Some(actual);
             }
+        }
+        // Other arguments can constrain closure inputs regardless of their
+        // position. Infer a remaining generic result from the closure body.
+        for (index, ((_, ty), arg)) in params.iter().zip(args).enumerate() {
+            let E::Closure(id) = self.tree.exprs[arg.value].kind else {
+                continue;
+            };
+            let unresolved = |ty| {
+                generics
+                    .iter()
+                    .any(|n| !subst.contains_key(n) && self.module.tcx.contains(ty, *n))
+            };
+            if !unresolved(ty) {
+                continue;
+            }
+            let syntax = &self.tree.closures[id];
+            let actual =
+                if let TyKind::Function(sig) = self.module.kind(self.module.tcx.required(ty)) {
+                    let inputs = sig
+                        .params()
+                        .iter()
+                        .map(|t| self.module.tcx.substitute(*t, &subst))
+                        .collect::<Vec<_>>();
+                    let known = !sig.params().iter().any(|t| unresolved(*t));
+                    let result = (!unresolved(sig.result()))
+                        .then(|| self.module.tcx.substitute(sig.result(), &subst));
+                    self.closure(
+                        syntax,
+                        self.tree.exprs[arg.value].span,
+                        known.then_some(&inputs),
+                        result,
+                    )?
+                } else {
+                    self.expr(&arg.value, None)?
+                };
+            infer(self.module, &ty, &actual.ty, &mut subst);
+            cached[index] = Some(actual);
         }
         for name in generics {
             if !subst.contains_key(name) {
@@ -516,6 +605,12 @@ impl Checker<'_> {
     ) -> Result<Expr> {
         use Builtin::*;
         use std::result::Result::{Err, Ok};
+        if matches!(self.module.kind(receiver.ty), TyKind::Optional(_)) {
+            return Err(span.error(format!(
+                "unwrap '{}' with if let before using '{name}'",
+                self.module.describe(receiver.ty)
+            )));
+        }
         let (op, result, params) = match (receiver.ty, name, property) {
             (Ty::TEXT, "isEmpty", true) => (IsEmpty, Ty::BOOL, vec![]),
             (Ty::TEXT, "scalarCount", true) => (ScalarCount, Ty::I32, vec![]),

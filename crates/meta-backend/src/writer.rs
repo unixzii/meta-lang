@@ -27,11 +27,19 @@ impl Writer {
         }
     }
 
-    /// Write a single generated line directly into the output buffer.
+    /// Write directly for ordinary lines. Nested closure bodies already carry
+    /// their relative indentation and need the current prefix on every line.
     pub fn line_fmt(&mut self, args: Arguments<'_>) {
         self.text
             .extend(std::iter::repeat_n(' ', self.indent * self.step));
+        let start = self.text.len();
         self.text.write_fmt(args).unwrap();
+        if self.indent != 0 && self.text[start..].contains('\n') {
+            let prefix = " ".repeat(self.indent * self.step);
+            let nested = self.text[start..].replace('\n', &format!("\n{prefix}"));
+            self.text.truncate(start);
+            self.text.push_str(&nested);
+        }
         self.text.push('\n');
     }
 

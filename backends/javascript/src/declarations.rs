@@ -12,6 +12,15 @@ impl Generator<'_> {
                 let params = args.iter().map(|ty| self.ts(ty)).collect::<Vec<_>>();
                 format!("{}{}", self.type_name(n), generic_list(&params))
             }
+            TyKind::Function(sig) => {
+                let params = sig
+                    .params()
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| format!("arg{i}: {}", self.ts(ty)))
+                    .collect::<Vec<_>>();
+                format!("(({}) => {})", params.join(", "), self.ts(&sig.result()))
+            }
             TyKind::Optional(inner) => format!("{} | null", self.ts(&inner)),
             TyKind::Result(ok, err) => {
                 self.features.result = true;

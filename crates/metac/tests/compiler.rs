@@ -250,3 +250,117 @@ fn nested_inline_calls_remap_template_and_caller_nodes() {
         assert!(source.contains(".second"));
     }
 }
+
+#[test]
+fn closure_scopes_and_capture_diagnostics() {
+    let cases = [
+        (
+            "func f(x: Int32) { let c = { [weak x] in } }",
+            "weak capture requires",
+        ),
+        (
+            "struct S { func f() { let c = { [weak this] in } } }",
+            "weak capture requires",
+        ),
+        (
+            "class C { func f() { let c = { [weak this] in this.f() } } }",
+            "unwrap 'C?'",
+        ),
+        (
+            "class C { func f() { let c = { [weak this] in if let this { this.f() } this.f() } } }",
+            "unwrap 'C?'",
+        ),
+        (
+            "class C { func f() { let c = { [weak self] in } } }",
+            "unknown value 'self'",
+        ),
+        (
+            "func f() { let c = { [weak this] in } }",
+            "missing receiver",
+        ),
+        (
+            "func f(x: Int32) { let c = { [x, x] in } }",
+            "duplicate capture",
+        ),
+        (
+            "func f() { let c = { [a = 1, b = a] in } }",
+            "unknown value 'a'",
+        ),
+        (
+            "func f() { var x = 1 let c = { [x] in x = 2 } }",
+            "immutable",
+        ),
+        (
+            "func f() { let c: (Int32) -> Int32 = { [x = 1] x in x } }",
+            "duplicate closure",
+        ),
+        (
+            "func f() { let c = { x in x } }",
+            "cannot infer closure parameter",
+        ),
+        (
+            "func f() { let c: () -> Int32 = { x in x } }",
+            "parameter count",
+        ),
+        (
+            "func f() { let c: () -> Int32 = { true } }",
+            "expected Int32",
+        ),
+        (
+            "func f() { let c: () -> Int32 = { if true { return 1 } } }",
+            "not all closure paths",
+        ),
+        (
+            "func f() { while true { let c = { break } } }",
+            "invalid loop control",
+        ),
+        (
+            "func f(handler: (() -> Unit)?) { handler() }",
+            "not callable",
+        ),
+        (
+            "func f(handler: (Int32) -> Unit) { handler(true) }",
+            "expected Int32",
+        ),
+        (
+            "class C {} export func f(handler: (C) -> Unit) {}",
+            "non-exported type",
+        ),
+        (
+            "class C { var x: Int32 = 0 init() { let c = { this.x } } }",
+            "publish this",
+        ),
+    ];
+    for (source, message) in cases {
+        let p = Project::new(source);
+        for target in ["swift", "js"] {
+            let error = p.compile(target).unwrap_err();
+            assert!(error.contains(message), "{source}\n{error}");
+        }
+    }
+}
+
+#[test]
+fn closure_signatures_and_control_flow_are_unambiguous() {
+    let p = Project::new(
+        r#"
+        func test(value: Int32, predicate: (Int32) -> Bool) -> Bool {
+            return predicate(value)
+        }
+        func check(self: Int32?) -> Bool {
+            let compare = { (a: Int32, b: Int32) in a < b }
+            if let self {
+                if (test(self) { x in compare(x, 2) }) { return true }
+                while test(self, { x in x > 3 }) { return false }
+            }
+            return false
+        }
+        export func nested() -> (() -> Unit) -> Unit {
+            return { callback in callback() }
+        }
+        "#,
+    );
+    for target in ["swift", "js"] {
+        p.compile(target).unwrap();
+    }
+}

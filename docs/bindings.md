@@ -104,6 +104,25 @@ and [JavaScript](../tests/hosts/View.mjs) consumers exercise native subclassing.
 The Swift host and generated source are separate modules. The test dispatches
 through the base class and compares an ordered callback trace.
 
+## Escaping callbacks
+
+Declare a callback parameter with a function type. For example, the
+[button fixture](../tests/fixtures/Closures.meta) binds a host method as
+`func setOnClick(handler: () -> Unit)`. A host may keep the callback after
+the call returns. It decides when to invoke it and when to release it.
+
+- Swift emits `@escaping` on direct function parameters and uses native
+  ARC weak captures. Host overrides must match the escaping convention.
+- JavaScript emits arrow functions and uses the host's `WeakRef` for weak
+  captures. A host that uses this feature must provide `WeakRef`. There is
+  no strong fallback. Reads translate a cleared target to Meta `null`.
+  TypeScript declarations describe callback inputs, results and nullability.
+
+Reclamation timing differs between hosts. Keep a strong owner for as long
+as events must be delivered. Use explicit unregistration when delivery
+must stop at a specific time. A weak capture alone cannot enforce that
+deadline. The compiler does not check for reference cycles.
+
 ## Native representation and inlining
 
 Use `import Geometry` to work with points, sizes and rectangles. The

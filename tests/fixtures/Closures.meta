@@ -1,0 +1,102 @@
+#if swift
+@native("Host.NativeButton")
+#elseif js
+@native("NativeButton", module: "./Host.mjs")
+#endif
+external class NativeButton {
+    func setOnClick(handler: () -> Unit)
+}
+
+export interface Listener {
+    func receive(value: Int32)
+}
+
+export class Controller: Listener {
+    var total: Int32 = 0
+    var onChange: ((Int32) -> Unit)? = null
+
+    func receive(value: Int32) {
+        this.total += value
+        if let notify = this.onChange {
+            notify(this.total)
+        }
+    }
+
+    func bind(button: NativeButton, amount: Int32) {
+        var someTempVariable = amount
+        button.setOnClick { [weak this, foo = someTempVariable] in
+            if let this {
+                this.doSomething(with: foo)
+            }
+        }
+        someTempVariable += 100
+    }
+
+    private func doSomething(with: Int32) {
+        this.receive(with)
+    }
+}
+
+export func sendTo(listener: Listener?) -> (Int32) -> Bool {
+    return { [weak target = listener] value in
+        if let target {
+            target.receive(value)
+            return true
+        }
+        return false
+    }
+}
+
+export func makeCounter(start: Int32) -> () -> Int32 {
+    var count = start
+    return {
+        count += 1
+        return count
+    }
+}
+
+export func apply<T, U>(value: T, transform: (T) -> U) -> U {
+    return transform(value)
+}
+
+inline func twice(value: Int32) -> Int32 {
+    return value + value
+}
+
+func increment(value: Int32) -> Int32 {
+    return value + 1
+}
+
+export struct Handler {
+    let run: (Int32) -> Int32
+}
+
+export func exercise() -> Int32 {
+    let next = makeCounter(0)
+    var delta = 2
+    let handler = Handler { [a = next(), b = next(), delta] value in
+        twice(value) + a * 100 + b * 10 + delta
+    }
+    delta = 8
+    let nested: () -> () -> Int32 = {
+        return { delta + next() }
+    }
+    let value = apply(handler.run(3)) { x in x + nested()() }
+    let op = increment
+    return apply(value, op)
+}
+
+// The callback mutates the caller's local between two reads of a value
+// parameter. Inlining must preserve the original argument.
+inline func around(value: Int32, change: () -> Int32) -> Int32 {
+    return value + change() + value
+}
+
+export func reentrant() -> Int32 {
+    var current = 2
+    let sum = around(current) {
+        current = 7
+        return current
+    }
+    return sum * 10 + current
+}

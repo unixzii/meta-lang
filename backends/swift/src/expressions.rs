@@ -4,7 +4,9 @@ impl<'a> Generator<'a> {
     /// Most leaf references can point straight into the session's symbol table.
     pub fn operand(&mut self, pool: &ExprPool, expr: &Expr) -> std::borrow::Cow<'a, str> {
         match expr.node {
-            Node::Local(LocalId::User(name)) => escaped(&self.module.symbols[name]),
+            Node::Local(LocalId::User(name) | LocalId::Mutable(name)) => {
+                escaped(&self.module.symbols[name])
+            }
             Node::Bool(true) => "true".into(),
             Node::Bool(false) => "false".into(),
             _ => self.expr(pool, expr).into(),
@@ -26,6 +28,9 @@ impl<'a> Generator<'a> {
 
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
+            Node::Closure(c) => self.closure(pool, c, expr.ty),
+            Node::FunctionRef(id) => self.function_name(self.module.function(id)),
+            Node::WeakRead(id) => id.name(self.module).into_owned(),
             Node::Int(n) => format!("Int32({n})"),
             Node::Float(n) => format!("Double({n:?})"),
             Node::Bool(value) => value.to_string(),
@@ -78,6 +83,11 @@ impl<'a> Generator<'a> {
                 args,
                 types,
             } => match target {
+                Target::Indirect => {
+                    let callee = self.expr(pool, &pool.nodes[receiver.unwrap()]);
+                    let values = self.arguments(pool, &pool.nodes[*args], &[]);
+                    format!("({callee})({values})")
+                }
                 Target::Construct => self.construct(pool, &expr.ty, &pool.nodes[*args]),
                 Target::Function(id) => {
                     let f = self.module.function(id);
@@ -143,7 +153,13 @@ impl<'a> Generator<'a> {
                 // A nonescaping closure keeps temporaries within lazy operands.
                 let params = bindings
                     .iter()
-                    .map(|(name, arg)| format!("{}: {}", name.name(self.module), self.ty(&arg.ty)))
+                    .map(|(name, arg)| {
+                        format!(
+                            "{}: {}",
+                            name.name(self.module),
+                            self.parameter_type(&arg.ty)
+                        )
+                    })
                     .collect::<Vec<_>>()
                     .join(", ");
                 let args = bindings
@@ -158,6 +174,47 @@ impl<'a> Generator<'a> {
                 )
             }
         }
+    }
+
+    fn closure(&mut self, pool: &ExprPool, closure: &Closure, ty: Ty) -> String {
+        let TyKind::Function(sig) = self.module.kind(ty) else {
+            unreachable!()
+        };
+        let mut captures = String::new();
+        if !closure.captures.is_empty() {
+            let items = closure
+                .captures
+                .iter()
+                .map(|c| {
+                    let prefix = if c.weak { "weak " } else { "" };
+                    let value = self.expr(pool, &pool.nodes[c.value]);
+                    format!("{prefix}{} = {value}", c.name.name(self.module))
+                })
+                .collect::<Vec<_>>();
+            captures = format!("[{}] ", items.join(", "));
+        }
+        let params = closure
+            .params
+            .iter()
+            .zip(sig.params())
+            .map(|(&name, ty)| {
+                format!(
+                    "{}: {}",
+                    escaped(&self.module.symbols[name]),
+                    self.parameter_type(ty)
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut w = Writer::new(4);
+        w.line_fmt(format_args!(
+            "{{ {captures}({}) -> {} in",
+            params.join(", "),
+            self.ty(&sig.result())
+        ));
+        w.indent();
+        self.block(&closure.pool, &closure.body, &mut w);
+        w.close();
+        w.finish().trim_end().to_owned()
     }
 
     fn coerce(&mut self, pool: &ExprPool, inner: &Expr, to: &Ty) -> String {
