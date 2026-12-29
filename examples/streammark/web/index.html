@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Streammark — Meta</title>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="main.mjs"></script>
+</head>
+<body>
+  <header>
+    <h1>Meta</h1><span class="name">Streammark</span>
+    <nav aria-label="Playback">
+      <button id="speed" title="Cycle playback speed">1×</button>
+      <button id="pause">Pause</button>
+      <button id="replay">↻ Replay</button>
+    </nav>
+  </header>
+  <main>
+    <section class="input">
+      <div class="bar">
+        <b>01</b>
+        <button id="source" aria-pressed="true">Source</button>
+        <button id="patches" aria-pressed="false">Patches</button>
+        <button id="edit">Edit</button>
+      </div>
+      <pre id="stream"></pre>
+      <pre id="log" hidden></pre>
+      <textarea id="editor" aria-label="Markdown source" spellcheck="false" hidden></textarea>
+      <footer><span id="chunks"></span><span id="count"></span></footer>
+    </section>
+    <section>
+      <div class="bar"><b>02</b> Rendered output <span id="status"></span></div>
+      <article></article>
+      <footer><span id="blocks"></span><span>Streammark.meta → JS</span></footer>
+    </section>
+  </main>
+</body>
+</html>

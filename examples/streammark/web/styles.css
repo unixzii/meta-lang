@@ -1,0 +1,89 @@
+:root {
+  --ink: #0a0a0a;
+  --mono: 12px/1.5 "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --gutter: clamp(18px, 3.4vw, 72px);
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+body, h1, pre { margin: 0; }
+body { display: grid; grid-template-rows: auto 1fr; height: 100dvh; }
+header, nav, .bar, footer { display: flex; align-items: center; gap: 20px; }
+header, .bar, footer, button {
+  font: var(--mono);
+  text-transform: uppercase;
+  letter-spacing: .07em;
+}
+header, .bar, footer { padding: 0 var(--gutter); }
+header { height: 76px; border-bottom: 1px solid #ddd; }
+h1 { font: 750 30px/1 "Helvetica Neue", Arial, sans-serif; text-transform: none; letter-spacing: -.075em; }
+.name::before { content: "/"; color: #aaa; margin-right: 20px; }
+nav, #edit, #status { margin-left: auto; }
+button { cursor: pointer; color: inherit; background: none; padding: 6px 0; border: 0; }
+button:hover { text-decoration: underline; text-underline-offset: 4px; }
+button[aria-pressed=false], button:disabled { opacity: .55; }
+button:disabled { cursor: default; text-decoration: none; }
+#pause { width: 6em; padding: 8px; color: white; background: var(--ink); }
+main { display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+section { display: grid; grid-template-rows: 50px 1fr 42px; min-width: 0; min-height: 0; }
+.input { background: var(--ink); color: white; color-scheme: dark; }
+.bar { gap: 16px; border-bottom: 1px solid #8885; font-weight: bold; }
+.bar b { padding: 1px 6px; color: white; background: var(--ink); }
+.input b { background: white; color: var(--ink); }
+#status, #edit { font-weight: normal; }
+footer { justify-content: space-between; border-top: 1px solid #8885; font-size: 11px; color: #666; }
+.input footer { color: #aaa; }
+article, .input pre, textarea {
+  min-height: 0;
+  overflow: auto;
+  padding: var(--gutter);
+  overflow-wrap: anywhere;
+}
+.input pre, textarea {
+  white-space: pre-wrap;
+  font: var(--mono);
+  font-size: clamp(13px, 1.05vw, 18px);
+  line-height: 1.7;
+  tab-size: 4;
+}
+textarea { width: 100%; resize: none; border: none; background: #171717; color: white; outline-offset: -3px; }
+#stream.live::after { content: ""; display: inline-block; width: .55em; height: 1.1em; vertical-align: -.16em; background: white; }
+#log div { display: grid; grid-template-columns: 4em 9em 1fr; }
+#log span { color: #aaa; }
+#log strong { font-weight: normal; color: white; }
+article { font-size: clamp(16px, 1.35vw, 23px); line-height: 1.5; letter-spacing: -.018em; }
+article > * { margin: 0 0 1em; }
+article > :last-child { margin-bottom: 0; }
+article h1 { font-size: 3.4em; letter-spacing: -.065em; margin-bottom: .45em; }
+article h2 { font-size: 1.65em; letter-spacing: -.045em; margin: 1.2em 0 .5em; }
+article blockquote { padding-left: 1em; border-left: 3px solid; color: #555; }
+article a { color: inherit; text-underline-offset: .15em; }
+article .item { display: grid; grid-template-columns: 2em 1fr; margin-bottom: .3em; }
+article .item::before { content: attr(data-marker); font: var(--mono); font-size: .85em; line-height: 1.8; }
+article pre, article .code { background: #f3f3f3; font: var(--mono); font-size: .82em; letter-spacing: 0; }
+article pre { border: 1px solid #ddd; margin: 1.3em 0; padding: 1.2em; overflow: auto; }
+article pre[data-lang]:not([data-lang=""])::before {
+  content: attr(data-lang);
+  display: block;
+  font: var(--mono);
+  text-transform: uppercase;
+  margin-bottom: 1em;
+  color: #666;
+}
+article hr { border: 0; border-top: 1px solid #ddd; }
+.bold { font-weight: bold; }
+.italic { font-style: italic; }
+.strike { text-decoration: line-through; }
+@media (max-width: 760px) {
+  header, nav, .bar { gap: 12px; }
+  header { height: 56px; }
+  header h1 { font-size: 24px; }
+  .name::before { display: none; }
+  main { grid-template-columns: 100%; grid-template-rows: 40% 60%; }
+  section { grid-template-rows: 38px 1fr 28px; }
+  article h1 { font-size: 2.4em; }
+  footer, header, button, .bar { font-size: 10px; }
+}
+@media (max-width: 390px) {
+  .name { display: none; }
+}
