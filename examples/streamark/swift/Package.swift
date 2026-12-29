@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "StreammarkApp",
+    name: "StreamarkApp",
     platforms: [.macOS(.v14)],
-    targets: [.executableTarget(name: "StreammarkApp")]
+    targets: [.executableTarget(name: "StreamarkApp")]
 )

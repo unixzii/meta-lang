@@ -15,7 +15,7 @@ export enum Target {
     case image(String)
 }
 
-export struct TextRun {
+export data class TextRun {
     let text: String
     let bold: Bool
     let italic: Bool
@@ -35,7 +35,7 @@ enum LinkPhase { case idle, label, bracket, url }
 
 // A run is the unit of rollback, independent of UTF-16 or Swift String indices.
 class InlineWriter {
-    private var output: List<Patch>
+    private let output: MutableList<Patch>
     private var buffer: String = ""
     private var buffered: Int32 = 0
     private var pending: String = ""
@@ -51,7 +51,7 @@ class InlineWriter {
     private var length: Int32 = 0
     private var previewRuns: Int32 = 0
 
-    init(output: List<Patch>) {
+    init(output: MutableList<Patch>) {
         this.output = output
     }
 
@@ -64,7 +64,7 @@ class InlineWriter {
     }
 
     private func flush() {
-        if this.buffer == "" { return }
+        if this.buffer.isEmpty { return }
         this.output.add(.appendText(this.run(this.buffer, .none)))
         if this.phase == .label { this.previewRuns += 1 }
         this.buffer = ""
@@ -73,8 +73,8 @@ class InlineWriter {
 
     func drain() -> List<Patch> {
         this.flush()
-        let batch = this.output
-        this.output = listOf<Patch>()
+        let batch = this.output.toList()
+        this.output.clear()
         return batch
     }
 
@@ -131,7 +131,7 @@ class InlineWriter {
                     return true
                 }
             case .url:
-                if c == ")" && this.url != "" && (this.image || this.label != "") {
+                if c == ")" && !this.url.isEmpty && (this.image || !this.label.isEmpty) {
                     this.resolve(true)
                     return true
                 }
@@ -146,7 +146,7 @@ class InlineWriter {
     }
 
     private func settleMarker() {
-        if this.pending == "" { return }
+        if this.pending.isEmpty { return }
         if this.pending == "*" {
             this.flush()
             this.italic = !this.italic

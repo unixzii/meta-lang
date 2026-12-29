@@ -25,9 +25,9 @@ func runInfo(_ run: TextRun) -> [String] {
     return [style, run.text]
 }
 
-func trace(_ patches: List<Patch>) -> [[String]] {
-    (0..<patches.size).map { index in
-        switch patches.get(index) {
+func trace(_ patches: [Patch]) -> [[String]] {
+    patches.map { patch in
+        switch patch {
         case .beginBlock(let kind): ["begin", kindName(kind)]
         case .appendText(let run): ["add"] + runInfo(run)
         case .replaceTail(let count, let run): ["replace", String(count)] + runInfo(run)
@@ -39,8 +39,8 @@ func trace(_ patches: List<Patch>) -> [[String]] {
 while let line = readLine() {
     let chunks = try JSONDecoder().decode([String].self, from: Data(line.utf8))
     let parser = StreamParser()
-    let batches = chunks.map { trace(parser.feed($0)) } + [trace(parser.finish())]
+    let batches = chunks.map { parser.feed($0) } + [parser.finish()]
     precondition(parser.finish().isEmpty && parser.feed("ignored").isEmpty)
-    let data = try JSONEncoder().encode(batches)
+    let data = try JSONEncoder().encode(batches.map(trace))
     print(String(decoding: data, as: UTF8.self))
 }

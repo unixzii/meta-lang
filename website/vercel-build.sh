@@ -18,3 +18,4 @@ mkdir -p dist/generated
 cp index.html styles.css app.js demo.js lucide-LICENSE.txt dist/
 cp favicon.svg favicon.ico apple-touch-icon.png og.png dist/
 cp generated/{Rasterizer.mjs,canvas.mjs,inter-OFL.txt} dist/generated/
+cp generated/{Streamark.mjs,player.mjs,player.css,language-tour.md} dist/generated/

@@ -1,6 +1,6 @@
-# One parser, two hosts
+# One parser, use everywhere
 
-Streammark turns a stream of **unfinished Markdown** into native text. Try pausing in the middle of a *word* or a [link to Meta](https://meta.cy4n.dev/).
+Streamark turns a stream of **unfinished Markdown** into native text. Try pausing in the middle of a *word* or a [link to Meta](https://meta.cy4n.dev/).
 
 > Each update touches only the open block.
 

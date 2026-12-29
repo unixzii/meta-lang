@@ -1,8 +1,8 @@
-# Streammark
+# Streamark
 
-One incremental Markdown parser, two native renderers. [Streammark.meta](meta/Streammark.meta)
+One incremental Markdown parser, two native renderers. [Streamark.meta](meta/Streamark.meta)
 recognizes blocks and [Inline.meta](meta/Inline.meta) emits typed patches. The
-[Web host](web/main.mjs) uses DOM nodes and the [macOS host](swift/Sources/StreammarkApp/App.swift)
+[Web player](web/player.mjs) uses DOM nodes and the [macOS host](swift/Sources/StreamarkApp/App.swift)
 writes attributed text into TextKit. Neither host parses Markdown or serializes
 patches. No host bindings or network service are needed by the parser.
 
@@ -11,8 +11,8 @@ patches. No host bindings or network service are needed by the parser.
 From the repository root, regenerate both targets after editing Meta code.
 
 ```sh
-./examples/streammark/build.sh
-python3 -m http.server 8769 --bind 127.0.0.1 --directory examples/streammark/web
+./examples/streamark/build.sh
+python3 -m http.server 8769 --bind 127.0.0.1 --directory examples/streamark/web
 ```
 
 Open [the web demo](http://127.0.0.1:8769/). Switch from **Source** to **Patches**
@@ -22,11 +22,19 @@ a new stream. The log keeps the last 300 patches.
 On macOS 14 or later with Swift 6, run the native app from the checkout.
 
 ```sh
-swift run --package-path examples/streammark/swift -c release
+swift run --package-path examples/streamark/swift -c release
 ```
 
-Edit the left pane and press **Replay**. Both demos play the same [sample](web/sample.md)
-four Unicode scalars at a time. The speed button cycles through 1×, 2× and 4×.
+Edit the left pane and press **Replay**. Both demos read the
+[language tour](../../docs/language-tour.md) through the relative symlink
+`web/language-tour.md`. The web player previews the opening lines on load.
+Playback uses an 80 ms interval. Each tick feeds four Unicode scalars at 1×
+and doubles the chunk size at each speed setting, up to 16× on the web
+and 8× on macOS. Relative links open the corresponding sections or files
+on GitHub.
+
+The [website](../../website/README.md) uses the same player and pauses its
+timer while the demo is offscreen.
 
 ## Consume a stream
 
@@ -34,26 +42,26 @@ Create one parser per response. Pass decoded text in order. Chunks can split a
 delimiter, a CRLF pair or a grapheme cluster. Each string must contain complete
 Unicode scalars. For a byte stream, use a streaming decoder before calling `feed`.
 
+Both methods return a snapshot of the new patches. Meta's `List<Patch>` becomes
+a JavaScript array (typed as `ReadonlyArray<Patch>`) and a Swift `[Patch]`.
+You can retain each batch while the parser continues working.
+
 ```js
-import { StreamParser } from "./gen/Streammark.mjs"
+import { StreamParser } from "./gen/Streamark.mjs"
 
 const parser = new StreamParser()
 for (const chunk of ["[Me", "ta]", "(https://meta.cy4n.dev/)"]) {
-  const batch = parser.feed(chunk)
-  for (let i = 0; i < batch.size; i++) console.log(batch.get(i))
+  for (const patch of parser.feed(chunk)) console.log(patch)
 }
-const last = parser.finish()
-for (let i = 0; i < last.size; i++) console.log(last.get(i))
+for (const patch of parser.finish()) console.log(patch)
 ```
 
 ```swift
 let parser = StreamParser()
 for chunk in ["[Me", "ta]", "(https://meta.cy4n.dev/)"] {
-    let batch = parser.feed(chunk)
-    for i in 0..<batch.size { print(batch.get(i)) }
+    for patch in parser.feed(chunk) { print(patch) }
 }
-let last = parser.finish()
-for i in 0..<last.size { print(last.get(i)) }
+for patch in parser.finish() { print(patch) }
 ```
 
 | Input | Patch sequence |
@@ -65,17 +73,21 @@ for i in 0..<last.size { print(last.get(i)) }
 
 Only the open block can change. Apply patches in order and retain run boundaries
 until `endBlock`. A `replaceTail` count measures previously emitted runs, even
-when adjacent runs share a style. The host can discard this bookkeeping at
-`endBlock`. Repeated `finish()` and later calls to `feed` return empty batches.
+when adjacent runs share a style. The web player appends those runs to one
+text node and remembers each run's starting offset. That lets it replace a
+provisional link label without removing earlier text in the same span.
+The host discards these offsets at `endBlock`. Repeated `finish()` and later
+calls to `feed` return empty batches.
 
 ## Dialect
 
-Streammark is a small, explicitly streaming dialect.
+Streamark is a small, explicitly streaming dialect.
 
 - Empty lines close paragraphs. Ordinary continuation lines join with one
   space. LF, CRLF and CR are accepted. Block markers start at column zero.
-- Use `# ` through `###### ` for headings, `>` for a one-line quotation, and a
-  line containing only `---` for a divider. Each list item is a separate block.
+- Use `# ` through `###### ` for headings and a line containing only `---` for
+  a divider. Consecutive lines prefixed with `>` form one quotation, with a
+  space between lines. Each list item is a separate block.
   Use `- `, `+ `, `* ` or up to nine digits followed by a period and a space.
 - Three backticks open a code block. The opening line supplies a short info
   string. A line of exactly three backticks closes it. The body streams
@@ -94,13 +106,15 @@ Streammark is a small, explicitly streaming dialect.
 ## Verify
 
 ```sh
-node tests/streammark/check.mjs
-node tests/streammark/check.mjs --bench
+node tests/streamark/check.mjs
+node tests/streamark/check.mjs --bench
 ```
 
-The [test driver](../../tests/streammark/check.mjs) checks expected documents,
+The [test driver](../../tests/streamark/check.mjs) covers the full tour,
+[short sample](../../tests/streamark/short.md), expected documents,
 one-scalar feeds, every two-way split of short cases, seeded partitions, and
-whole inputs. It compares every patch batch to the [optimized Swift runner](../../tests/streammark/main.swift)
+whole inputs. It retains batches until the stream ends to check that later writes
+leave earlier results intact. It compares every patch batch to the [optimized Swift runner](../../tests/streamark/main.swift)
 for matching chunks. Across different partitions, adjacent runs of the same
 style are coalesced for document comparison. Only the test harness uses JSON.
 

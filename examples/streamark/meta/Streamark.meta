@@ -7,13 +7,13 @@ func digit(c: String) -> Bool {
     return c >= "0" && c <= "9"
 }
 
-// Only a paragraph can continue across ordinary lines. Fenced code bypasses
-// the inline scanner, including lines which turn out not to be closing fences.
+// Paragraphs and quotes stay open until the next line determines whether
+// they continue. Fenced code bypasses the inline scanner.
 export class StreamParser {
     private var sink: InlineWriter? = null
     private var mode: LineMode = .prefix
     private var prefix: String = ""
-    private var paragraph: Bool = false
+    private var continuation: BlockKind? = null
     private var afterCR: Bool = false
     private var finished: Bool = false
 
@@ -21,13 +21,22 @@ export class StreamParser {
 
     private func writer() -> InlineWriter {
         if let existing = this.sink { return existing }
-        let created = InlineWriter(listOf<Patch>())
+        let created = InlineWriter(mutableListOf<Patch>())
         this.sink = created
         return created
     }
 
     func feed(chunk: String) -> List<Patch> {
-        if !this.finished { this.scan(chunk) }
+        if this.finished { return listOf<Patch>() }
+        for scalar in chunk {
+            let c = scalar.string
+            if c == "\r" || c == "\n" {
+                if c != "\n" || !this.afterCR { this.lineEnd(true) }
+            } else {
+                this.consume(c)
+            }
+            this.afterCR = c == "\r"
+        }
         return this.writer().drain()
     }
 
@@ -35,72 +44,55 @@ export class StreamParser {
         if !this.finished {
             this.finished = true
             this.lineEnd(false)
-            this.closeParagraph()
+            this.closeProse()
             if this.mode == .fence { this.writer().end() }
         }
         return this.writer().drain()
     }
 
-    // sliceScalars currently scans its source on each call. Bound the leaf
-    // size even when the caller supplies a whole document in a single feed.
-    private func scan(chunk: String) {
-        let n = chunk.scalarCount
-        if n > 64 {
-            this.scan(chunk.sliceScalars(0, n / 2))
-            this.scan(chunk.sliceScalars(n / 2, n))
-            return
-        }
-        var i = 0
-        while i < n {
-            let c = chunk.sliceScalars(i, i + 1)
-            if c == "\r" || c == "\n" {
-                if c != "\n" || !this.afterCR { this.lineEnd(true) }
-            } else {
-                this.consume(c)
-            }
-            this.afterCR = c == "\r"
-            i += 1
-        }
-    }
-
-    private func closeParagraph() {
-        if this.paragraph {
+    private func closeProse() {
+        if this.continuation != null {
             this.writer().end()
-            this.paragraph = false
+            this.continuation = null
         }
     }
 
     private func start(kind: BlockKind) {
-        this.closeParagraph()
+        this.closeProse()
         this.writer().begin(kind)
         this.prefix = ""
         this.mode = .prose
     }
 
-    private func fallback() {
-        if this.paragraph { this.writer().softBreak() }
-        else {
-            this.writer().begin(.paragraph)
-            this.paragraph = true
-        }
+    private func prose(kind: BlockKind) {
         this.mode = .prose
-        var i = 0
-        while i < this.prefix.scalarCount {
-            this.writer().write(this.prefix.sliceScalars(i, i + 1))
-            i += 1
+        if let current = this.continuation {
+            if current == kind {
+                this.writer().softBreak()
+                return
+            }
+            this.closeProse()
         }
+        this.writer().begin(kind)
+        this.continuation = kind
+    }
+
+    private func fallback() {
+        this.prose(.paragraph)
+        for scalar in this.prefix { this.writer().write(scalar.string) }
         this.prefix = ""
     }
 
     private func marker(c: String) {
         let p = this.prefix
-        if p == "" {
+        if p.isEmpty {
             if "#>-+*`".contains(c) || digit(c) {
                 this.prefix = c
                 return
             }
         } else if p == ">" {
-            this.start(.quote)
+            this.prefix = ""
+            this.prose(.quote)
             if c != " " { this.writer().write(c) }
             return
         } else if c == " " {
@@ -114,14 +106,14 @@ export class StreamParser {
             }
         } else if p.startsWith("`") && c == "`" {
             if p == "``" {
-                this.closeParagraph()
+                this.closeProse()
                 this.mode = .info
                 this.prefix = ""
             } else { this.prefix += c }
             return
         } else if (p.startsWith("#") && c == "#" && p.scalarCount < 6)
             || (p.startsWith("-") && c == "-" && p.scalarCount < 3)
-            || (digit(p.sliceScalars(0, 1)) && !p.endsWith(".") &&
+            || (digit(p[p.startIndex].string) && !p.endsWith(".") &&
                 (c == "." || (digit(c) && p.scalarCount < 9))) {
             this.prefix += c
             return
@@ -151,17 +143,16 @@ export class StreamParser {
     private func lineEnd(newline: Bool) {
         switch this.mode {
             case .prefix:
-                if this.prefix == "" { this.closeParagraph() }
+                if this.prefix.isEmpty { this.closeProse() }
                 else if this.prefix == "---" {
                     this.start(.divider)
                     this.writer().end()
                 } else if this.prefix == ">" {
-                    this.start(.quote)
-                    this.writer().end()
+                    this.prose(.quote)
                 } else { this.fallback() }
                 this.mode = .prefix
             case .prose:
-                if !this.paragraph { this.writer().end() }
+                if this.continuation == null { this.writer().end() }
                 this.mode = .prefix
             case .info:
                 this.writer().begin(.code(this.prefix))

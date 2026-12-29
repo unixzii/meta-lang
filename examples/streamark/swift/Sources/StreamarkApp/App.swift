@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class Renderer {
     let scroll = NSTextView.scrollableTextView()
+    private let tourURL = URL(string: "https://github.com/unixzii/meta-lang/blob/main/docs/language-tour.md")!
     private let storage: NSTextStorage
     private var starts = [Int]()
     private var kind = BlockKind.paragraph
@@ -48,7 +49,8 @@ final class Renderer {
         switch run?.target {
         case .link(let address), .image(let address):
             if case .image = run?.target { content = "▧ " + (text.isEmpty ? "Image" : text) }
-            if let url = URL(string: address), let scheme = url.scheme?.lowercased(),
+            if let url = URL(string: address, relativeTo: tourURL)?.absoluteURL,
+               let scheme = url.scheme?.lowercased(),
                ["http", "https"].contains(scheme), url.host != nil {
                 attributes[.link] = url
             }
@@ -57,11 +59,11 @@ final class Renderer {
         storage.append(NSAttributedString(string: content, attributes: attributes))
     }
 
-    func apply(_ batch: List<Patch>) {
+    func apply(_ batch: [Patch]) {
         let follow = scroll.contentView.bounds.maxY >= (scroll.documentView?.bounds.height ?? 0) - 24
         storage.beginEditing()
-        for i in 0..<batch.size {
-            switch batch.get(i) {
+        for patch in batch {
+            switch patch {
             case .beginBlock(let block):
                 kind = block
                 switch block {
@@ -101,7 +103,7 @@ private struct Output: NSViewRepresentable {
 
 private struct Demo: View {
     @State private var source = (try? String(contentsOf: URL(filePath: #filePath)
-        .deletingLastPathComponent().appending(path: "../../../web/sample.md"), encoding: .utf8)) ?? "# Streammark\n\nPaste **Markdown** here."
+        .deletingLastPathComponent().appending(path: "../../../web/language-tour.md"), encoding: .utf8)) ?? "# Streamark\n\nPaste **Markdown** here."
     @State private var renderer = Renderer()
     @State private var paused = false
     @State private var complete = false
@@ -123,7 +125,7 @@ private struct Demo: View {
         .frame(minHeight: 420)
         .toolbar {
             Text("\(patches) patches").monospacedDigit()
-            Button("\(speed)×") { speed = speed == 4 ? 1 : speed * 2 }
+            Button("\(speed)×") { speed = speed == 8 ? 1 : speed * 2 }
             Button(paused ? "Resume" : "Pause") { paused.toggle() }.disabled(complete)
             Button("Replay") { revision += 1 }
         }
@@ -135,17 +137,17 @@ private struct Demo: View {
             let parser = StreamParser()
             var remaining = source.unicodeScalars[...]
             while !remaining.isEmpty {
-                do { try await Task.sleep(for: .milliseconds(80 / speed)) }
+                do { try await Task.sleep(for: .milliseconds(80)) }
                 catch { return }
                 if paused { continue }
-                let chunk = remaining.prefix(4)
+                let chunk = remaining.prefix(4 * speed)
                 remaining = remaining[chunk.endIndex...]
                 let batch = parser.feed(String(chunk))
-                patches += Int(batch.size)
+                patches += batch.count
                 renderer.apply(batch)
             }
             let batch = parser.finish()
-            patches += Int(batch.size)
+            patches += batch.count
             renderer.apply(batch)
             complete = true
         }
@@ -153,8 +155,8 @@ private struct Demo: View {
 }
 
 @main
-struct StreammarkApp: App {
+struct StreamarkApp: App {
     var body: some Scene {
-        WindowGroup("Streammark") { Demo() }.defaultSize(width: 1120, height: 740)
+        WindowGroup("Streamark") { Demo() }.defaultSize(width: 1120, height: 740)
     }
 }

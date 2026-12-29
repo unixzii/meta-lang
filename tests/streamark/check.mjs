@@ -4,10 +4,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { StreamParser } from "../../examples/streammark/web/gen/Streammark.mjs"
+import { StreamParser } from "../../examples/streamark/web/gen/Streamark.mjs"
 
 const root = fileURLToPath(new URL("../../", import.meta.url))
-const sample = readFileSync(join(root, "examples/streammark/web/sample.md"), "utf8")
+const sample = readFileSync(join(root, "tests/streamark/short.md"), "utf8")
+const tour = readFileSync(join(root, "examples/streamark/web/language-tour.md"), "utf8")
+assert.equal(tour, readFileSync(join(root, "docs/language-tour.md"), "utf8"))
 const kinds = { paragraph: "p", divider: "hr", heading: "h", listItem: "item:", quote: "quote", code: "code:" }
 
 function runInfo(r) {
@@ -17,8 +19,7 @@ function runInfo(r) {
 }
 
 function trace(batch) {
-  return Array.from({ length: batch.size }, (_, i) => {
-    const p = batch.get(i)
+  return batch.map(p => {
     switch (p.tag) {
       case "beginBlock": return ["begin", kinds[p.value.tag] + (p.value.value ?? "")]
       case "appendText": return ["add", ...runInfo(p.value)]
@@ -31,11 +32,12 @@ function trace(batch) {
 
 function parse(chunks) {
   const parser = new StreamParser()
-  const batches = chunks.map(chunk => trace(parser.feed(chunk)))
-  batches.push(trace(parser.finish()))
-  assert.equal(parser.finish().size, 0)
-  assert.equal(parser.feed("ignored").size, 0)
-  return batches
+  // Hold the actual results across drains to catch accidental buffer reuse.
+  const batches = chunks.map(chunk => parser.feed(chunk))
+  batches.push(parser.finish())
+  assert.equal(parser.finish().length, 0)
+  assert.equal(parser.feed("ignored").length, 0)
+  return batches.map(trace)
 }
 
 // Enforce the patch contract before coalescing adjacent equivalent runs.
@@ -78,6 +80,13 @@ const cases = [
     ["quote", ["", "C"]], ["hr"], ["item:-", ["", "D"]]
   ]],
   ["a\nb\n\n## C\n---", [["p", ["", "a b"]], ["h2", ["", "C"]], ["hr"]]],
+  ["before\n> **Try\r\n> it.**\n>again\nafter", [
+    ["p", ["", "before"]], ["quote", ["B", "Try it."], ["", " again"]], ["p", ["", "after"]]
+  ]],
+  ["> first\n\n> second\n> line\n# End", [
+    ["quote", ["", "first"]], ["quote", ["", "second line"]], ["h1", ["", "End"]]
+  ]],
+  ["> a\n>b\n> c", [["quote", ["", "a b c"]]]],
   ["**Hi *there*** ~~x~~ `**`", [["p", ["B", "Hi "], ["BI", "there"], ["", " "], ["S", "x"], ["", " "], ["C", "**"]]]],
   ["👩‍💻e\u0301[中文](https://a)![alt](pic)", [["p", ["", "👩‍💻e\u0301"], ["@https://a", "中文"], ["!pic", "alt"]]]],
   ["```js\r\n**x**\n``\n```x\n```", [["code:js", ["", "**x**\n``\n```x\n"]]]],
@@ -89,7 +98,7 @@ const cases = [
   ["a [broken\nnext", [["p", ["", "a [broken next"]]]],
   ["\r\n```js\r\n\r\n```\r\n# End", [["code:js", ["", "\n"]], ["h1", ["", "End"]]]],
   ["![](pic)", [["p", ["!pic", ""]]]],
-  [sample],
+  [sample], [tour],
   ...["[" + "a".repeat(520) + "](x)", "[👩](https://" + "x".repeat(2200) + ")"].map(s => [s, [["p", ["", s]]]])
 ]
 
@@ -127,13 +136,13 @@ for (const [source, golden] of cases) {
   }
 }
 
-const tmp = mkdtempSync(join(tmpdir(), "streammark-"))
+const tmp = mkdtempSync(join(tmpdir(), "streamark-"))
 try {
   const binary = join(tmp, "trace")
   execFileSync("swiftc", ["-O", "-module-cache-path", join(tmp, "cache"), "-o", binary,
-    "examples/streammark/swift/Sources/StreammarkApp/Generated/Streammark.swift",
-    "tests/streammark/main.swift"], { cwd: root, stdio: "inherit" })
-  const result = execFileSync(binary, { input: inputs.join("\n") + "\n", encoding: "utf8" }).trimEnd().split("\n")
+    "examples/streamark/swift/Sources/StreamarkApp/Generated/Streamark.swift",
+    "tests/streamark/main.swift"], { cwd: root, stdio: "inherit" })
+  const result = execFileSync(binary, { input: inputs.join("\n") + "\n", encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).trimEnd().split("\n")
   assert.equal(result.length, expected.length)
   result.forEach((line, i) => assert.deepEqual(JSON.parse(line), expected[i], inputs[i]))
   console.log(cases.length, "documents,", inputs.length, "partitions: identical JS and Swift patch batches")
@@ -142,10 +151,7 @@ try {
 }
 
 if (process.argv.includes("--bench")) {
-  const scalars = Array.from(sample)
-  for (const size of [16, 32, 64, 128]) {
-    const source = Array.from({ length: size * 1024 }, (_, i) => scalars[i % scalars.length]).join("")
-    const chunks = Array.from(source.matchAll(/[^]{1,32}/gu), m => m[0])
+  function median(chunks) {
     const times = []
     for (let i = 0; i < 7; i++) {
       const parser = new StreamParser()
@@ -154,6 +160,13 @@ if (process.argv.includes("--bench")) {
       parser.finish()
       times.push(performance.now() - start)
     }
-    console.log(size * 1024, "scalars, median JS parse time:", times.sort((a, b) => a - b)[3].toFixed(2), "ms")
+    return times.sort((a, b) => a - b)[3].toFixed(2)
+  }
+
+  const scalars = Array.from(sample)
+  for (const size of [16, 32, 64, 128]) {
+    const source = Array.from({ length: size * 1024 }, (_, i) => scalars[i % scalars.length]).join("")
+    const chunks = Array.from(source.matchAll(/[^]{1,32}/gu), m => m[0])
+    console.log(size * 1024, "scalars, median JS time in ms, 32-scalar chunks", median(chunks), "whole", median([source]))
   }
 }
