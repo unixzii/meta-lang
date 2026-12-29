@@ -4,12 +4,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
-import { StreamParser } from "../../examples/streamark/web/gen/Streamark.mjs"
+import { StreamParser } from "../web/gen/Streamark.mjs"
 
-const root = fileURLToPath(new URL("../../", import.meta.url))
-const sample = readFileSync(join(root, "tests/streamark/short.md"), "utf8")
-const tour = readFileSync(join(root, "examples/streamark/web/language-tour.md"), "utf8")
-assert.equal(tour, readFileSync(join(root, "docs/language-tour.md"), "utf8"))
+const example = fileURLToPath(new URL("../", import.meta.url))
+const sample = readFileSync(join(example, "tests/short.md"), "utf8")
+const tour = readFileSync(join(example, "web/language-tour.md"), "utf8")
+assert.equal(tour, readFileSync(join(example, "../../docs/language-tour.md"), "utf8"))
 const kinds = { paragraph: "p", divider: "hr", heading: "h", listItem: "item:", quote: "quote", code: "code:" }
 
 function runInfo(r) {
@@ -140,8 +140,8 @@ const tmp = mkdtempSync(join(tmpdir(), "streamark-"))
 try {
   const binary = join(tmp, "trace")
   execFileSync("swiftc", ["-O", "-module-cache-path", join(tmp, "cache"), "-o", binary,
-    "examples/streamark/swift/Sources/StreamarkApp/Generated/Streamark.swift",
-    "tests/streamark/main.swift"], { cwd: root, stdio: "inherit" })
+    "swift/Sources/StreamarkApp/Generated/Streamark.swift",
+    "tests/main.swift"], { cwd: example, stdio: "inherit" })
   const result = execFileSync(binary, { input: inputs.join("\n") + "\n", encoding: "utf8", maxBuffer: 16 * 1024 * 1024 }).trimEnd().split("\n")
   assert.equal(result.length, expected.length)
   result.forEach((line, i) => assert.deepEqual(JSON.parse(line), expected[i], inputs[i]))

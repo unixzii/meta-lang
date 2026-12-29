@@ -24,7 +24,7 @@ between scalars in the same grapheme cluster.
 
 ### Local JS measurements
 
-`node tests/streamark/check.mjs --bench` repeats the [short sample](../../tests/streamark/short.md) and
+`node examples/streamark/tests/check.mjs --bench` repeats the [short sample](tests/short.md) and
 times parsing through `finish()`. These are medians of seven runs in milliseconds
 on Apple Silicon with Node.js 26.3.0. Both versions used the same harness.
 Each row compares feeding 32 scalars at a time with feeding the whole input

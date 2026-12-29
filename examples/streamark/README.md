@@ -106,15 +106,15 @@ Streamark is a small, explicitly streaming dialect.
 ## Verify
 
 ```sh
-node tests/streamark/check.mjs
-node tests/streamark/check.mjs --bench
+node examples/streamark/tests/check.mjs
+node examples/streamark/tests/check.mjs --bench
 ```
 
-The [test driver](../../tests/streamark/check.mjs) covers the full tour,
-[short sample](../../tests/streamark/short.md), expected documents,
+The [test driver](tests/check.mjs) covers the full tour,
+[short sample](tests/short.md), expected documents,
 one-scalar feeds, every two-way split of short cases, seeded partitions, and
 whole inputs. It retains batches until the stream ends to check that later writes
-leave earlier results intact. It compares every patch batch to the [optimized Swift runner](../../tests/streamark/main.swift)
+leave earlier results intact. It compares every patch batch to the [optimized Swift runner](tests/main.swift)
 for matching chunks. Across different partitions, adjacent runs of the same
 style are coalesced for document comparison. Only the test harness uses JSON.
 
