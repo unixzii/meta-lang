@@ -58,12 +58,14 @@ impl Generator<'_> {
         r: &str,
         args: &[String],
         result: Ty,
+        array: bool,
     ) -> String {
         use Intrinsic::*;
-        let mutable = matches!(
-            self.module.intrinsic(ty),
-            Some(MutableList | MutableMap | MutableSet)
-        );
+        let mutable = !array
+            && matches!(
+                self.module.intrinsic(ty),
+                Some(MutableList | MutableMap | MutableSet)
+            );
         let values = args.join(", ");
         let arg = || &args[0];
         match op {
@@ -99,6 +101,19 @@ impl Generator<'_> {
                     read
                 }
             }
+            // Keep Meta's index-before-value evaluation order.
+            ListSet if array => {
+                self.features.list_set = true;
+                format!("__metaSet(&{r}, {values})")
+            }
+            ListInsert if array => {
+                self.features.list_insert = true;
+                format!("__metaInsert(&{r}, {values})")
+            }
+            ListAppend if array => format!("{r}.append({values})"),
+            ListRemoveAt if array => format!("{r}.remove(at: Int({values}))"),
+            ListClear if array => format!("{r}.removeAll()"),
+            ToList if array => r.to_owned(),
             ListSet | MapSet => format!("{r}.set({values})"),
             ListAppend | SetAdd => format!("{r}.add({values})"),
             ListInsert => format!("{r}.insert({values})"),
@@ -167,11 +182,13 @@ impl Generator<'_> {
         plan: &Iteration,
     ) {
         use Intrinsic::*;
+        let array = self.array(source);
         let source = self.expr(pool, source);
         let item = ident(&name.name(self.module));
         match plan {
             Iteration::Intrinsic(kind) => {
                 let storage = match kind {
+                    MutableList if array => "",
                     MutableList | MutableMap | MutableSet => ".items",
                     Text => ".unicodeScalars",
                     _ => "",
@@ -252,6 +269,14 @@ impl Generator<'_> {
             } => {
                 let receiver = self.expr(pool, &pool.nodes[*r]);
                 let key = self.expr(pool, &pool.nodes[*args][0]);
+                if self.array(&pool.nodes[*r]) {
+                    w.line(format!("let __metaKey = Int({key})"));
+                    w.line(format!("let __metaOld = {receiver}[__metaKey]"));
+                    let value = self.binary(op, &lhs.ty, "__metaOld", &rhs);
+                    w.line(format!("{receiver}[__metaKey] = {value}"));
+                    w.close();
+                    return;
+                }
                 let get = self.module.function(&pair.get);
                 let set = self.module.function(&pair.set);
                 w.line(format!("let __metaBase = {receiver}"));

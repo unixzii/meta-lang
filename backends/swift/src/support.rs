@@ -17,6 +17,14 @@ impl Features {
             w.line(include_str!("runtime/ListLookup.swift"));
             w.blank();
         }
+        if self.list_set {
+            w.line("private func __metaSet<T>(_ items: inout [T], _ index: Int32, _ value: T) { items[Int(index)] = value }");
+            w.blank();
+        }
+        if self.list_insert {
+            w.line("private func __metaInsert<T>(_ items: inout [T], _ index: Int32, _ value: T) { items.insert(value, at: Int(index)) }");
+            w.blank();
+        }
         if self.clamp {
             w.line(include_str!("runtime/Clamp.swift"));
             w.blank();
@@ -314,7 +322,7 @@ impl Generator<'_> {
                     .iter()
                     .map(|p| ident(&p.name.text))
                     .collect::<Vec<_>>();
-                let body = self.operation(op, data.ty, "self", &values, f.result);
+                let body = self.operation(op, data.ty, "self", &values, f.result, false);
                 w.open(self.named_signature(f, &ident(&f.name.text), "public ", false));
                 w.line(format!("return {body}"));
                 w.close();

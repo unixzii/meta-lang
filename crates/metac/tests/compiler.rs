@@ -1170,3 +1170,86 @@ fn scalar_programs_do_not_require_the_prelude_or_unrelated_runtime_helpers() {
         }
     }
 }
+
+#[test]
+fn swift_uses_arrays_for_private_storage_and_preserves_public_references() {
+    let p = Project::new(
+        r#"
+        import Collections
+        func update(xs: MutableList<Int32>) { xs[0] += xs[1] }
+        export func edit(shared: MutableList<Int32>) -> List<Int32> {
+            let temp = mutableListOf(1, 2)
+            update(temp)
+            update(shared)
+            let copy = temp.toList().toMutableList()
+            copy.add(shared[0])
+            return copy.toList()
+        }
+        "#,
+    );
+    let swift = p.compile("swift").unwrap();
+    for fragment in [
+        "func update(_ xs: inout [Int32])",
+        "public func edit(_ shared: MutableList<Int32>)",
+        "var temp: [Int32] = [",
+        "update(&temp)",
+        "update(&shared.items)",
+        "var copy: [Int32] = temp",
+        "copy.append(shared.get(",
+    ] {
+        assert!(swift.contains(fragment), "{fragment}\n{swift}");
+    }
+}
+
+#[test]
+fn swift_keeps_wrappers_for_escaping_lists_and_reentrant_calls() {
+    let p = Project::new(
+        r#"
+        import Collections
+        func escape() -> MutableList<Int32> {
+            let result = mutableListOf(1)
+            return result
+        }
+        func capture() -> () -> Int32 {
+            let values = mutableListOf(1)
+            return { values[0] }
+        }
+        func alias(a: MutableList<Int32>, b: MutableList<Int32>) { a.add(b.size) }
+        func write(items: MutableList<Int32>) { items.add(1) }
+        func callback(items: MutableList<Int32>, run: () -> Int32) { items.add(run()) }
+        func copyAt(src: MutableList<Int32>, dest: MutableList<UInt8>, i: Int32) {
+            dest.add(UInt8(src[i]))
+        }
+        func lateArgument(src: MutableList<Int32>, dest: MutableList<UInt8>) {
+            copyAt(src, dest, src.removeAt(0))
+        }
+        func demo() {
+            let x = mutableListOf(2)
+            let y = x
+            let op = write
+            op(y)
+            alias(x, y)
+            callback(x) { y[0] }
+        }
+        class Owner {
+            let storage: MutableList<Int32>
+            init(storage: MutableList<Int32>) { this.storage = storage }
+            private func read() -> Int32 { return this.storage.size }
+            private func modify(xs: MutableList<Int32>) { xs.add(this.read()) }
+            func run() {
+                let local = this.storage
+                this.modify(local)
+            }
+        }
+        "#,
+    );
+    let swift = p.compile("swift").unwrap();
+    assert!(!swift.contains("inout [Int32]"), "{swift}");
+    assert!(!swift.contains("inout [UInt8]"), "{swift}");
+    for name in ["result", "values", "x"] {
+        assert!(
+            swift.contains(&format!("let {name}: MutableList<Int32>")),
+            "{swift}"
+        );
+    }
+}

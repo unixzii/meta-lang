@@ -74,7 +74,44 @@ class Probe {
     }
 }
 
+func incrementFirst(items: MutableList<Int32>) {
+    items[0] += items[1]
+}
+
+func appendFrom(items: MutableList<Int32>, read: () -> Int32) {
+    items.add(4)
+    items.add(read())
+}
+
+func sharedStorage() -> Bool {
+    let values = mutableListOf(1, 2)
+    let alias = values
+    let before = values.toList()
+    incrementFirst(alias)
+    appendFrom(values) { alias[0] + alias.size }
+    return sameIdentity(values, alias) && before[0] == 1 && before.size == 2
+        && values[0] == 3 && alias[3] == 6
+}
+
+func localStorage() -> Bool {
+    let probe = Probe(mutableListOf(0))
+    let items = mutableListOf(2, 3)
+    incrementFirst(items)
+    let snapshot = items.toList()
+    items[probe.index()] = probe.operand()
+    items.insert(probe.index(), probe.operand())
+    items.add(items.removeAt(1))
+    items[0] += items[1]
+    var total = 0
+    for item in items { total += item }
+    let last = items.getOrNull(items.size - 1)
+    items.clear()
+    return snapshot[0] == 5 && probe.calls == 2323 && items.isEmpty
+        && total == 8 && (last ?? 0) == 1
+}
+
 export func traversal() -> Bool {
+    if !localStorage() || !sharedStorage() { return false }
     let range = Range(0, 6)
     let cursor = range.iterator()
     let other = cursor

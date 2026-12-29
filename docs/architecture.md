@@ -151,6 +151,21 @@ traversed local collection are diagnosed. Callers must prevent structural
 edits through aliases and callbacks. Iterate over an explicit snapshot when
 the loop needs to edit its source.
 
+## Swift list storage
+
+After specialization, the [Swift storage analysis](../backends/swift/src/storage.rs)
+checks each use of a fresh local `MutableList<T>`. A list used only for
+intrinsic operations, direct iteration and checked internal calls can use
+a Swift array. A return, alias, capture or identity check keeps the wrapper.
+The array's copy-on-write behavior preserves `toList()` snapshots.
+
+A synchronous internal function or private method can borrow the array
+inside an existing wrapper. The backend checks the call sites and follows
+the callee's direct calls to rule out reentrancy and other access paths to
+the borrowed list. Writable parameters become `inout [T]` and read-only
+parameters use `[T]`. If the proof fails, the function keeps its reference
+parameters. Exported signatures always keep the Meta reference type.
+
 ## Host code and verification
 
 The [binding guide](bindings.md) describes concrete representations, host

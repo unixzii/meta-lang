@@ -21,14 +21,26 @@ impl<'a> Generator<'a> {
         }
     }
 
-    pub fn arguments(&mut self, pool: &ExprPool, args: &[Expr], labels: &[String]) -> String {
+    pub fn arguments(
+        &mut self,
+        pool: &ExprPool,
+        args: &[Expr],
+        labels: &[String],
+        callee: Option<&Function>,
+    ) -> String {
         args.iter()
             .enumerate()
             .map(|(i, expr)| {
-                labeled(
-                    labels.get(i).map_or("_", String::as_str),
-                    self.expr(pool, expr),
-                )
+                let mut value = self.expr(pool, expr);
+                if let Some(mode) = callee.and_then(|f| self.borrows.get(&f.id)?.get(&i)) {
+                    if !self.array(expr) {
+                        value.push_str(".items");
+                    }
+                    if *mode == storage::Mode::Write {
+                        value.insert(0, '&');
+                    }
+                }
+                labeled(labels.get(i).map_or("_", String::as_str), value)
             })
             .collect::<Vec<_>>()
             .join(", ")
@@ -110,7 +122,7 @@ impl<'a> Generator<'a> {
                 let f = data.field(&self.module.symbols[*name]).unwrap();
                 let ty = self.ty(&data.ty);
                 if let Some(op) = f.meta.intrinsic {
-                    self.operation(op, data.ty, &ty, &[], expr.ty)
+                    self.operation(op, data.ty, &ty, &[], expr.ty, false)
                 } else {
                     self.field(f, &ty)
                 }
@@ -125,7 +137,14 @@ impl<'a> Generator<'a> {
                     .unwrap();
                 let r = self.operand(pool, &pool.nodes[*receiver]);
                 if let Some(op) = f.meta.intrinsic {
-                    return self.operation(op, pool.nodes[*receiver].ty, &r, &[], expr.ty);
+                    return self.operation(
+                        op,
+                        pool.nodes[*receiver].ty,
+                        &r,
+                        &[],
+                        expr.ty,
+                        self.array(&pool.nodes[*receiver]),
+                    );
                 }
                 let field = self.field(f, &r);
                 let parameters = &self.module.types[&self.module.symbols[*owner]].generics;
@@ -150,7 +169,7 @@ impl<'a> Generator<'a> {
             } => match target {
                 Target::Indirect => {
                     let callee = self.expr(pool, &pool.nodes[receiver.unwrap()]);
-                    let values = self.arguments(pool, &pool.nodes[*args], &[]);
+                    let values = self.arguments(pool, &pool.nodes[*args], &[], None);
                     suspend(format!("({callee})({values})"), *awaited)
                 }
                 Target::Case(index) => {
@@ -193,6 +212,7 @@ impl<'a> Generator<'a> {
                             &r,
                             &values,
                             expr.ty,
+                            base.is_some_and(|b| self.array(b)),
                         );
                     }
                     let prefix = if r.is_empty() {
@@ -203,7 +223,7 @@ impl<'a> Generator<'a> {
                     if f.meta.getter {
                         return format!("{prefix}{}", self.function_name(f));
                     }
-                    let params = self.arguments(pool, &pool.nodes[*args], &self.labels(f));
+                    let params = self.arguments(pool, &pool.nodes[*args], &self.labels(f), Some(f));
                     let params = self.isolated_arguments(f, params);
                     let call = suspend(
                         format!("{prefix}{}({params})", self.function_name(f)),
@@ -264,7 +284,7 @@ impl<'a> Generator<'a> {
                 }
                 Target::Copy(slots) => {
                     let base = self.expr(pool, &pool.nodes[receiver.unwrap()]);
-                    let args = self.arguments(pool, &pool.nodes[*args], &[]);
+                    let args = self.arguments(pool, &pool.nodes[*args], &[], None);
                     self.features
                         .copies
                         .entry(self.module.name(expr.ty).to_owned())

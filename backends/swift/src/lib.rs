@@ -4,6 +4,7 @@ mod expressions;
 mod isolation;
 mod names;
 mod operations;
+mod storage;
 mod support;
 mod witnesses;
 
@@ -57,6 +58,8 @@ impl Backend for Swift {
         }
         let mut generator = Generator {
             module,
+            borrows: storage::plan(module),
+            arrays: storage::Arrays::new(),
             aliases: BTreeMap::new(),
             callers: isolation::callers(module)?,
             overloaded_requirements: overloaded_requirements(module),
@@ -112,6 +115,8 @@ struct Features {
     helpers: BTreeSet<std::rc::Rc<FunctionId>>,
     copies: BTreeMap<String, BTreeSet<Vec<usize>>>,
     list_lookup: bool,
+    list_set: bool,
+    list_insert: bool,
     clamp: bool,
     optional: bool,
     async_switch: bool,
@@ -128,6 +133,8 @@ struct Generator<'a> {
     overloaded_requirements: BTreeSet<std::rc::Rc<FunctionId>>,
     forwards_isolation: bool,
     type_names: BTreeMap<Ty, std::rc::Rc<str>>,
+    borrows: storage::Borrows,
+    arrays: storage::Arrays,
     features: Features,
 }
 

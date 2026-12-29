@@ -344,7 +344,7 @@ impl<'a> Generator<'a> {
                 let labels = self.labels(self.module.function(id));
                 w.line_fmt(format_args!(
                     "super.init({})",
-                    self.arguments(&plan.pool, args, &labels)
+                    self.arguments(&plan.pool, args, &labels, None)
                 ));
             }
             self.block(&f.pool, &f.body, w);
@@ -363,13 +363,15 @@ impl<'a> Generator<'a> {
             if label != p.name.text {
                 write!(out, "{} ", escaped(&label)).unwrap();
             }
-            write!(
-                out,
-                "{}: {}",
-                escaped(&p.name.text),
-                self.parameter_type(&p.ty)
-            )
-            .unwrap();
+            write!(out, "{}: ", escaped(&p.name.text)).unwrap();
+            if let Some(mode) = self.borrows.get(&f.id).and_then(|sig| sig.get(&i)) {
+                if *mode == storage::Mode::Write {
+                    out.push_str("inout ");
+                }
+                out.push_str(&self.array_type(p.ty));
+            } else {
+                out.push_str(&self.parameter_type(&p.ty));
+            }
         }
         out
     }
@@ -461,7 +463,9 @@ impl<'a> Generator<'a> {
             w.close();
         }
         w.open(self.signature(f, false, false));
+        self.arrays = self.arrays_for(f);
         self.block(&f.pool, &f.body, w);
+        self.arrays.clear();
         self.forwards_isolation = false;
         w.close();
     }
@@ -622,6 +626,28 @@ impl<'a> Generator<'a> {
                     ty,
                     value,
                 } => {
+                    if let Some(&mode) = self.arrays.get(name) {
+                        let keyword = if mode == storage::Mode::Write {
+                            "var"
+                        } else {
+                            "let"
+                        };
+                        let init = match &pool.nodes[*value].node {
+                            Node::Call {
+                                receiver: Some(r), ..
+                            } => self.expr(pool, &pool.nodes[*r]),
+                            Node::Call { args, .. } => {
+                                format!("[{}]", self.arguments(pool, &pool.nodes[*args], &[], None))
+                            }
+                            _ => unreachable!(),
+                        };
+                        w.line(format!(
+                            "{keyword} {}: {} = {init}",
+                            escaped(&name.name(self.module)),
+                            self.array_type(*ty)
+                        ));
+                        continue;
+                    }
                     let keyword = if *mutable { "var" } else { "let" };
                     w.line_fmt(format_args!(
                         "{keyword} {}: {} = {}",
