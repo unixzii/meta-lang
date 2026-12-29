@@ -307,8 +307,8 @@ you can add it to `position`. The `else` branch handles absence.
 
 `sliceScalars(i, i + 1)` includes the first index and excludes the second.
 Meta counts Unicode scalars. `"é"` has one scalar and `"e\u{301}"` has
-two. The strings look alike but compare unequal and occupy different
-map keys. Use `utf8Count` for bytes. Repeated slicing can
+two. The strings look alike but compare unequal with `==`.
+Use `utf8Count` for bytes. Repeated slicing can
 be expensive on long input. This plotter is meant for short routes.
 
 Each call to `path.add(position)` stores the current coordinates. The next
@@ -486,11 +486,12 @@ The map uses one integer key per square. Row zero gets keys 0 through 4,
 row one gets 5 through 9, and so on. The bounds check keeps `(5, 0)` from
 sharing a key with `(0, 1)`. A missing map entry returns `null`, so the
 first read starts at zero. `Map<K, V>` has value semantics like `List<T>`.
-Entries iterate in insertion order. Replacing a value keeps its position.
+Iteration order is unspecified. Each backend uses its native key equality.
+For example, Swift treats `"é"` and `"e\u{301}"` as the same key, while
+JavaScript treats them as distinct keys.
 If the value type is optional, `containsKey` distinguishes a stored
-`null` from a missing entry. For portable map keys use strings, integers
-or booleans. Swift needs hashable keys, and JavaScript compares objects
-by reference.
+`null` from a missing entry. Swift needs hashable keys, and JavaScript
+compares objects by reference.
 
 `private` limits access to the class. The factory creates the map and
 passes it to `init`. Initialize fields in declaration order using defaults,

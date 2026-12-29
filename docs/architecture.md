@@ -214,10 +214,12 @@ An explicit `import Prelude` still works.
 `stdlib/` contains only Meta source. A build check rejects other non-hidden files.
 [Collections.meta](../stdlib/Collections.meta) defines `Iterator<T>`,
 `Iterable<T>`, `Collection<T>`, the concrete list iterator and the API of
-`List<T>` and `Map<K, V>`. Swift uses arrays and an index into the ordered
-entry list. JavaScript uses arrays and insertion-ordered maps with
-copy-on-write storage. An iterator retains the sequence at creation, and
-a copied iterator advances independently.
+`List<T>` and `Map<K, V>`. Both backends use native arrays and maps with
+copy-on-write storage. Map iteration order is unspecified and key equality
+follows the host. Swift stores typed entries in a dictionary keyed by
+`AnyHashable` because Meta does not constrain `K`. Both backends materialize
+a list for `entries` and map iteration. An iterator retains the sequence at
+creation, and a copied iterator advances independently.
 [Geometry.meta](../stdlib/Geometry.meta) demonstrates target-specific type
 representation and shared algorithms. No generated host source is checked in.
 

@@ -46,51 +46,36 @@ public struct Map<K, V>: Collection {
     public typealias Cursor = ListIterator<MapEntry<K, V>>
     public typealias Collection_T = MapEntry<K, V>
     public typealias Iterable_T = MapEntry<K, V>
-    private var offsets: [AnyHashable: Int32] = [:]
-    public private(set) var entries = List<MapEntry<K, V>>([])
+    // Meta leaves K unconstrained. Keep the typed key for iteration.
+    private var items: [AnyHashable: MapEntry<K, V>] = [:]
 
-    // Meta compares Unicode scalar sequences exactly, which UTF-8 preserves.
     private func indexKey(_ key: K) -> AnyHashable {
-        if let text = key as? String { return AnyHashable(Array(text.utf8)) }
         guard let hashable = key as? AnyHashable else { preconditionFailure("InvalidMapKey") }
         return hashable
     }
 
-    public var size: Int32 { entries.size }
-    public var isEmpty: Bool { entries.isEmpty }
+    public var size: Int32 { Int32(items.count) }
+    public var isEmpty: Bool { items.isEmpty }
+    public var entries: List<MapEntry<K, V>> { List(Array(items.values)) }
 
-    public func containsKey(_ key: K) -> Bool { offsets[indexKey(key)] != nil }
+    public func containsKey(_ key: K) -> Bool { items[indexKey(key)] != nil }
 
     public func get(_ key: K) -> V? {
-        guard let i = offsets[indexKey(key)] else { return nil }
-        return __metaLift(entries.get(i).value)
+        guard let entry = items[indexKey(key)] else { return nil }
+        return __metaLift(entry.value)
     }
 
     public func iterator() -> Cursor { entries.iterator() }
 
     public mutating func set(_ key: K, _ value: V) {
-        let hash = indexKey(key)
-        let entry = MapEntry(key: key, value: value)
-        if let i = offsets[hash] {
-            entries.set(i, entry)
-        } else {
-            offsets[hash] = size
-            entries.add(entry)
-        }
+        items[indexKey(key)] = MapEntry(key: key, value: value)
     }
 
     public mutating func put(_ key: K, _ value: V) { set(key, value) }
 
-    public mutating func remove(_ key: K) {
-        guard let i = offsets.removeValue(forKey: indexKey(key)) else { return }
-        entries.removeAt(i)
-        for j in i..<size { offsets[indexKey(entries.get(j).key)] = j }
-    }
+    public mutating func remove(_ key: K) { items.removeValue(forKey: indexKey(key)) }
 
-    public mutating func clear() {
-        offsets.removeAll()
-        entries.clear()
-    }
+    public mutating func clear() { items.removeAll() }
 }
 
 public func listOf<T>(_ values: T...) -> List<T> { List(values) }

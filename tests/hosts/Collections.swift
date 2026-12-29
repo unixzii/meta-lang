@@ -15,6 +15,17 @@ list.clear()
 precondition(list.isEmpty && firstOr(list, 9) == 9)
 precondition(cursor.next() == 7 && cursor.next() == 2 && !cursor.hasNext())
 
+func checkEntries(_ cursor: ListIterator<MapEntry<String, Int32?>>, _ expected: [String: Int32?]) {
+    var iterator = cursor
+    var remaining = expected
+    while iterator.hasNext() {
+        let entry = iterator.next()
+        let value = remaining.removeValue(forKey: entry.key)
+        precondition(value == .some(entry.value))
+    }
+    precondition(remaining.isEmpty)
+}
+
 var map: Map<String, Int32?> = mapOf()
 map.put("a", nil)
 map.put("b", 2)
@@ -29,17 +40,14 @@ let before = map.entries
 map.remove("a")
 map.set("b", 4)
 map.put("a", 5)
-precondition(map.entries.get(0).key == "b")
-precondition(map.entries.get(2).key == "a")
-precondition(before.get(0).key == "a")
-precondition(before.get(1).value == 2)
-precondition(map.get("b") == 4)
-var iterator = map.iterator()
+precondition(map.size == 3 && map.get("a") == 5 && map.get("b") == 4)
+checkEntries(before.iterator(), ["a": nil, "b": 2, "c": 3])
+let iterator = map.iterator()
 map.clear()
-precondition(iterator.hasNext() && iterator.next().value == 4)
-precondition(map.isEmpty && before.size == 3)
+checkEntries(iterator, ["a": 5, "b": 4, "c": 3])
+precondition(map.isEmpty)
 
 precondition(nested())
 precondition(listProbe() == 32)
-precondition(mapProbe().utf8.elementsEqual("\u{e9}e\u{301}last".utf8))
-print("collections", listProbe(), mapProbe().utf8.count)
+precondition(mapProbe() == 9)
+print("collections", listProbe(), mapProbe())

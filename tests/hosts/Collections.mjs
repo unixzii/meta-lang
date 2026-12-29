@@ -23,6 +23,16 @@ assert.equal(cursor.hasNext(), false);
 assert.throws(() => cursor.next(), /IndexOutOfBounds/);
 assert.throws(() => list.get(0), /IndexOutOfBounds/);
 
+function checkEntries(iterator, expected) {
+  const remaining = new Map(Object.entries(expected));
+  while (iterator.hasNext()) {
+    const { key, value } = iterator.next();
+    assert.equal(remaining.get(key), value);
+    assert.equal(remaining.delete(key), true);
+  }
+  assert.equal(remaining.size, 0);
+}
+
 const map = mapOf();
 map.put("a", null);
 map.put("b", 2);
@@ -37,18 +47,16 @@ const before = map.entries;
 map.remove("a");
 map.set("b", 4);
 map.put("a", 5);
-assert.equal(map.entries.get(0).key, "b");
-assert.equal(map.entries.get(2).key, "a");
-assert.equal(before.get(0).key, "a");
-assert.equal(before.get(1).value, 2);
+assert.equal(map.size, 3);
+assert.equal(map.get("a"), 5);
 assert.equal(map.get("b"), 4);
+checkEntries(before.iterator(), { a: null, b: 2, c: 3 });
 const iterator = map.iterator();
 map.clear();
-assert.equal(iterator.hasNext() && iterator.next().value, 4);
+checkEntries(iterator, { a: 5, b: 4, c: 3 });
 assert.equal(map.isEmpty, true);
-assert.equal(before.size, 3);
 
 assert.equal(nested(), true);
 assert.equal(listProbe(), 32);
-assert.equal(mapProbe(), "\u{e9}e\u{301}last");
-console.log("collections", listProbe(), new TextEncoder().encode(mapProbe()).length);
+assert.equal(mapProbe(), 9);
+console.log("collections", listProbe(), mapProbe());
