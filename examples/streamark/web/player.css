@@ -32,7 +32,9 @@
     line-height: 1.7;
     tab-size: 4;
   }
-  textarea { width: 100%; resize: none; border: none; background: #171717; color: white; outline-offset: -3px; }
+  textarea { width: 100%; resize: none; border: none; background: #171717; color: white; }
+  textarea:focus { outline: none; }
+  .input:has(textarea:focus) .bar { border-bottom-color: #888; }
   #stream > span { display: block; }
   #stream.live > span:last-child::after { content: ""; display: inline-block; width: .55em; height: 1.1em; vertical-align: -.16em; background: white; }
   #log div { display: grid; grid-template-columns: 5em 9em 1fr; }
