@@ -644,25 +644,69 @@ button {
    03 LIVE DEMO
    ========================================================================== */
 
+.demo-runway {
+  position: relative;
+  height: calc(200svh - 49px);
+  scroll-margin-top: 49px;
+}
+
+#streamark {
+  position: absolute;
+  top: 100svh;
+  scroll-margin-top: 49px;
+}
+
 .demo {
+  position: sticky;
+  top: 49px;
   display: grid;
   grid-template-rows: 48px minmax(0, 1fr);
-  height: max(460px, calc(100svh - 49px));
-  scroll-margin-top: 49px;
+  height: calc(100svh - 49px);
   border-bottom: 1px solid var(--ink);
 }
 
-.demo .pane-filename {
-  min-height: 44px;
-  font-weight: 400;
-}
-
+.demo-options,
+.demo-option,
+.demo-jump,
 .demo-controls {
   display: flex;
   align-items: center;
   height: 100%;
+}
+
+.demo-options {
+  margin-right: auto;
+  margin-left: 12px;
+  gap: 18px;
+}
+
+.demo-option {
+  color: var(--ink-muted);
+  border-bottom: 2px solid transparent;
+}
+
+.demo-option:has([aria-current]), .demo-option:hover {
+  color: var(--ink);
+  border-color: currentColor;
+}
+
+.demo-jump {
+  gap: 8px;
+  padding-left: 6px;
+  font-weight: 500;
+}
+
+.demo-option .topbar-link {
+  height: 100%;
+  padding: 0 6px;
+  color: inherit;
+}
+
+.demo-controls {
   gap: 24px;
 }
+
+.demo-controls[hidden] { display: none; }
 
 .demo-controls button {
   display: inline-flex;
@@ -672,6 +716,7 @@ button {
   font: inherit;
   letter-spacing: inherit;
   font-weight: 500;
+  text-transform: uppercase;
 }
 
 .demo-controls button:hover {
@@ -686,10 +731,29 @@ button {
   stroke-linejoin: miter;
 }
 
-#demo-playback:not(.is-paused) #demo-play-icon,
-#demo-playback.is-paused #demo-pause-icon {
+.demo-controls button:not(.is-paused) use[href="#play-icon"],
+.demo-controls button.is-paused use[href="#pause-icon"] {
   display: none;
 }
+
+.demo-layers {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  overflow: hidden;
+}
+
+.demo-layers > * { grid-area: 1 / 1; }
+
+#stream-stage {
+  --mono: 11px/1.5 var(--font-mono);
+  --gutter: clamp(16px, 2.2vw, 36px);
+  clip-path: inset(100% 0 0);
+}
+
+#stream-stage .bar b { display: none; }
+
+/* Let a wheel gesture move through the showcase. Pause to inspect past text. */
+#stream-stage:has(.live) :is(article, #stream, #log) { overflow: hidden; }
 
 #demo-stage {
   width: 100%;
@@ -930,30 +994,33 @@ button {
   .topbar-grid {
     gap: 12px;
   }
-
-  .demo {
-    min-height: 510px;
-  }
 }
 
-@media (max-width: 420px) {
+@media (max-width: 760px) {
+  .demo { grid-template-rows: 84px minmax(0, 1fr); }
+
   .demo .pane-header {
-    padding-right: 6px;
-  }
-
-  .demo .pane-header,
-  .demo .pane-title-group {
-    gap: 6px;
-  }
-
-  .demo .pane-filename {
-    letter-spacing: normal;
-  }
-
-  .demo-controls {
+    display: grid;
+    grid-template: 44px 1fr / 1fr auto;
     gap: 0;
   }
 
+  .demo-options {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    margin: 0;
+    gap: 0;
+    justify-content: space-between;
+  }
+
+  .demo-jump { padding-left: 0; gap: 5px; }
+  .demo-controls { gap: 12px; }
+}
+
+@media (max-width: 420px) {
+  .demo .pane-title-group { gap: 6px; }
+  .demo-options { letter-spacing: 0; }
+  .demo-controls { gap: 0; }
   .demo-controls button {
     justify-content: center;
     width: clamp(28px, 10vw, 42px);

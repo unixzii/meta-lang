@@ -1,0 +1,174 @@
+import Collections
+import "Inline.meta"
+
+enum LineMode { case prefix, prose, info, fence, verbatim }
+
+func digit(c: String) -> Bool {
+    return c >= "0" && c <= "9"
+}
+
+// Paragraphs and quotes stay open until the next line determines whether
+// they continue. Fenced code bypasses the inline scanner.
+export class StreamParser {
+    private var sink: InlineWriter? = null
+    private var mode: LineMode = .prefix
+    private var prefix: String = ""
+    private var continuation: BlockKind? = null
+    private var afterCR: Bool = false
+    private var finished: Bool = false
+
+    init() {}
+
+    private func writer() -> InlineWriter {
+        if let existing = this.sink { return existing }
+        let created = InlineWriter(mutableListOf<Patch>())
+        this.sink = created
+        return created
+    }
+
+    func feed(chunk: String) -> List<Patch> {
+        if this.finished { return listOf<Patch>() }
+        for scalar in chunk {
+            let c = scalar.string
+            if c == "\r" || c == "\n" {
+                if c != "\n" || !this.afterCR { this.lineEnd(true) }
+            } else {
+                this.consume(c)
+            }
+            this.afterCR = c == "\r"
+        }
+        return this.writer().drain()
+    }
+
+    func finish() -> List<Patch> {
+        if !this.finished {
+            this.finished = true
+            this.lineEnd(false)
+            this.closeProse()
+            if this.mode == .fence { this.writer().end() }
+        }
+        return this.writer().drain()
+    }
+
+    private func closeProse() {
+        if this.continuation != null {
+            this.writer().end()
+            this.continuation = null
+        }
+    }
+
+    private func start(kind: BlockKind) {
+        this.closeProse()
+        this.writer().begin(kind)
+        this.prefix = ""
+        this.mode = .prose
+    }
+
+    private func prose(kind: BlockKind) {
+        this.mode = .prose
+        if let current = this.continuation {
+            if current == kind {
+                this.writer().softBreak()
+                return
+            }
+            this.closeProse()
+        }
+        this.writer().begin(kind)
+        this.continuation = kind
+    }
+
+    private func fallback() {
+        this.prose(.paragraph)
+        for scalar in this.prefix { this.writer().write(scalar.string) }
+        this.prefix = ""
+    }
+
+    private func marker(c: String) {
+        let p = this.prefix
+        if p.isEmpty {
+            if "#>-+*`".contains(c) || digit(c) {
+                this.prefix = c
+                return
+            }
+        } else if p == ">" {
+            this.prefix = ""
+            this.prose(.quote)
+            if c != " " { this.writer().write(c) }
+            return
+        } else if c == " " {
+            if p.startsWith("#") {
+                this.start(.heading(p.scalarCount))
+                return
+            }
+            if p == "-" || p == "*" || p == "+" || p.endsWith(".") {
+                this.start(.listItem(p))
+                return
+            }
+        } else if p.startsWith("`") && c == "`" {
+            if p == "``" {
+                this.closeProse()
+                this.mode = .info
+                this.prefix = ""
+            } else { this.prefix += c }
+            return
+        } else if (p.startsWith("#") && c == "#" && p.scalarCount < 6)
+            || (p.startsWith("-") && c == "-" && p.scalarCount < 3)
+            || (digit(p[p.startIndex].string) && !p.endsWith(".") &&
+                (c == "." || (digit(c) && p.scalarCount < 9))) {
+            this.prefix += c
+            return
+        }
+        this.fallback()
+        this.writer().write(c)
+    }
+
+    private func consume(c: String) {
+        switch this.mode {
+            case .prefix: this.marker(c)
+            case .prose: this.writer().write(c)
+            case .info:
+                if this.prefix.utf8Count < 64 { this.prefix += c }
+            case .fence:
+                if c == "`" && this.prefix != "```" {
+                    this.prefix += c
+                } else {
+                    this.mode = .verbatim
+                    this.writer().literal(this.prefix + c)
+                    this.prefix = ""
+                }
+            case .verbatim: this.writer().literal(c)
+        }
+    }
+
+    private func lineEnd(newline: Bool) {
+        switch this.mode {
+            case .prefix:
+                if this.prefix.isEmpty { this.closeProse() }
+                else if this.prefix == "---" {
+                    this.start(.divider)
+                    this.writer().end()
+                } else if this.prefix == ">" {
+                    this.prose(.quote)
+                } else { this.fallback() }
+                this.mode = .prefix
+            case .prose:
+                if this.continuation == null { this.writer().end() }
+                this.mode = .prefix
+            case .info:
+                this.writer().begin(.code(this.prefix))
+                this.mode = .fence
+            case .fence:
+                if this.prefix == "```" {
+                    this.writer().end()
+                    this.mode = .prefix
+                } else {
+                    this.writer().literal(this.prefix)
+                    if newline { this.writer().literal("\n") }
+                }
+            case .verbatim:
+                if newline { this.writer().literal("\n") }
+                this.mode = .fence
+        }
+        this.prefix = ""
+    }
+}

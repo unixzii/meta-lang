@@ -1,0 +1,211 @@
+import Collections
+
+export enum BlockKind {
+    case paragraph
+    case heading(Int32)
+    case code(String)
+    case quote
+    case listItem(String)
+    case divider
+}
+
+export enum Target {
+    case none
+    case link(String)
+    case image(String)
+}
+
+export data class TextRun {
+    let text: String
+    let bold: Bool
+    let italic: Bool
+    let strike: Bool
+    let code: Bool
+    let target: Target
+}
+
+export enum Patch {
+    case beginBlock(BlockKind)
+    case appendText(TextRun)
+    case replaceTail(count: Int32, run: TextRun)
+    case endBlock
+}
+
+enum LinkPhase { case idle, label, bracket, url }
+
+// A run is the unit of rollback, independent of UTF-16 or Swift String indices.
+class InlineWriter {
+    private let output: MutableList<Patch>
+    private var buffer: String = ""
+    private var buffered: Int32 = 0
+    private var pending: String = ""
+    private var bold: Bool = false
+    private var italic: Bool = false
+    private var strike: Bool = false
+    private var code: Bool = false
+
+    private var phase: LinkPhase = .idle
+    private var image: Bool = false
+    private var label: String = ""
+    private var url: String = ""
+    private var length: Int32 = 0
+    private var previewRuns: Int32 = 0
+
+    init(output: MutableList<Patch>) {
+        this.output = output
+    }
+
+    func begin(kind: BlockKind) {
+        this.output.add(.beginBlock(kind))
+    }
+
+    private func run(text: String, target: Target) -> TextRun {
+        return TextRun(text, this.bold, this.italic, this.strike, this.code, target)
+    }
+
+    private func flush() {
+        if this.buffer.isEmpty { return }
+        this.output.add(.appendText(this.run(this.buffer, .none)))
+        if this.phase == .label { this.previewRuns += 1 }
+        this.buffer = ""
+        this.buffered = 0
+    }
+
+    func drain() -> List<Patch> {
+        this.flush()
+        let batch = this.output.toList()
+        this.output.clear()
+        return batch
+    }
+
+    func literal(text: String) {
+        this.buffer += text
+        this.buffered += 1
+        if this.buffered >= 256 { this.flush() }
+    }
+
+    // Replace only the plain label shown while waiting for the destination.
+    // Incomplete links revert to their exact source spelling.
+    private func resolve(valid: Bool) {
+        this.flush()
+        var content = this.label
+        var target: Target = .none
+        if valid {
+            if this.image { target = .image(this.url) }
+            else { target = .link(this.url) }
+        } else {
+            content = "[" + content
+            if this.image { content = "!" + content }
+            if this.phase == .bracket { content += "]" }
+            if this.phase == .url { content += "](" + this.url }
+        }
+        let run = this.run(content, target)
+        if this.previewRuns == 0 { this.output.add(.appendText(run)) }
+        else { this.output.add(.replaceTail(count: this.previewRuns, run: run)) }
+        this.phase = .idle
+        this.previewRuns = 0
+        this.length = 0
+        this.label = ""
+        this.url = ""
+    }
+
+    private func linkChar(c: String) -> Bool {
+        switch this.phase {
+            case .idle: return false
+            case .label:
+                if c == "]" {
+                    this.flush()
+                    this.phase = .bracket
+                    return true
+                }
+                if this.length < 512 && c != "[" {
+                    this.label += c
+                    this.length += 1
+                    this.literal(c)
+                    return true
+                }
+            case .bracket:
+                if c == "(" {
+                    this.phase = .url
+                    this.length = 0
+                    return true
+                }
+            case .url:
+                if c == ")" && !this.url.isEmpty && (this.image || !this.label.isEmpty) {
+                    this.resolve(true)
+                    return true
+                }
+                if this.length < 2048 && c > " " && c != "(" && c != ")" {
+                    this.url += c
+                    this.length += 1
+                    return true
+                }
+        }
+        this.resolve(false)
+        return false
+    }
+
+    private func settleMarker() {
+        if this.pending.isEmpty { return }
+        if this.pending == "*" {
+            this.flush()
+            this.italic = !this.italic
+        } else {
+            this.literal(this.pending)
+        }
+        this.pending = ""
+    }
+
+    func write(c: String) {
+        if this.linkChar(c) { return }
+        if this.pending == "\\" {
+            this.pending = ""
+            if "\\*~`![]".contains(c) {
+                this.literal(c)
+                return
+            }
+            this.literal("\\")
+        }
+        if this.pending == c && (c == "*" || c == "~") {
+            this.flush()
+            if c == "*" { this.bold = !this.bold }
+            else { this.strike = !this.strike }
+            this.pending = ""
+            return
+        }
+        if !this.code && c == "[" {
+            this.image = this.pending == "!"
+            if this.image { this.pending = "" }
+            this.settleMarker()
+            this.flush()
+            this.phase = .label
+            return
+        }
+        this.settleMarker()
+        if c == "`" {
+            this.flush()
+            this.code = !this.code
+        } else if !this.code && (c == "*" || c == "~" || c == "!" || c == "\\") {
+            this.pending = c
+        } else {
+            this.literal(c)
+        }
+    }
+
+    func softBreak() {
+        if this.phase != .idle { this.resolve(false) }
+        this.settleMarker()
+        this.literal(" ")
+    }
+
+    func end() {
+        if this.phase != .idle { this.resolve(false) }
+        this.settleMarker()
+        this.flush()
+        this.bold = false
+        this.italic = false
+        this.strike = false
+        this.code = false
+        this.output.add(.endBlock)
+    }
+}
