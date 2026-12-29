@@ -14,6 +14,7 @@ const CASES: &[(&str, &str)] = &[
     ("Operators", "operators 42 30 12342"),
     ("Cells", "cells 42 9"),
     ("Interfaces", "interfaces 995"),
+    ("Values", "values 5 7"),
     ("Collections", "collections 32 9"),
     ("JSONDocument", "json 2"),
     ("Geometry", "geometry -60"),

@@ -14,7 +14,7 @@ fn collection_names_have_no_special_meaning() {
 }
 
 #[test]
-fn generic_interface_inheritance_and_implicit_upcasts() {
+fn generic_interface_inheritance_and_bounds() {
     check(
         r#"
         interface Source<T> { func read() -> T }
@@ -25,12 +25,11 @@ fn generic_interface_inheritance_and_implicit_upcasts() {
             func read() -> Item { return this.value }
             func write(value: Item) { this.value = value }
         }
-        func read<T>(s: Source<T>) -> T { return s.read() }
+        func read<T, S: Source<T>>(s: S) -> T { return s.read() }
         func use() -> Int32 {
-            let box: Cell<Int32> = Box(1)
-            let source: Source<Int32> = box
+            let box = Box(1)
             box.write(42)
-            return read(source)
+            return read(box)
         }
     "#,
     )
@@ -47,19 +46,19 @@ fn rejects_invalid_requirements_and_substitutions() {
             "does not satisfy",
         ),
         (
-            "interface A<T> {} interface B<T>: A<T> {} func f(v: B<Int32>) -> A<Bool> { return v }",
-            "expected A<Bool>",
+            "interface A<T> {} interface B<T>: A<T> {} func g<U: A<Bool>>(v: U) {} func f<V: B<Int32>>(v: V) { g(v) }",
+            "does not satisfy U: A<Bool>",
         ),
         (
             "interface A { var x: Bool } class B: A { let x: Bool = true }",
             "does not satisfy",
         ),
         (
-            "interface A { func read() } interface B: A { func write() } func f(x: A) { x.write() }",
+            "interface A { func read() } interface B: A { func write() } func f<T: A>(x: T) { x.write() }",
             "unknown method",
         ),
         (
-            "interface A {} func f() -> A { return A() }",
+            "interface A {} func f() { let a = A() }",
             "cannot construct",
         ),
     ] {
@@ -74,14 +73,15 @@ fn explicit_indexing_and_conventional_iteration_use_ordinary_methods() {
         r#"
         interface Cursor<T> {
             func hasNext() -> Bool
-            func next() -> T
+            mutating func next() -> T
         }
         interface Shelf<T> {
-            func iterator() -> Cursor<T>
+            type Iter: Cursor<T>
+            func iterator() -> Iter
             @operator("[]") func get(slot: String) -> T
             @operator("[]=") func set(slot: String, item: T)
         }
-        func rotate<T>(items: Shelf<T>) {
+        func rotate<T, S: Shelf<T>>(items: S) {
             for item in items { items["a"] = items["b"] }
         }
     "#,
@@ -118,8 +118,8 @@ fn distinct_generic_arguments_cannot_be_conflated() {
         r#"
         interface Reader<K, V> { @operator("[]") func get(key: K) -> V }
         interface Item<V, K>: Reader<K, V> {}
-        func read<K, V>(access: Reader<K, V>, key: K) -> V { return access[key] }
-        func use(item: Item<Int32, String>) { let n = read(item, "count"); let result = n + 1 }
+        func read<K, V, R: Reader<K, V>>(access: R, key: K) -> V { return access[key] }
+        func use<I: Item<Int32, String>>(item: I) { let n = read(item, "count"); let result = n + 1 }
     "#,
     )
     .unwrap();

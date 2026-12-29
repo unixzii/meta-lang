@@ -43,6 +43,12 @@ node is read-only. The root can be a scalar, including null.
 | `for item in node` | Visit array elements in order. Other kinds give an empty iteration. |
 | `for member in node.members()` | Visit object fields as `member.key` and `member.value` in unspecified order. Other kinds give an empty iteration. |
 
+The loops use the concrete `JSONIterator<JSONValue>` and
+`JSONIterator<JSONMember>` cursors. To advance a cursor manually, bind
+it with `var` and call `next()` only while `hasNext()` is true.
+Copying a cursor preserves its current position. The copies then advance
+independently.
+
 A missing key, an out-of-bounds index or a mismatched container produces
 a node of kind `.missing`. Further subscripts keep returning missing nodes.
 Check `kind` to distinguish these from explicit JSON nulls. Scalar properties

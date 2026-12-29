@@ -17,6 +17,15 @@ impl Generator<'_> {
             TyKind::I32 | TyKind::U8 | TyKind::F32 | TyKind::F64 => "number".into(),
             TyKind::Text => "string".into(),
             TyKind::Param(n) => n.to_owned(),
+            TyKind::Projection(base, name) => {
+                let receiver = if matches!(self.module.kind(base), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Interface)
+                {
+                    "this".to_owned()
+                } else {
+                    self.ts(&base)
+                };
+                format!("{receiver}[typeof __meta_{name}]")
+            }
             TyKind::Named(n, args) => {
                 let params = args.iter().map(|ty| self.ts(ty)).collect::<Vec<_>>();
                 format!("{}{}", self.type_name(n), generic_list(&params))
@@ -38,54 +47,109 @@ impl Generator<'_> {
         }
     }
 
-    fn ts_params(&mut self, f: &Function) -> String {
+    fn ts_generics(&mut self, f: &Function, subst: &Substitution) -> String {
+        generic_list(
+            &f.generics
+                .iter()
+                .map(|n| match f.bounds.get(n) {
+                    Some(bound) => format!(
+                        "{n} extends {}",
+                        self.ts(&self.module.tcx.substitute(*bound, subst))
+                    ),
+                    None => n.clone(),
+                })
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn ts_params(&mut self, f: &Function, subst: &Substitution) -> String {
         f.params
             .iter()
-            .map(|p| format!("{}: {}", local(&p.name.text), self.ts(&p.ty)))
+            .map(|p| {
+                let ty = self.ts(&self.module.tcx.substitute(p.ty, subst));
+                let ty = if p.inout {
+                    format!("__metaInout<{ty}>")
+                } else {
+                    ty
+                };
+                format!("{}: {ty}", local(&p.name.text))
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }
 
-    // A derived TypeScript interface replaces a property with its own
-    // declaration. Repeat inherited signatures when the method is overloaded.
-    fn inherited_overloads(&mut self, data: &Nominal, w: &mut Writer) {
+    fn ts_method(&mut self, f: &Function, subst: &Substitution, w: &mut Writer) {
+        let name = if f.overrides {
+            self.method(f)
+        } else {
+            self.dispatch.name(f).to_owned()
+        };
+        let result = self.module.tcx.substitute(f.result, subst);
+        w.line(format!(
+            "{}{name}{}({}): {};",
+            access(&f.meta),
+            self.ts_generics(f, subst),
+            self.ts_params(f, subst),
+            self.return_type(result, f.is_async)
+        ));
+    }
+
+    fn ts_properties(&mut self, data: &Nominal, subst: &Substitution, w: &mut Writer) {
+        for (key, item) in &data.associated {
+            let ty = if data.kind == Kind::Interface {
+                item.bound
+            } else {
+                Some(item.ty)
+            };
+            let value = ty
+                .map(|t| self.ts(&self.module.tcx.substitute(t, subst)))
+                .unwrap_or_else(|| "unknown".into());
+            w.line(format!("readonly [__meta_{key}]: {value};"));
+        }
+        for field in data.fields.iter().filter(|f| f.meta.exported) {
+            let readonly = if field.mutable { "" } else { "readonly " };
+            w.line(format!(
+                "{}{readonly}{}: {};",
+                access(&field.meta),
+                field.name.text,
+                self.ts(&self.module.tcx.substitute(field.ty, subst))
+            ));
+        }
+    }
+
+    // TypeScript allows a polymorphic 'this' only inside the body, never
+    // in an extends clause. Expand parents with dependent type arguments.
+    fn projected(&self, ty: Ty) -> bool {
+        matches!(self.module.kind(ty), TyKind::Projection(..))
+            || self.module.args(ty).iter().any(|&arg| self.projected(arg))
+    }
+
+    fn inherited_members(&mut self, data: &Nominal, expand: bool, w: &mut Writer) {
+        let views = self.module.interfaces(&data.ty);
+        // A derived overload replaces the entire inherited property in TS.
+        // Repeat all shared signatures when retaining the extends clause.
         let mut names = BTreeSet::new();
         let mut shared = BTreeSet::new();
-        let views = self.module.interfaces(&data.ty);
-        for view in std::iter::once(&data.ty).chain(&views) {
-            let parent = &self.module.types[self.module.name(*view)];
-            for method in parent.methods.values() {
-                let name = self.dispatch.name(method).to_owned();
-                if !names.insert(name.clone()) {
-                    shared.insert(name);
+        if !expand {
+            for view in std::iter::once(&data.ty).chain(&views) {
+                let parent = &self.module.types[self.module.name(*view)];
+                for method in parent.methods.values() {
+                    let name = self.dispatch.name(method).to_owned();
+                    if !names.insert(name.clone()) {
+                        shared.insert(name);
+                    }
                 }
             }
         }
         for view in views {
             let parent = &self.module.types[self.module.name(view)];
-            let subst = parent
-                .type_params
-                .iter()
-                .copied()
-                .zip(self.module.args(view).iter().copied())
-                .collect();
+            let subst = self.module.member_subst(view, data.ty);
+            if expand {
+                self.ts_properties(parent, &subst, w);
+            }
             for f in parent.methods.values() {
-                let name = self.dispatch.name(f).to_owned();
-                if shared.contains(&name) {
-                    let params = f
-                        .params
-                        .iter()
-                        .map(|p| {
-                            let ty = self.module.tcx.substitute(p.ty, &subst);
-                            format!("{}: {}", local(&p.name.text), self.ts(&ty))
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let result = self.module.tcx.substitute(f.result, &subst);
-                    w.line(format!(
-                        "{name}({params}): {};",
-                        self.return_type(result, f.is_async)
-                    ));
+                if expand || shared.contains(self.dispatch.name(f)) {
+                    self.ts_method(f, &subst, w);
                 }
             }
         }
@@ -128,6 +192,24 @@ impl Generator<'_> {
 
     pub fn declarations(&mut self) -> String {
         let mut w = Writer::new(2);
+        let empty = Substitution::new();
+        if self
+            .module
+            .functions()
+            .any(|f| f.meta.exported && f.params.iter().any(|p| p.inout))
+        {
+            w.line("type __metaInout<T> = { value: T };");
+        }
+        let names = self
+            .module
+            .types
+            .values()
+            .filter(|d| d.meta.exported)
+            .flat_map(|d| d.associated.keys())
+            .collect::<BTreeSet<_>>();
+        for name in names {
+            w.line(format!("declare const __meta_{name}: unique symbol;"));
+        }
         for data in self.module.types.values().filter(|d| d.meta.exported) {
             let name = &data.name.text;
             if data.kind == Kind::Enum {
@@ -143,7 +225,8 @@ impl Generator<'_> {
                 .map(|b| format!(" extends {}", self.type_name(b)))
                 .unwrap_or_default();
             let mut header = format!("export {kind} {name}{}{base}", generic_list(&data.generics));
-            if !data.interfaces.is_empty() {
+            let expand = interface && data.interfaces.iter().any(|&t| self.projected(t));
+            if !expand && !data.interfaces.is_empty() {
                 header.push_str(if interface {
                     " extends "
                 } else {
@@ -167,7 +250,7 @@ impl Generator<'_> {
                     .iter()
                     .filter(|f| f.meta.exported)
                 {
-                    let params = self.ts_params(init);
+                    let params = self.ts_params(init, &empty);
                     if let Some(entry) = &init.meta.js_name {
                         let generic = generic_list(&data.generics);
                         w.line(format!(
@@ -196,34 +279,16 @@ impl Generator<'_> {
                 };
                 w.line(format!("{access}constructor({params});"));
             }
-            for field in data.fields.iter().filter(|f| f.meta.exported) {
-                let readonly = if field.mutable { "" } else { "readonly " };
-                w.line(format!(
-                    "{}{readonly}{}: {};",
-                    access(&field.meta),
-                    field.name.text,
-                    self.ts(&field.ty)
-                ));
-            }
+            self.ts_properties(data, &empty, &mut w);
             for f in data
                 .methods
                 .values()
                 .filter(|f| f.meta.exported && !f.is_init())
             {
-                w.line(format!(
-                    "{}{}({}): {};",
-                    access(&f.meta),
-                    if f.overrides {
-                        self.method(f)
-                    } else {
-                        self.dispatch.name(f).to_owned()
-                    },
-                    self.ts_params(f),
-                    self.return_type(f.result, f.is_async)
-                ));
+                self.ts_method(f, &empty, &mut w);
             }
             if interface && !data.interfaces.is_empty() {
-                self.inherited_overloads(data, &mut w);
+                self.inherited_members(data, expand, &mut w);
             }
             w.close();
             w.blank();
@@ -232,16 +297,8 @@ impl Generator<'_> {
             w.line(format!(
                 "export function {}{}({}): {};",
                 self.dispatch.name(f).to_owned(),
-                generic_list(
-                    &f.generics
-                        .iter()
-                        .map(|n| match f.bounds.get(n) {
-                            Some(bound) => format!("{n} extends {}", self.ts(bound)),
-                            None => n.clone(),
-                        })
-                        .collect::<Vec<_>>()
-                ),
-                self.ts_params(f),
+                self.ts_generics(f, &empty),
+                self.ts_params(f, &empty),
                 self.return_type(f.result, f.is_async)
             ));
         }

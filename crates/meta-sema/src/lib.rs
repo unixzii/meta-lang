@@ -20,9 +20,14 @@ pub fn analyze(syntax: ast::Module, target: &str) -> Result<Module> {
 
 fn reference(ty: &Ty, module: &Module) -> bool {
     match module.kind(*ty) {
-        TyKind::Named(n, _) => matches!(module.types[n].kind, Kind::Class | Kind::Interface),
+        TyKind::Named(n, _) => module.types[n].kind == Kind::Class,
         _ => false,
     }
+}
+
+fn satisfies(module: &Module, actual: Ty, expected: Ty) -> bool {
+    let view = module.bound(actual);
+    view == expected || module.interfaces(&actual).contains(&expected)
 }
 
 fn assignable(from: &Ty, to: &Ty, module: &Module) -> bool {
@@ -34,7 +39,7 @@ fn assignable(from: &Ty, to: &Ty, module: &Module) -> bool {
     }
     match (module.kind(*from), module.kind(*to)) {
         (TyKind::Named(name, _), TyKind::Named(base, _)) => {
-            module.types[name].base.as_deref() == Some(base) || module.interfaces(from).contains(to)
+            module.types[name].base.as_deref() == Some(base)
         }
         _ => false,
     }

@@ -1,7 +1,7 @@
 //! Static dispatch shared by functions, methods, initializers and operators.
 //! Only the winning declaration and its typed arguments reach the IR.
 use super::*;
-use crate::calls::{infer, substitute_receiver};
+use crate::calls::infer;
 use meta_syntax::ast::Argument;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,7 +77,7 @@ impl Candidate<'_> {
 
 impl Checker<'_> {
     pub(super) fn has_operator(&self, ty: Ty, op: Operator) -> bool {
-        matches!(self.module.kind(*self.bound(&ty)), TyKind::Named(n, _) if self.module.types[n].operators.contains_key(&op))
+        matches!(self.module.kind(self.module.bound(ty)), TyKind::Named(n, _) if self.module.types[n].operators.contains_key(&op))
     }
 
     pub(super) fn operator_call(
@@ -88,7 +88,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<Expr> {
         debug_assert_eq!(op.arity(), ids.len());
-        let ty = *self.bound(&receiver.ty);
+        let ty = self.module.bound(receiver.ty);
         let missing = || {
             span.error(format!(
                 "type '{}' has no operator '{}'",
@@ -105,7 +105,7 @@ impl Checker<'_> {
             return Err(span.error("cannot call an instance method during initialization"));
         }
 
-        let outer = substitute_receiver(self.module, data, &ty);
+        let outer = self.module.member_subst(ty, receiver.ty);
         let mut candidates = Vec::with_capacity(bindings.len());
         let mut inaccessible = None;
         for binding in bindings {
@@ -118,7 +118,7 @@ impl Checker<'_> {
             }
             candidates.push(Candidate {
                 method,
-                subst: substitute_receiver(self.module, owner, &view),
+                subst: self.module.member_subst(view, receiver.ty),
                 ranks: Ranks::new(ids.len()),
             });
         }
@@ -131,7 +131,25 @@ impl Checker<'_> {
             self.resolve(candidates, ids, &mut values[..ids.len()], span, || {
                 format!("operator '{}' on '{name}'", op.spelling())
             })?;
-        Ok(self.invoke_method(receiver, chosen.method, &chosen.subst, args, span))
+        self.check_accesses(Some(&receiver), chosen.method, &args)?;
+        let mut call = self.invoke_method(receiver, chosen.method, &chosen.subst, args, span);
+        if op == Operator::IndexGet
+            && let Some(pair) = bindings
+                .iter()
+                .find(|b| b.method == chosen.method.id)
+                .and_then(|b| b.writable.as_ref())
+            && self
+                .access(
+                    &self.module.types[pair.set.owner.as_ref().unwrap()],
+                    &self.module.function(&pair.set).meta,
+                    span,
+                )
+                .is_ok()
+            && let Node::Call { target, .. } = &mut call.node
+        {
+            *target = Target::Index(pair.clone());
+        }
+        Ok(call)
     }
 
     pub(crate) fn named_call<'a>(
@@ -149,8 +167,9 @@ impl Checker<'_> {
         for (method, mut subst) in variants {
             if method.params.len() != args.len()
                 || method.params.iter().zip(args).any(|(p, a)| {
-                    a.label
-                        .is_some_and(|l| self.module.symbols[l.symbol] != p.name.text)
+                    p.inout != a.inout
+                        || a.label
+                            .is_some_and(|l| self.module.symbols[l.symbol] != p.name.text)
                 })
             {
                 continue;
@@ -189,6 +208,7 @@ impl Checker<'_> {
                     };
                     infer(self.module, &result, expected, &mut subst);
                 }
+                self.infer_bounds(method, &mut subst);
                 if generics.iter().any(|p| !subst.contains_key(p)) {
                     let checkpoint = self.pool.borrow().checkpoint();
                     let trial = self.infer_signature(method, generics, args, span, subst);
@@ -351,7 +371,7 @@ impl Checker<'_> {
             E::Call { callee, types, .. } if self.tree.types[types].is_empty() => {
                 match self.tree.exprs[callee].kind {
                     E::ImplicitCase(_) => true,
-                    E::Member(obj, _) => self.enum_owner(obj).is_some(),
+                    E::Member(..) => true,
                     E::Name(n) => {
                         let name = &self.module.symbols[n];
                         self.module
@@ -389,9 +409,7 @@ impl Checker<'_> {
             return Some(Rank::Exact);
         }
         let required = self.module.tcx.required(param);
-        if assignable(&actual, &param, self.module)
-            || assignable(self.bound(&actual), &param, self.module)
-        {
+        if assignable(&actual, &param, self.module) {
             return Some(
                 if required != param && self.module.tcx.required(actual) == actual {
                     Rank::Optional

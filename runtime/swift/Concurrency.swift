@@ -4,16 +4,16 @@ private final class MetaRuntimeOutput<T> {
     var result: T?
 }
 
-private final class MetaRuntimeTask<T>: Task {
+public final class Task<T> {
     private let output: MetaRuntimeOutput<T>
     private let completion: _Concurrency.Task<Void, Never>
 
-    init(_ output: MetaRuntimeOutput<T>, _ completion: _Concurrency.Task<Void, Never>) {
+    fileprivate init(_ output: MetaRuntimeOutput<T>, _ completion: _Concurrency.Task<Void, Never>) {
         self.output = output
         self.completion = completion
     }
 
-    nonisolated(nonsending) func value() async -> T {
+    public nonisolated(nonsending) func value() async -> T {
         await completion.value
         return output.result!
     }
@@ -23,7 +23,7 @@ private final class MetaRuntimeTask<T>: Task {
 public func launch<T>(
     isolation: isolated (any Actor)? = #isolation,
     _ action: @escaping () async -> T
-) -> any Task<T> {
+) -> Task<T> {
     let output = MetaRuntimeOutput<T>()
     // Capture the isolated parameter explicitly so the task inherits it.
     // The task retains the output storage but never its own handle.
@@ -31,5 +31,5 @@ public func launch<T>(
         isolation?.preconditionIsolated()
         output.result = .some(await action())
     }
-    return MetaRuntimeTask(output, completion)
+    return Task(output, completion)
 }

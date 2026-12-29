@@ -1,3 +1,14 @@
+export class JSONIterator<T> {
+  private constructor();
+  hasNext(): boolean;
+  next(): T;
+}
+
+export class JSONMembers {
+  private constructor();
+  iterator(): JSONIterator<JSONMember>;
+}
+
 export class JSONValue {
   private constructor();
   #private;

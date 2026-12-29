@@ -67,4 +67,14 @@ pub struct OperatorBinding {
     /// The declaring type as seen from the type providing the operator.
     pub receiver: Ty,
     pub method: Rc<FunctionId>,
+    /// A getter is a writable location only when there is a matching setter.
+    pub writable: Option<Rc<WritableIndex>>,
+}
+
+/// One pair per operator table, shared by all uses of the same subscript.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WritableIndex {
+    pub owner: String,
+    pub get: Rc<FunctionId>,
+    pub set: Rc<FunctionId>,
 }

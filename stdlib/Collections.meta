@@ -1,29 +1,48 @@
-// These are ordinary reference interfaces. A read-only view shares its
-// object's identity. Only snapshot() and toMutable...() copy storage.
 export interface Iterator<T> {
     func hasNext() -> Bool
-    func next() -> T
+    mutating func next() -> T
 }
 
-export interface List<T> {
+export interface Iterable<T> {
+    type Cursor: Iterator<T>
+    func iterator() -> Cursor
+}
+
+export interface Collection<T>: Iterable<T> {
+    let size: Int32
+    let isEmpty: Bool
+}
+
+export struct ListIterator<T>: Iterator<T> {
+    let source: List<T>
+    var index: Int32
+
+    func hasNext() -> Bool { return this.index < this.source.size }
+
+    mutating func next() -> T {
+        let value = this.source[this.index]
+        this.index += 1
+        return value
+    }
+}
+
+@native("List")
+external struct List<T>: Collection<T> {
+    type Cursor = ListIterator<T>
     let size: Int32
     let isEmpty: Bool
 
     @operator("[]")
     func get(index: Int32) -> T
     func getOrNull(index: Int32) -> T?
-    func iterator() -> Iterator<T>
-    func snapshot() -> List<T>
-    func toMutableList() -> MutableList<T>
-}
+    func iterator() -> Cursor
 
-export interface MutableList<T>: List<T> {
     @operator("[]=")
-    func set(index: Int32, value: T)
-    func add(value: T)
-    func insert(index: Int32, value: T)
-    func removeAt(index: Int32) -> T
-    func clear()
+    mutating func set(index: Int32, value: T)
+    mutating func add(value: T)
+    mutating func insert(index: Int32, value: T)
+    mutating func removeAt(index: Int32) -> T
+    mutating func clear()
 }
 
 export struct MapEntry<K, V> {
@@ -31,7 +50,9 @@ export struct MapEntry<K, V> {
     let value: V
 }
 
-export interface Map<K, V> {
+@native("Map")
+external struct Map<K, V>: Collection<MapEntry<K, V>> {
+    type Cursor = ListIterator<MapEntry<K, V>>
     let size: Int32
     let isEmpty: Bool
     let entries: List<MapEntry<K, V>>
@@ -39,228 +60,17 @@ export interface Map<K, V> {
     func containsKey(key: K) -> Bool
     @operator("[]")
     func get(key: K) -> V?
-    func iterator() -> Iterator<MapEntry<K, V>>
-    func snapshot() -> Map<K, V>
-    func toMutableMap() -> MutableMap<K, V>
-}
+    func iterator() -> Cursor
 
-export interface MutableMap<K, V>: Map<K, V> {
     @operator("[]=")
-    func set(key: K, value: V)
-    func put(key: K, value: V)
-    func remove(key: K)
-    func clear()
+    mutating func set(key: K, value: V)
+    mutating func put(key: K, value: V)
+    mutating func remove(key: K)
+    mutating func clear()
 }
-
-// The only host operations are storage primitives, key indexing, variadic
-// construction and reporting a failed runtime check.
-@native("MetaBuffer")
-external class ElementBuffer<T> {
-    init()
-    let size: Int32
-    @operator("[]")
-    func get(index: Int32) -> T
-    @operator("[]=")
-    func set(index: Int32, value: T)
-    func insert(index: Int32, value: T)
-    func removeAt(index: Int32) -> T
-    func clear()
-    func copy() -> ElementBuffer<T>
-}
-
-@native("MetaKeyIndex")
-external class KeyIndex<K> {
-    init()
-    func find(key: K) -> Int32
-    func record(key: K, offset: Int32)
-    func remove(key: K)
-    func clear()
-}
-
-@native("__metaRequire")
-external func requireCollection(condition: Bool, reason: String)
 
 @native("listOf")
 external func listOf<T>(values: T...) -> List<T>
 
-@native("mutableListOf")
-external func mutableListOf<T>(values: T...) -> MutableList<T>
-
-export func mutableMapOf<K, V>() -> MutableMap<K, V> {
-    return OrderedMap<K, V>(KeyIndex<K>(), mutableListOf<MapEntry<K, V>>())
-}
-
-export func mapOf<K, V>() -> Map<K, V> {
-    return mutableMapOf<K, V>()
-}
-
-class ArrayList<T>: MutableList<T> {
-    private let storage: ElementBuffer<T>
-    var size: Int32 = 0
-    var isEmpty: Bool = true
-    var version: Int32 = 0
-
-    init(storage: ElementBuffer<T>) {
-        this.storage = storage
-        this.size = storage.size
-        this.isEmpty = this.size == 0
-    }
-
-    private func changed() {
-        this.size = this.storage.size
-        this.isEmpty = this.size == 0
-        this.version += 1
-    }
-
-    func get(index: Int32) -> T {
-        requireCollection(index >= 0 && index < this.size, "IndexOutOfBounds")
-        return this.storage.get(index)
-    }
-
-    func getOrNull(index: Int32) -> T? {
-        if index < 0 || index >= this.size { return null }
-        return this.storage.get(index)
-    }
-
-    func set(index: Int32, value: T) {
-        requireCollection(index >= 0 && index < this.size, "IndexOutOfBounds")
-        this.storage.set(index, value)
-        this.changed()
-    }
-
-    func add(value: T) {
-        this.insert(this.size, value)
-    }
-
-    func insert(index: Int32, value: T) {
-        requireCollection(index >= 0 && index <= this.size, "IndexOutOfBounds")
-        this.storage.insert(index, value)
-        this.changed()
-    }
-
-    func removeAt(index: Int32) -> T {
-        requireCollection(index >= 0 && index < this.size, "IndexOutOfBounds")
-        let value = this.storage.removeAt(index)
-        this.changed()
-        return value
-    }
-
-    func clear() {
-        this.storage.clear()
-        this.changed()
-    }
-
-    func snapshot() -> List<T> {
-        return this.toMutableList()
-    }
-
-    func toMutableList() -> MutableList<T> {
-        return ArrayList<T>(this.storage.copy())
-    }
-
-    func iterator() -> Iterator<T> {
-        return ArrayIterator<T>(this, this.version)
-    }
-}
-
-class ArrayIterator<T>: Iterator<T> {
-    private let source: ArrayList<T>
-    private let expected: Int32
-    private var index: Int32 = 0
-
-    init(source: ArrayList<T>, expected: Int32) {
-        this.source = source
-        this.expected = expected
-    }
-
-    func hasNext() -> Bool {
-        requireCollection(this.expected == this.source.version, "ConcurrentModification")
-        return this.index < this.source.size
-    }
-
-    func next() -> T {
-        requireCollection(this.hasNext(), "IndexOutOfBounds")
-        let value = this.source.get(this.index)
-        this.index += 1
-        return value
-    }
-}
-
-// The dense entry list defines iteration order. The native index never
-// participates in enumeration. Deletion repairs only the shifted offsets.
-class OrderedMap<K, V>: MutableMap<K, V> {
-    private let index: KeyIndex<K>
-    private let storage: MutableList<MapEntry<K, V>>
-    let entries: List<MapEntry<K, V>>
-    var size: Int32 = 0
-    var isEmpty: Bool = true
-
-    init(index: KeyIndex<K>, storage: MutableList<MapEntry<K, V>>) {
-        this.index = index
-        this.storage = storage
-        this.entries = storage
-    }
-
-    func containsKey(key: K) -> Bool {
-        return this.index.find(key) >= 0
-    }
-
-    func get(key: K) -> V? {
-        let offset = this.index.find(key)
-        if offset < 0 { return null }
-        return this.storage[offset].value
-    }
-
-    func set(key: K, value: V) {
-        this.put(key, value)
-    }
-
-    func put(key: K, value: V) {
-        let entry = MapEntry<K, V>(key, value)
-        let offset = this.index.find(key)
-        if offset < 0 {
-            this.index.record(key, this.size)
-            this.storage.add(entry)
-            this.size += 1
-            this.isEmpty = false
-        } else {
-            this.storage[offset] = entry
-        }
-    }
-
-    func remove(key: K) {
-        var offset = this.index.find(key)
-        if offset < 0 { return }
-        this.index.remove(key)
-        this.storage.removeAt(offset)
-        this.size -= 1
-        this.isEmpty = this.size == 0
-        while offset < this.size {
-            this.index.record(this.storage[offset].key, offset)
-            offset += 1
-        }
-    }
-
-    func clear() {
-        this.index.clear()
-        this.storage.clear()
-        this.size = 0
-        this.isEmpty = true
-    }
-
-    func iterator() -> Iterator<MapEntry<K, V>> {
-        return this.storage.iterator()
-    }
-
-    func snapshot() -> Map<K, V> {
-        return this.toMutableMap()
-    }
-
-    func toMutableMap() -> MutableMap<K, V> {
-        let copy = mutableMapOf<K, V>()
-        for entry in this.entries {
-            copy.put(entry.key, entry.value)
-        }
-        return copy
-    }
-}
+@native("mapOf")
+external func mapOf<K, V>() -> Map<K, V>

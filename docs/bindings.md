@@ -158,13 +158,72 @@ A type or function with `module:` becomes a named ES import. The path is
 relative to the generated module at runtime. Without `module:` the binding
 must be in scope. A class must be usable with `new` and, for subclassing,
 `extends`. Member bindings accept names, and field reads may use dotted
-property paths. JavaScript class storage is `gc`. Value bindings require the
-host to preserve Meta's immutable struct contract.
+property paths. JavaScript class storage is `gc`.
 
 The backend emits `.mjs` with `.d.mts` and `.d.ts` declarations. When using
 plain `.d.ts` with NodeNext resolution, place it in an ES module package
 (`"type": "module"`). Native ES dependencies used as types must supply their
 own declarations. Use `.d.mts` alongside `.mjs` for normal NodeNext imports.
+
+## Value types and inout
+
+Meta structs have value semantics. A `let` binding or a plain parameter
+allows reads. A `var` binding also allows writes to `var` fields and calls to
+`mutating func` methods. Assigning a struct copies its value, including
+nested value fields. Class fields keep their object identity.
+
+Swift uses structs and native `inout` parameters. JavaScript uses objects.
+Generated Meta code makes the copies required at value boundaries.
+Ordinary JavaScript assignment aliases an object, so two JS variables
+holding one list observe each other's writes. A mutable JavaScript
+`external struct` must implement `__metaCopy()` and return an independent
+value. An immutable host representation can omit the hook. A host class
+should leave it undefined.
+
+For a Meta declaration such as the following one, use a writable cell
+from JavaScript. The same cell can be reused across calls.
+
+```meta
+export func increment(value: inout Int32) {
+    value += 1
+}
+```
+
+```js
+const count = { value: 41 };
+increment(count);
+console.log(count.value); // 42
+```
+
+```swift
+var count: Int32 = 41
+increment(&count)
+print(count) // 42
+```
+
+An `inout` argument must match the parameter type exactly and stay
+exclusive during the call. A native implementation must release access
+when it returns. In Meta, explicit capture lists can save a value from
+an `inout` parameter or a mutating receiver. Implicitly capturing either
+would let the write access escape. A function with `inout` parameters
+requires a direct call. Initializers, inline functions and variadic
+bindings do not take `inout` arguments.
+
+## Interface constraints
+
+A Swift protocol represents an exported interface. Its primary associated
+types represent the interface's type parameters. Additional associated
+types retain the names from Meta. A Swift struct can use a mutating
+method to implement a mutating requirement. A class can satisfy it with
+an ordinary method. A generic caller dispatches through the constraint
+and keeps the concrete type of the argument.
+
+TypeScript declarations express bounds with `extends` and use type-only
+symbol keys for associated types. A function returning `S.Item` therefore
+has the precise result type for each concrete argument. These keys require
+no runtime properties. The [Values fixture](../tests/fixtures/Values.meta)
+has [Swift](../tests/hosts/Values.swift) and [TypeScript](../tests/hosts/Values.mts)
+consumers.
 
 ## Construction and callbacks
 
@@ -280,7 +339,7 @@ nonisolated host callback cannot recover its caller's actor dynamically.
 Invoke callbacks on their agreed actor and use an isolated host adapter at
 such boundaries. Keep task handles and non-Sendable results in their owning
 isolation domain. Host code can qualify Swift's own task type as
-`_Concurrency.Task` if the imported Meta `Task` protocol shadows it.
+`_Concurrency.Task` if the imported Meta `Task` class shadows it.
 
 ## Native representation and inlining
 

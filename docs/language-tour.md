@@ -136,8 +136,13 @@ either a location or the change in position for one step.
 
 ```meta
 export struct Cell {
-    let x: Int32
-    let y: Int32
+    var x: Int32
+    var y: Int32
+
+    mutating func move(by: Cell) {
+        this.x += by.x
+        this.y += by.y
+    }
 
     func isInside() -> Bool {
         return this.x >= 0 && this.x < 5 && this.y >= 0 && this.y < 3
@@ -162,8 +167,10 @@ console.log(first.x, first.y, first.isInside()); // 1 0 true
 console.log(new trail.Cell(-1, 0).isInside());   // false
 ```
 
-A `struct` is an immutable record. Its constructor takes the fields in
-declaration order. In a method, `this` is the value you called it on.
+A `struct` is a value. Its constructor takes fields in declaration order.
+In a method, `this` is the value you called it on. A `mutating func`
+can change its `var` fields. A `let` field stays fixed throughout the
+value's lifetime.
 The four comparisons in `isInside` stop at the first false one. Use `||`
 to stop at the first true one and `!` to reverse a condition.
 
@@ -180,6 +187,33 @@ method with none. Precedence stays the same. For a mutable position, write
 `inline` asks Meta to substitute the single expression at the call site.
 Each argument still evaluates once, in order. Remove `inline` and the same
 operator works through a method call.
+
+### Change a position in place
+
+Pass a position to a helper that moves it and checks the new coordinates.
+
+```meta
+func advance(position: inout Cell, by: Cell) -> Bool {
+    position.move(by)
+    return position.isInside()
+}
+
+export func copyProbe() -> Bool {
+    let start = Cell(0, 0)
+    var next = start
+    return advance(&next, Cell(1, 0)) && start.x == 0 && next.x == 1
+}
+```
+
+```js
+console.log(trail.copyProbe()); // true
+```
+
+Assigning `start` to `next` gives the two bindings independent values.
+`inout` gives the helper temporary write access to the caller's storage.
+The `&` marks that access at the call site. A normal parameter is read-only.
+Use a `var`, a writable field or a subscript with matching read and write
+methods. Two `inout` arguments in one call must access disjoint storage.
 
 ### Decode a direction
 
@@ -238,14 +272,13 @@ export enum RouteError {
 
 export func walk(route: String) -> Result<List<Cell>, RouteError> {
     var position = Cell(0, 0)
-    let path = mutableListOf(position)
+    var path = listOf(position)
     let end = route.scalarCount
     var i = 0
     while i < end {
         let symbol = route.sliceScalars(i, i + 1)
         if let delta = step(symbol) {
-            position = position + delta
-            if !position.isInside() { return .err(.outside(position)) }
+            if !advance(&position, delta) { return .err(.outside(position)) }
             path.add(position)
         } else {
             return .err(.unknown(symbol: symbol, index: i))
@@ -278,10 +311,27 @@ two. The strings look alike but compare unequal and occupy different
 map keys. Use `utf8Count` for bytes. Repeated slicing can
 be expensive on long input. This plotter is meant for short routes.
 
-The `let` binding keeps pointing to one mutable list as `add` changes it.
-Returning it as a `List<Cell>` gives the caller a read-only view. Other
-references can still edit the same storage. Use `path.snapshot()` to keep
-an independent copy, or `path.toMutableList()` for an editable copy.
+Each call to `path.add(position)` stores the current coordinates. The next
+move leaves every recorded position intact. Lists themselves are values
+too. Try editing a copy of the path.
+
+```meta
+export func tryDetour() -> Int32 {
+    let path = listOf(Cell(0, 0), firstStep())
+    var edited = path
+    edited[1].move(Cell(0, 1))
+    return path[1].y * 10 + edited[1].y
+}
+```
+
+```js
+console.log(trail.tryDetour()); // 1
+```
+
+The list subscript pairs `get` with `set`. Meta reads the element,
+calls `move` and writes the result back to the same index. The index
+expression runs once. A list of class instances copies the references,
+so both lists can still reach the same objects.
 
 ### Match associated values
 
@@ -367,15 +417,24 @@ Give the drawing code a small interface. It can look up a count with
 
 ```meta
 export interface Grid {
+    type Position
+    func position(x: Int32, y: Int32) -> Position
     @operator("[]")
-    func visits(cell: Cell) -> Int32
+    func visits(cell: Position) -> Int32
 }
 
 export class Board: Grid {
-    private let counts: MutableMap<Int32, Int32>
+    type Position = Cell
+    private var counts: Map<Int32, Int32>
 
-    init(counts: MutableMap<Int32, Int32>) {
+    init(counts: Map<Int32, Int32>) {
         this.counts = counts
+    }
+
+    func position(x: Int32, y: Int32) -> Position { return Cell(x, y) }
+
+    func record<C: Iterable<Cell>>(path: C) {
+        for cell in path { this.visit(cell) }
     }
 
     private func key(cell: Cell) -> Int32 {
@@ -395,12 +454,12 @@ export class Board: Grid {
     }
 
     func visit(cell: Cell) {
-        this[cell] = this[cell] + 1
+        this[cell] += 1
     }
 }
 
 export func makeBoard() -> Board {
-    return Board(mutableMapOf<Int32, Int32>())
+    return Board(mapOf<Int32, Int32>())
 }
 ```
 
@@ -413,7 +472,11 @@ board.visit(origin);
 console.log(board.visits(origin)); // 2
 ```
 
-`Board: Grid` promises to implement `visits`. The method inherits the
+`Grid` declares an associated type with `type Position`. Each conforming
+type picks its own representation. `Board` chooses `Cell`, so
+`Board.Position` and `Cell` name the same type.
+
+`Board: Grid` promises to implement `position` and `visits`. The latter inherits the
 reader binding from `Grid`. Only `Board` declares the writer. In `visit`,
 the right side calls `visits` and the assignment calls `setVisits`. A
 writer takes the index first and the assigned value second. A method
@@ -422,32 +485,39 @@ without a result returns `Unit`. You can omit `-> Unit`.
 The map uses one integer key per square. Row zero gets keys 0 through 4,
 row one gets 5 through 9, and so on. The bounds check keeps `(5, 0)` from
 sharing a key with `(0, 1)`. A missing map entry returns `null`, so the
-first read starts at zero.
+first read starts at zero. `Map<K, V>` has value semantics like `List<T>`.
+Entries iterate in insertion order. Replacing a value keeps its position.
+If the value type is optional, `containsKey` distinguishes a stored
+`null` from a missing entry. For portable map keys use strings, integers
+or booleans. Swift needs hashable keys, and JavaScript compares objects
+by reference.
 
 `private` limits access to the class. The factory creates the map and
 passes it to `init`. Initialize fields in declaration order using defaults,
 parameters or value construction. Do other work such as calling
-`mutableMapOf` before constructing the object.
+`mapOf` before constructing the object.
 
 ### Share a board
 
-A class has reference identity. Keep one reference for writing and give
-the renderer a `Grid` that can only read. Both see the same counts.
+A class has reference identity. Here both bindings reach the same board.
+The generic helper only needs the operations promised by `Grid`.
 
 ```meta
 export func replay(path: List<Cell>) -> Board {
     let board = makeBoard()
-    for cell in path {
-        board.visit(cell)
-    }
+    board.record(path)
     return board
+}
+
+func countAt<G: Grid>(grid: G, cell: G.Position) -> Int32 {
+    return grid[cell]
 }
 
 export func visitsAfterStep() -> Int32 {
     let board = makeBoard()
-    let view: Grid = board
+    let shared = board
     board.visit(firstStep())
-    return view[firstStep()]
+    return countAt(shared, firstStep())
 }
 ```
 
@@ -460,11 +530,29 @@ if (loop.tag === "ok") {
 }
 ```
 
-You can read `view[firstStep()]` but you can't call `view.visit`. The
-static type controls which members are available. `sameIdentity(view, board)`
-is true. If a function needs to return the caller's original type, use a
-bound like `T: Grid`. The [interface example](../tests/fixtures/Interfaces.meta)
-shows how to use bounds on generic functions.
+Here `sameIdentity(shared, board)` is true. The helper infers `G` as
+`Board`, so its second argument must be a `Cell`. Inside `countAt` the
+compiler checks each operation against the bound `G: Grid`. For example,
+`visit` belongs to `Board` and is unavailable through that bound.
+
+Both structs and classes can implement an interface. Use an interface in
+a conformance list or a generic constraint. Store concrete values and pass
+them to generic functions for static dispatch.
+
+### Iterate a path
+
+`record` introduces its own type parameter `C`. Its bound
+`Iterable<Cell>` requires a method `iterator() -> Cursor` and declares
+`type Cursor: Iterator<T>`, with `T` equal to `Cell` here. For a list,
+`List<Cell>.Cursor` names `ListIterator<Cell>`. The cursor holds a copy of
+the list and advances its own index in `mutating func next()`. Changes to
+the source after iteration starts leave the remaining sequence intact.
+
+The loop itself works by matching methods at compile time. It evaluates
+the source once, calls `iterator()`, tests `hasNext() -> Bool` and calls
+`next()` for each element. All three methods are synchronous. A type can
+provide this shape without importing Collections or declaring a conformance.
+See [Interfaces.meta](../tests/fixtures/Interfaces.meta) for a small example.
 
 ## Draw the route
 
@@ -474,14 +562,14 @@ them. The type `(Int32) -> String` describes a function we can call once
 per square.
 
 ```meta
-export func render(grid: Grid, ink: (Int32) -> String) -> String {
+export func render<G: Grid>(grid: G, ink: (Int32) -> String) -> String {
     var picture = ""
     var y = 0
     while y < 3 {
         if y > 0 { picture += "\n" }
         var x = 0
         while x < 5 {
-            let count = grid[Cell(x, y)]
+            let count = grid[grid.position(x, y)]
             picture += ink(count)
             x += 1
         }
@@ -537,12 +625,12 @@ console.log(trail.draw("RRDDLLUU", n => n ? "X" : "-"));
 console.log(trail.draw("RRRRR")); // Off the map
 ```
 
-Meta chooses an overload using the number and static types of the
-arguments. Functions, methods, interface requirements and class
+Meta chooses an overload using the argument count, static types and
+the `&` markers. Functions, methods, interface requirements and class
 initializers can all have overloads. Changing only labels, the result type
 or `async` can't distinguish two declarations.
 
-An exact match wins over a conversion to an interface or an optional.
+An exact match wins over a class upcast or an optional conversion.
 If a call is ambiguous, try giving the argument an explicit type. To
 choose an overload when passing a function as a value, supply the expected
 signature, as in `let plot: (String) -> String = draw`. See
@@ -886,8 +974,8 @@ console.log(live.visits(new app.Cell(0, 0))); // 2
 ```
 
 Inside the closure, `board` has type `Board?`. The shorthand `if let board`
-reads it once and keeps the object alive for that branch. Classes and
-interfaces support weak capture. In a method, the same pattern works
+reads it once and keeps the object alive for that branch. Weak captures
+require class instances. In a method, the same pattern works
 with `[weak this]`. See [Async.meta](../tests/fixtures/Async.meta) for
 an update that checks the receiver after `await`.
 

@@ -37,7 +37,7 @@ export class Controller: Listener {
     }
 }
 
-export func sendTo(listener: Listener?) -> (Int32) -> Bool {
+export func sendTo(listener: Controller?) -> (Int32) -> Bool {
     return { [weak target = listener] value in
         if let target {
             target.receive(value)

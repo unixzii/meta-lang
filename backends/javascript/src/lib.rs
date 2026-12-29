@@ -30,6 +30,21 @@ impl Backend for JavaScript {
         };
         let code = generator.emit();
         let mut js = header(module, false);
+        if generator.features.values
+            || generator.features.writeback
+            || module.functions().any(|f| {
+                f.meta.external
+                    && matches!(
+                        module.kind(f.result),
+                        TyKind::Param(_) | TyKind::Projection(..)
+                    )
+            })
+        {
+            js.push_str(include_str!("runtime/values.mjs"));
+        }
+        if generator.features.writeback {
+            js.push_str(include_str!("runtime/writeback.mjs"));
+        }
         if generator.features.arithmetic {
             js.push_str(include_str!("runtime/arithmetic.mjs"));
         }
@@ -234,6 +249,8 @@ fn export(meta: &Metadata) -> &'static str {
 
 #[derive(Default)]
 struct Features {
+    values: bool,
+    writeback: bool,
     callbacks: bool,
     arithmetic: bool,
     float32: bool,

@@ -28,6 +28,10 @@ export func checkPaths(root: JSONValue) -> Bool {
     if (root["fraction"].float64 ?? 0.0) != 0.5 { return false }
     if root.iterator().hasNext() || users.members().iterator().hasNext() { return false }
 
+    var it = users.iterator()
+    var other = it
+    if (it.next()["id"].int32 ?? 0) != 1 || (other.next()["id"].int32 ?? 0) != 1 { return false }
+
     var total = 0
     for user in users {
         for member in user.members() {

@@ -166,7 +166,11 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
             },
             _ => unreachable!(),
         };
-        if item.modifiers.is_async || item.modifiers.inline || (kind != Kind::Class && meta.open) {
+        if item.modifiers.is_async
+            || item.modifiers.inline
+            || item.modifiers.mutating
+            || (kind != Kind::Class && meta.open)
+        {
             return Err(name.span.error("invalid modifier or inheritance on type"));
         }
         if kind == Kind::Interface && meta.external {
@@ -190,6 +194,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                 base: None,
                 cases: vec![],
                 interfaces: vec![],
+                associated: BTreeMap::new(),
                 generics: item
                     .generics
                     .iter()
@@ -216,48 +221,24 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                     .error("interface bounds are supported on functions only"));
             }
         }
+    }
+    collect_member_types(&mut module, items)?;
+    for item in items {
+        let name = &module.symbols[item.name.symbol];
         match &item.kind {
             ItemKind::Function(decl) => {
-                let f = signature(&module, item, decl, None, target)?;
+                let f = signature(
+                    &module,
+                    item,
+                    decl,
+                    None,
+                    module.functions.overloads(name).len(),
+                    target,
+                )?;
                 check_overload(&module, &module.functions, &f)?;
                 module.functions.insert(f);
             }
             ItemKind::Nominal(decl) => {
-                let owner = &module.types[name];
-                let mut base = None;
-                let mut interfaces = Vec::new();
-                for syntax in &decl.bases {
-                    let ty = value_type(&module, &owner.type_params, syntax)?;
-                    let span = syntax.name.span;
-                    let TyKind::Named(n, args) = module.kind(ty) else {
-                        return Err(span.error("expected a class or interface"));
-                    };
-                    let parent = &module.types[n];
-                    if parent.kind == Kind::Interface
-                        && matches!(owner.kind, Kind::Class | Kind::Interface)
-                        && !owner.meta.external
-                    {
-                        if interfaces.contains(&ty) {
-                            return Err(span.error("duplicate interface"));
-                        }
-                        interfaces.push(ty);
-                    } else if parent.meta.open
-                        && owner.kind == Kind::Class
-                        && !owner.meta.external
-                        && args.is_empty()
-                        && base.is_none()
-                        && interfaces.is_empty()
-                    {
-                        base = Some(n.to_owned());
-                    } else {
-                        return Err(span.error(
-                            "expected an interface or one leading external open base class",
-                        ));
-                    }
-                }
-                let owner = module.types.get_mut(name).unwrap();
-                owner.base = base;
-                owner.interfaces = interfaces;
                 let owner = &module.types[name];
                 let mut fields = Vec::new();
                 let mut methods = Functions::default();
@@ -270,7 +251,8 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         Some(&owner.meta),
                         None,
                     )?;
-                    if field.modifiers.is_async
+                    if field.modifiers.mutating
+                        || field.modifiers.is_async
                         || field.modifiers.inline
                         || field.modifiers.overriding
                         || meta.open
@@ -278,13 +260,8 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                     {
                         return Err(field.name.span.error("invalid field modifier"));
                     }
-                    if owner.kind == Kind::Struct
-                        && (field.mutable || meta.access != Access::Public)
-                    {
-                        return Err(field
-                            .name
-                            .span
-                            .error("struct fields must be visible let bindings"));
+                    if owner.kind == Kind::Struct && meta.access != Access::Public {
+                        return Err(field.name.span.error("struct fields must be visible"));
                     }
                     if field.initial.is_some() && (owner.meta.external || owner.kind != Kind::Class)
                     {
@@ -302,7 +279,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                             .span
                             .error("@jsName requires a function, method or initializer"));
                     }
-                    let ty = value_type(&module, &owner.type_params, &field.ty)?;
+                    let ty = value_type(&module, Scope::nominal(owner), &field.ty)?;
                     fields.push(Field {
                         name: field.name.spelling(&module.symbols),
                         meta,
@@ -310,14 +287,14 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         ty,
                     });
                 }
-                for method in &decl.methods {
+                for (index, method) in decl.methods.iter().enumerate() {
                     let ItemKind::Function(decl) = &method.kind else {
                         unreachable!()
                     };
                     if members.contains(&method.name.symbol) {
                         return Err(method.name.span.error("duplicate member"));
                     }
-                    let f = signature(&module, method, decl, Some(owner), target)?;
+                    let f = signature(&module, method, decl, Some(owner), index, target)?;
                     check_overload(&module, &methods, &f)?;
                     methods.insert(f);
                 }
@@ -344,7 +321,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         }
                         case.fields.push(Payload {
                             label: label.map(|l| module.symbols[l.symbol].to_owned()),
-                            ty: value_type(&module, &owner.type_params, ty)?,
+                            ty: value_type(&module, Scope::nominal(owner), ty)?,
                         });
                     }
                     let mut keys = BTreeSet::new();
@@ -366,6 +343,173 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
     Ok(module)
 }
 
+/// Bounds and aliases can mention projections whose base is declared later.
+/// Resolve everything available in each round and stop at the first fixed point.
+fn resolve_dependencies<T: Copy>(
+    mut pending: Vec<T>,
+    mut resolve: impl FnMut(T) -> Result<()>,
+) -> Result<()> {
+    while !pending.is_empty() {
+        let count = pending.len();
+        let mut first_error = None;
+        pending.retain(|item| match resolve(*item) {
+            Ok(()) => false,
+            Err(error) => {
+                first_error.get_or_insert(error);
+                true
+            }
+        });
+        if pending.len() == count {
+            return Err(first_error.unwrap());
+        }
+    }
+    Ok(())
+}
+
+fn collect_bases(module: &mut Module, items: &[ast::Declaration]) -> Result<()> {
+    for item in items {
+        let name = &module.symbols[item.name.symbol];
+        if let ItemKind::Nominal(decl) = &item.kind {
+            let owner = &module.types[name];
+            let mut base = None;
+            let mut interfaces = Vec::new();
+            for syntax in &decl.bases {
+                let ty = constraint(module, Scope::nominal(owner), syntax)?;
+                let span = syntax.name.span;
+                let TyKind::Named(n, args) = module.kind(ty) else {
+                    return Err(span.error("expected a class or interface"));
+                };
+                let parent = &module.types[n];
+                if parent.kind == Kind::Interface
+                    && matches!(owner.kind, Kind::Class | Kind::Struct | Kind::Interface)
+                {
+                    if interfaces.contains(&ty) {
+                        return Err(span.error("duplicate interface"));
+                    }
+                    interfaces.push(ty);
+                } else if parent.meta.open
+                    && owner.kind == Kind::Class
+                    && !owner.meta.external
+                    && args.is_empty()
+                    && base.is_none()
+                    && interfaces.is_empty()
+                {
+                    base = Some(n.to_owned());
+                } else {
+                    return Err(
+                        span.error("expected an interface or one leading external open base class")
+                    );
+                }
+            }
+            let owner = module.types.get_mut(name).unwrap();
+            owner.base = base;
+            owner.interfaces = interfaces;
+        }
+    }
+    crate::interfaces::validate_graph(module)
+}
+
+/// Names of associated requirements are available before their bounds. Concrete
+/// aliases are published only after their entire right hand side resolves, so
+/// forward references cannot produce self-referential substitutions.
+fn collect_member_types(module: &mut Module, items: &[ast::Declaration]) -> Result<()> {
+    let mut aliases = Vec::new();
+    let mut constraints = Vec::new();
+    for item in items {
+        let ItemKind::Nominal(decl) = &item.kind else {
+            continue;
+        };
+        let owner = module
+            .types
+            .get_mut(&module.symbols[item.name.symbol])
+            .unwrap();
+        let mut names = BTreeSet::new();
+        for syntax in &decl.associated {
+            let name = syntax.name.spelling(&module.symbols);
+            check_name(&syntax.name, &module.symbols)?;
+            if builtin(&name.text)
+                || owner.generics.contains(&name.text)
+                || !names.insert(syntax.name.symbol)
+            {
+                return Err(name.span.error("duplicate or reserved associated type"));
+            }
+            if owner.kind == Kind::Interface {
+                let ty = module.tcx.project(owner.ty, syntax.name.symbol);
+                if let Some(bound) = &syntax.ty {
+                    constraints.push((item.name.symbol, syntax.name.symbol, bound));
+                }
+                owner.associated.insert(
+                    name.text.clone(),
+                    Associated {
+                        name,
+                        ty,
+                        bound: None,
+                    },
+                );
+            } else {
+                aliases.push((item.name.symbol, &decl.associated, syntax));
+            }
+        }
+    }
+
+    fn mentions(ty: &ast::Type, name: Symbol) -> bool {
+        ty.name.symbol == name || ty.args.iter().any(|t| mentions(t, name))
+    }
+
+    resolve_dependencies(aliases, |(symbol, members, item)| {
+        let owner = &module.types[&module.symbols[symbol]];
+        let name = item.name.spelling(&module.symbols);
+        let syntax = item.ty.as_ref().unwrap();
+        // A member shadows a global even when its definition comes later.
+        // On its own right hand side the name still denotes the global.
+        if members.iter().any(|other| {
+            other.name.symbol != item.name.symbol
+                && !owner
+                    .associated
+                    .contains_key(&module.symbols[other.name.symbol])
+                && mentions(syntax, other.name.symbol)
+        }) {
+            return Err(name.span.error("cyclic associated type definition"));
+        }
+        let ty = value_type(module, Scope::nominal(owner), syntax)?;
+        module
+            .tcx
+            .define_alias(DefId(symbol), &owner.type_params, item.name.symbol, ty);
+        let owner = module.types.get_mut(&module.symbols[symbol]).unwrap();
+        owner.associated.insert(
+            name.text.clone(),
+            Associated {
+                name,
+                ty,
+                bound: None,
+            },
+        );
+        Ok(())
+    })?;
+
+    // Conformance arguments may refer to the implementing type's aliases.
+    // Bounds can in turn reference inherited requirements.
+    collect_bases(module, items)?;
+    resolve_dependencies(constraints, |(symbol, member, syntax)| {
+        let owner = &module.types[&module.symbols[symbol]];
+        let ty = constraint(module, Scope::nominal(owner), syntax)?;
+        if !matches!(module.kind(ty), TyKind::Named(n, _) if module.types[n].kind == Kind::Interface)
+        {
+            return Err(syntax
+                .name
+                .span
+                .error("an associated type bound must be an interface"));
+        }
+        let owner = module.types.get_mut(&module.symbols[symbol]).unwrap();
+        owner
+            .associated
+            .get_mut(&module.symbols[member])
+            .unwrap()
+            .bound = Some(ty);
+        Ok(())
+    })
+}
+
 // Labels, effects and result types cannot distinguish two overloads.
 // Rename generic parameters by position before comparing input types.
 fn check_overload(module: &Module, functions: &Functions, f: &Function) -> Result<()> {
@@ -379,10 +523,10 @@ fn check_overload(module: &Module, functions: &Functions, f: &Function) -> Resul
             .copied()
             .zip(f.type_params.iter().copied())
             .collect();
-        if f.params.iter().map(|p| p.ty).eq(other
+        if f.params.iter().map(|p| (p.inout, p.ty)).eq(other
             .params
             .iter()
-            .map(|p| module.tcx.substitute(p.ty, &subst)))
+            .map(|p| (p.inout, module.tcx.substitute(p.ty, &subst))))
         {
             return Err(f.name.span.error(format!(
                 "duplicate overload '{}' with the same parameter types",
@@ -398,6 +542,7 @@ fn signature(
     item: &ast::Item,
     decl: &ast::Function,
     owner: Option<&Nominal>,
+    index: usize,
     target: &str,
 ) -> Result<Function> {
     let name = item.name.spelling(&module.symbols);
@@ -410,8 +555,34 @@ fn signature(
     )?;
     let span = item.name.span;
     let generics = generic_params(&item.generics, module, None)?;
-    if !generics.is_empty() && owner.is_some() {
-        return Err(span.error("only top-level Meta functions support generic parameters"));
+    if !generics.is_empty() && (decl.initializer || meta.operator.is_some()) {
+        return Err(
+            span.error("initializers and operator requirements cannot introduce type parameters")
+        );
+    }
+    if item.modifiers.mutating
+        && (decl.initializer
+            || !owner.is_some_and(|o| matches!(o.kind, Kind::Struct | Kind::Interface)))
+    {
+        return Err(span.error("mutating requires a struct or interface method"));
+    }
+    if item.modifiers.mutating || decl.params.iter().any(|p| p.inout) {
+        if decl.initializer || decl.variadic || item.modifiers.inline {
+            return Err(span
+                .error("initializers, variadic and inline functions cannot take mutable access"));
+        }
+        if meta.operator.is_some()
+            && (meta.operator != Some(Operator::IndexSet) || decl.params.iter().any(|p| p.inout))
+        {
+            return Err(span.error("only a subscript setter may mutate its receiver; operators cannot take inout arguments"));
+        }
+    }
+    if let Some(owner) = owner
+        && generics
+            .iter()
+            .any(|g| owner.generics.contains(g) || owner.associated.contains_key(g))
+    {
+        return Err(span.error("method type parameter shadows a member type"));
     }
     if decl.variadic && (!item.modifiers.external || owner.is_some() || decl.params.len() != 1) {
         return Err(span.error("variadic arguments require a single-parameter external function"));
@@ -446,15 +617,48 @@ fn signature(
     let own_params: Vec<_> = item
         .generics
         .iter()
-        .map(|p| {
-            module.tcx.param(
-                DefId(item.name.symbol),
-                module.functions.overloads(&name.text).len(),
+        .map(|p| match owner {
+            Some(o) => module.tcx.method_param(
+                DefId(module.symbols.lookup(&o.name.text).unwrap()),
+                item.name.symbol,
+                index,
                 p.name.symbol,
-            )
+            ),
+            None => module
+                .tcx
+                .param(DefId(item.name.symbol), index, p.name.symbol),
         })
         .collect();
-    let type_params = owner.map_or(own_params.as_slice(), |t| &t.type_params);
+    let scope = Scope {
+        owner,
+        params: &own_params,
+    };
+    let mut bounds = BTreeMap::new();
+    let constraints = item
+        .generics
+        .iter()
+        .zip(&own_params)
+        .filter_map(|(parameter, &id)| Some((parameter.name.symbol, id, parameter.bound.as_ref()?)))
+        .collect();
+    resolve_dependencies(constraints, |(name, id, syntax)| {
+        let bound = constraint(module, scope, syntax)?;
+        if !matches!(module.kind(bound), TyKind::Named(n, _) if module.types[n].kind == Kind::Interface)
+        {
+            return Err(syntax
+                .name
+                .span
+                .error("a type parameter bound must be an interface"));
+        }
+        if module.tcx.contains(bound, id) {
+            return Err(syntax
+                .name
+                .span
+                .error("recursive type parameter bounds are unsupported"));
+        }
+        module.tcx.set_bound(id, bound);
+        bounds.insert(module.symbols[name].to_owned(), bound);
+        Ok(())
+    })?;
     let mut params = Vec::with_capacity(decl.params.len());
     let mut names = BTreeSet::new();
     for param in &decl.params {
@@ -462,8 +666,9 @@ fn signature(
         if !names.insert(param.name.symbol) {
             return Err(param.name.span.error("duplicate parameter"));
         }
-        let ty = value_type(module, type_params, &param.ty)?;
+        let ty = value_type(module, scope, &param.ty)?;
         params.push(Param {
+            inout: param.inout,
             name: param.name.spelling(&module.symbols),
             ty,
         });
@@ -471,7 +676,7 @@ fn signature(
     let result = decl
         .result
         .as_ref()
-        .map(|ty| resolve(module, type_params, ty))
+        .map(|ty| resolve(module, scope, ty))
         .transpose()?
         .unwrap_or(Ty::UNIT);
     match meta.operator {
@@ -483,27 +688,11 @@ fn signature(
         }
         _ => {}
     }
-    let mut bounds = BTreeMap::new();
     for (parameter, &id) in item.generics.iter().zip(&own_params) {
         let generic = &parameter.name.spelling(&module.symbols);
-        if let Some(syntax) = &parameter.bound {
-            let bound = value_type(module, type_params, syntax)?;
-            if !matches!(module.kind(bound), TyKind::Named(n, _) if module.types[n].kind == Kind::Interface)
-            {
-                return Err(syntax
-                    .name
-                    .span
-                    .error("a type parameter bound must be an interface"));
-            }
-            if module.tcx.contains(bound, id) {
-                return Err(syntax
-                    .name
-                    .span
-                    .error("recursive type parameter bounds are unsupported"));
-            }
-            bounds.insert(generic.text.clone(), bound);
-        }
-        if !params.iter().any(|p| module.tcx.contains(p.ty, id)) && !module.tcx.contains(result, id)
+        if !params.iter().any(|p| module.tcx.contains(p.ty, id))
+            && !module.tcx.contains(result, id)
+            && !bounds.values().any(|b| module.tcx.contains(*b, id))
         {
             return Err(generic.span.error("unused function type parameter"));
         }
@@ -526,6 +715,7 @@ fn signature(
         type_params: own_params,
         bounds,
         inline: item.modifiers.inline,
+        mutating: item.modifiers.mutating,
         is_async: item.modifiers.is_async,
         overrides: item.modifiers.overriding,
         variadic: decl.variadic,
@@ -553,6 +743,11 @@ pub(crate) fn public_type(module: &Module, ty: &Ty, name: &Ident) -> Result<()> 
 pub fn validate(module: &Module) -> Result<()> {
     crate::interfaces::validate(module)?;
     for ty in module.types.values() {
+        if ty.meta.exported {
+            for member in ty.associated.values() {
+                public_type(module, &member.bound.unwrap_or(member.ty), &member.name)?;
+            }
+        }
         let base = ty.base.as_ref().map(|b| &module.types[b]);
         if let Some(parent) = base
             && (!ty.methods.contains_key(INIT)
@@ -656,10 +851,14 @@ fn check_layout<'a>(
             if stack.contains(&n) {
                 return Err(name.span.error("recursive struct or enum layout"));
             }
-            for arg in args.iter() {
-                check_layout(module, arg, stack, name)?;
-            }
             let data = &module.types[n];
+            // A native container may store elements indirectly. Its exposed
+            // fields still participate in the ordinary layout check.
+            if !data.meta.external {
+                for arg in args.iter() {
+                    check_layout(module, arg, stack, name)?;
+                }
+            }
             stack.push(n);
             for field in &data.fields {
                 check_layout(module, &field.ty, stack, name)?;

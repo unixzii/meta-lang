@@ -22,8 +22,8 @@ export class Box<Item>: Cell<Item> {
     }
 }
 
-export func readThroughAlias<T>(cell: Cell<T>, value: T) -> T {
-    let source: Source<T> = cell
+export func readThroughAlias<T, C: Cell<T>>(cell: C, value: T) -> T {
+    let source = cell
     cell.write(value)
     return source.read()
 }

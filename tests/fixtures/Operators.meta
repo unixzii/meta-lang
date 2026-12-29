@@ -3,8 +3,8 @@ import Collections
 // A small document model to exercise chaining and key versus index dispatch.
 export enum JsonValue {
     case missing, nullValue
-    case object(MutableMap<String, JsonDoc>)
-    case array(MutableList<JsonDoc>)
+    case object(Map<String, JsonDoc>)
+    case array(List<JsonDoc>)
     case text(String), integer(Int32), decimal(Float64), boolean(Bool)
 }
 
@@ -19,7 +19,7 @@ export interface Readable<T>: Keyed<T> {
 }
 
 export class JsonDoc: Readable<JsonDoc> {
-    let value: JsonValue
+    var value: JsonValue
 
     init(value: JsonValue) { this.value = value }
 
@@ -39,12 +39,20 @@ export class JsonDoc: Readable<JsonDoc> {
 
     @operator("[]=")
     func put(key: String, child: JsonDoc) {
-        if case .object(fields) = this.value { fields[key] = child }
+        if case .object(fields) = this.value {
+            var copy = fields
+            copy[key] = child
+            this.value = .object(copy)
+        }
     }
 
     @operator("[]=")
     func replace(index: Int32, child: JsonDoc) {
-        if case .array(items) = this.value { items[index] = child }
+        if case .array(items) = this.value {
+            var copy = items
+            copy[index] = child
+            this.value = .array(copy)
+        }
     }
 
     @operator("[]=")
@@ -61,7 +69,7 @@ export class JsonDoc: Readable<JsonDoc> {
 }
 
 func objectDoc() -> JsonDoc {
-    return JsonDoc(.object(mutableMapOf<String, JsonDoc>()))
+    return JsonDoc(.object(mapOf<String, JsonDoc>()))
 }
 
 func identity<T>(value: T) -> T { return value }
@@ -69,7 +77,7 @@ func identity<T>(value: T) -> T { return value }
 export func document() -> JsonDoc {
     let root = objectDoc()
     root["0"] = "key"
-    root["items"] = JsonDoc(.array(mutableListOf(JsonDoc(.nullValue))))
+    root["items"] = JsonDoc(.array(listOf(JsonDoc(.nullValue))))
     root["items"][0] = objectDoc()
     let child = root["items"][0]
     child["name"] = "Meta"
@@ -80,11 +88,11 @@ export func document() -> JsonDoc {
     return root
 }
 
-export func lookup(root: Readable<JsonDoc>) -> JsonValue {
+export func lookup<T: Readable<JsonDoc>>(root: T) -> JsonValue {
     return root["items"][0]["count"].value
 }
 
-export func indexed(root: Readable<JsonDoc>) -> JsonValue {
+export func indexed<T: Readable<JsonDoc>>(root: T) -> JsonValue {
     return root[0].value
 }
 
@@ -119,10 +127,10 @@ export func arithmetic(a: Vector, b: Vector) -> Int32 {
 }
 
 class Trace {
-    let storage: ElementBuffer<Int32>
+    var storage: List<Int32>
     var order: Int32 = 0
 
-    init(buffer: ElementBuffer<Int32>) { this.storage = buffer }
+    init(buffer: List<Int32>) { this.storage = buffer }
 
     func receiver() -> Trace {
         this.order = this.order * 10 + 1
@@ -147,9 +155,7 @@ class Trace {
 }
 
 export func evaluation() -> Int32 {
-    let buffer = ElementBuffer<Int32>()
-    buffer.insert(0, 0)
-    let trace = Trace(buffer)
+    let trace = Trace(listOf(0))
     trace.receiver()[trace.key()] = trace.argument()
     return trace.order * 100 + trace[0]
 }

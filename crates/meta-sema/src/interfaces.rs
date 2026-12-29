@@ -6,12 +6,17 @@ use meta_syntax::Result;
 
 use crate::declarations::public_type;
 
-pub fn validate(module: &Module) -> Result<()> {
+pub fn validate_graph(module: &Module) -> Result<()> {
     let mut visited = BTreeSet::new();
     for ty in module.types.values() {
         check_cycle(module, ty, &mut BTreeSet::new(), &mut visited)?;
     }
+    Ok(())
+}
+
+pub fn validate(module: &Module) -> Result<()> {
     for ty in module.types.values().filter(|t| !t.interfaces.is_empty()) {
+        let mut associated = BTreeSet::new();
         let mut seen = BTreeMap::new();
         let mut members = BTreeSet::new();
         let mut signatures = BTreeSet::new();
@@ -20,7 +25,7 @@ pub fn validate(module: &Module) -> Result<()> {
             if ty.meta.exported {
                 public_type(module, &interface, &ty.name)?;
             }
-            let TyKind::Named(name, args) = module.kind(interface) else {
+            let TyKind::Named(name, _) = module.kind(interface) else {
                 unreachable!()
             };
             if seen.insert(name, interface).is_some() {
@@ -29,12 +34,31 @@ pub fn validate(module: &Module) -> Result<()> {
                 );
             }
             let parent = &module.types[name];
-            let subst = parent
-                .type_params
-                .iter()
-                .copied()
-                .zip(args.iter().copied())
-                .collect();
+            let subst = module.member_subst(interface, ty.ty);
+            for (key, requirement) in &parent.associated {
+                if ty.kind == Kind::Interface {
+                    if ty.associated.contains_key(key) || !associated.insert(key) {
+                        return Err(
+                            span.error(format!("ambiguous inherited associated type '{key}'"))
+                        );
+                    }
+                    continue;
+                }
+                let Some(actual) = ty.associated.get(key) else {
+                    return Err(span.error(format!(
+                        "missing associated type '{key}' required by '{name}'"
+                    )));
+                };
+                if let Some(bound) = requirement.bound {
+                    let expected = module.tcx.substitute(bound, &subst);
+                    if !crate::satisfies(module, actual.ty, expected) {
+                        return Err(actual.name.span.error(format!(
+                            "associated type '{key}' does not satisfy {}",
+                            module.describe(expected)
+                        )));
+                    }
+                }
+            }
             for field in &parent.fields {
                 let n = &field.name.text;
                 if ty.kind == Kind::Interface {
@@ -66,7 +90,7 @@ pub fn validate(module: &Module) -> Result<()> {
                     let params = method
                         .params
                         .iter()
-                        .map(|p| module.tcx.substitute(p.ty, &subst))
+                        .map(|p| (p.inout, module.tcx.substitute(p.ty, &subst)))
                         .collect::<Vec<_>>();
                     if ty.field(n).is_some()
                         || members.contains(n)
@@ -84,7 +108,23 @@ pub fn validate(module: &Module) -> Result<()> {
                             span.error(format!("missing method '{n}' required by '{name}'"))
                         );
                     };
+                    let mut subst = subst.clone();
+                    subst.extend(
+                        method
+                            .type_params
+                            .iter()
+                            .copied()
+                            .zip(actual.type_params.iter().copied()),
+                    );
                     if actual.meta.access != Access::Public
+                        || (actual.mutating && !method.mutating)
+                        || !method.generics.iter().zip(&actual.generics).all(|(a, b)| {
+                            method
+                                .bounds
+                                .get(a)
+                                .map(|t| module.tcx.substitute(*t, &subst))
+                                == actual.bounds.get(b).copied()
+                        })
                         || actual.inline
                         || actual.overrides
                         || actual.is_async != method.is_async

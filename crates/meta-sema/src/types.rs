@@ -56,18 +56,47 @@ pub fn generic_params(
         .collect())
 }
 
-pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty> {
+#[derive(Clone, Copy, Default)]
+pub struct Scope<'a> {
+    pub owner: Option<&'a Nominal>,
+    pub params: &'a [Ty],
+}
+
+impl<'a> Scope<'a> {
+    pub fn nominal(owner: &'a Nominal) -> Self {
+        Self {
+            owner: Some(owner),
+            params: &[],
+        }
+    }
+}
+
+pub fn resolve(module: &Module, scope: Scope<'_>, syntax: &ast::Type) -> Result<Ty> {
+    resolve_type(module, scope, syntax, false)
+}
+
+/// Bare interface names belong in bounds and conformance lists only.
+pub fn constraint(module: &Module, scope: Scope<'_>, syntax: &ast::Type) -> Result<Ty> {
+    resolve_type(module, scope, syntax, true)
+}
+
+fn resolve_type(
+    module: &Module,
+    scope: Scope<'_>,
+    syntax: &ast::Type,
+    constraint: bool,
+) -> Result<Ty> {
     let name = &module.symbols[syntax.name.symbol];
     let span = syntax.name.span;
     if name == ast::FUNCTION_TYPE {
         let (result, inputs) = syntax.args.split_last().unwrap();
         let inputs = inputs
             .iter()
-            .map(|t| value_type(module, params, t))
+            .map(|t| value_type(module, scope, t))
             .collect::<Result<Vec<_>>>()?;
         let ty = module
             .tcx
-            .function(&inputs, resolve(module, params, result)?, syntax.is_async);
+            .function(&inputs, resolve(module, scope, result)?, syntax.is_async);
         return Ok(if syntax.optional {
             module.tcx.optional(ty)
         } else {
@@ -77,9 +106,30 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
     let args: Vec<_> = syntax
         .args
         .iter()
-        .map(|arg| resolve(module, params, arg))
+        .map(|arg| resolve(module, scope, arg))
         .collect::<Result<_>>()?;
-    let param = params.iter().find(|&&p| module.name(p) == name);
+    let param = scope
+        .params
+        .iter()
+        .chain(scope.owner.into_iter().flat_map(|o| o.type_params.iter()))
+        .find(|&&p| module.name(p) == name)
+        .copied()
+        .or_else(|| {
+            let owner = scope.owner?;
+            // Constraint names denote interfaces, even when the associated
+            // type itself has the same spelling as the protocol it requires.
+            if constraint
+                && module
+                    .types
+                    .get(name)
+                    .is_some_and(|t| t.kind == Kind::Interface)
+            {
+                return None;
+            }
+            module
+                .associated(owner.ty, name)
+                .map(|_| module.tcx.project(owner.ty, syntax.name.symbol))
+        });
     let arity = match name {
         "Unit" | "Bool" | "Int32" | "UInt8" | "Float32" | "Float64" | "String" => 0,
         _ if param.is_some() => 0,
@@ -96,7 +146,7 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
             args.len()
         )));
     }
-    let ty = match name {
+    let mut ty = match name {
         "Unit" => Ty::UNIT,
         "Bool" => Ty::BOOL,
         "Int32" => Ty::I32,
@@ -104,10 +154,24 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
         "Float32" => Ty::F32,
         "Float64" => Ty::F64,
         "String" => Ty::TEXT,
-        _ => param
-            .copied()
-            .unwrap_or_else(|| module.tcx.named(DefId(syntax.name.symbol), args)),
+        _ => param.unwrap_or_else(|| module.tcx.named(DefId(syntax.name.symbol), args)),
     };
+    if let TyKind::Named(n, _) = module.kind(ty)
+        && module.types[n].kind == Kind::Interface
+        && (!constraint || syntax.optional || !syntax.members.is_empty())
+    {
+        return Err(span.error(format!("expected a value type, found interface '{n}'")));
+    }
+    for member in &syntax.members {
+        let key = &module.symbols[member.symbol];
+        if module.associated(ty, key).is_none() {
+            return Err(member.span.error(format!(
+                "unknown associated type '{}.{key}'",
+                module.describe(ty)
+            )));
+        }
+        ty = module.tcx.project(ty, member.symbol);
+    }
     if syntax.optional && ty == Ty::UNIT {
         return Err(span.error("Unit cannot be nullable"));
     }
@@ -118,8 +182,8 @@ pub fn resolve(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty>
     })
 }
 
-pub fn value_type(module: &Module, params: &[Ty], syntax: &ast::Type) -> Result<Ty> {
-    let ty = resolve(module, params, syntax)?;
+pub fn value_type(module: &Module, scope: Scope<'_>, syntax: &ast::Type) -> Result<Ty> {
+    let ty = resolve(module, scope, syntax)?;
     if ty == Ty::UNIT {
         return Err(syntax.name.span.error("expected a value type, found Unit"));
     }

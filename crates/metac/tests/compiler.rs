@@ -118,16 +118,28 @@ fn imports_are_relative_and_deduplicated() {
 }
 
 #[test]
-fn a_read_only_view_blocks_mutators_by_normal_lookup() {
-    let p = Project::new("import Collections\nfunc change(x: List<Int32>) { x.add(5) }");
-    assert!(
-        p.compile("swift")
-            .unwrap_err()
-            .contains("unknown method 'add'")
+fn value_parameters_do_not_grant_mutable_access() {
+    for body in [
+        "func change(x: List<Int32>) { x.add(5) }",
+        "func change(x: Map<String, Bool>) { x[\"a\"] = true }",
+        "func change(x: List<List<Int32>>) { x[0].clear() }",
+        "func change(x: List<Int32>) { let it = x.iterator(); it.next() }",
+    ] {
+        reject_on_both(&format!("import Collections\n{body}"), "immutable");
+    }
+}
+
+#[test]
+fn collection_values_require_disjoint_access_and_have_no_identity() {
+    reject_on_both(
+        "import Collections\nfunc f(a: List<Int32>) -> Bool { return sameIdentity(a, a) }",
+        "compatible references",
     );
-    let p =
-        Project::new("import Collections\nfunc change(x: Map<String, Bool>) { x[\"a\"] = true }");
-    assert!(p.compile("js").unwrap_err().contains("no operator '[]='"));
+    reject_on_both(
+        "import Collections\nfunc swap(a: inout Int32, b: inout Int32) {}
+        func f(a: inout List<Int32>) { swap(&a[0], &a[1]) }",
+        "overlapping",
+    );
 }
 
 #[test]
@@ -397,7 +409,7 @@ fn reject_on_both(source: &str, message: &str) {
 #[test]
 fn async_signatures_are_distinct_and_unit_specializes_generics() {
     let p = Project::new(
-        "interface Box<T> { async func value() -> T }
+        "struct Box<T> { let result: T async func value() -> T { return this.result } }
          func same<T>(x: T) -> T { return x }
          func test(x: Box<Unit>) -> Box<Unit> { return same<Box<Unit>>(x) }
          async func load() -> Int32 { return 1 }
@@ -544,14 +556,18 @@ fn task_handles_use_ordinary_generic_bindings() {
     assert!(swift.contains("func unrelated()"));
     assert!(swift.contains("launch(isolation: __metaIsolation"));
     assert!(swift.contains("forward(__metaIsolation: #isolation)"));
-    assert!(swift.contains("any Task<Void>"));
+    assert!(swift.contains("-> Task<Void>"));
     let js = p.compile("js").unwrap();
     assert_eq!(js.matches("await task.value()").count(), 2);
     assert_eq!(js.matches("export function launch(").count(), 1);
     let custom = Project::new("struct Task<T> { let result: T } func launch() {}");
-    for target in ["swift", "js"] {
-        assert!(!custom.compile(target).unwrap().contains("MetaRuntimeTask"));
-    }
+    assert!(
+        !custom
+            .compile("swift")
+            .unwrap()
+            .contains("_Concurrency.Task")
+    );
+    assert!(!custom.compile("js").unwrap().contains("Promise.resolve()"));
     reject_on_both(
         "import Concurrency func f() { let t = launch { 1 } t.value() }",
         "requires await",
@@ -727,6 +743,8 @@ fn javascript_requires_explicit_exports_for_overlapping_runtime_shapes() {
         "export func f(x: UInt8) {} export func f(x: Int32) {}",
         "export func f(x: Float32) {} export func f(x: UInt8) {}",
         "export class Foo { init(x: Int32) {} init(x: Float64) {} }",
+        "export struct Cell { let value: Int32 } export func f(x: Cell) {} export func f(x: inout Int32) {}",
+        "export func f(x: inout Int32) {} export func f(x: inout Float32) {}",
         "export interface API { func f(x: String?) func f(x: Int32?) }",
         "export struct Box<T> { let value: T } export func f(x: Box<Int32>) {} export func f(x: Box<String>) {}",
         "export func f(x: (String) -> Bool) {} export func f(x: (Bool) -> Bool) {}",

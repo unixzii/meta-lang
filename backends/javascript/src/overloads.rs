@@ -31,7 +31,15 @@ fn shape(module: &Module, ty: Ty) -> Shape<'_> {
     }
 }
 
-fn disjoint(module: &Module, a: Ty, b: Ty) -> bool {
+// An inout parameter accepts a cell. Only a primitive can always be
+// distinguished from the cell itself. Compare the contents of two cells.
+fn disjoint(module: &Module, (a_ref, a): (bool, Ty), (b_ref, b): (bool, Ty)) -> bool {
+    if a_ref != b_ref {
+        return matches!(
+            shape(module, if a_ref { b } else { a }),
+            Shape::Primitive(_)
+        );
+    }
     if a != module.tcx.required(a) && b != module.tcx.required(b) {
         return false;
     }
@@ -45,7 +53,12 @@ fn disjoint(module: &Module, a: Ty, b: Ty) -> bool {
 pub(super) fn guard(module: &Module, f: &Function) -> String {
     let mut tests = vec![format!("__metaArgs.length === {}", f.params.len())];
     for (i, p) in f.params.iter().enumerate() {
-        let arg = format!("__metaArgs[{i}]");
+        let arg = if p.inout {
+            tests.push(format!("__metaArgs[{i}] !== null && typeof __metaArgs[{i}] === \"object\" && \"value\" in __metaArgs[{i}]"));
+            format!("__metaArgs[{i}].value")
+        } else {
+            format!("__metaArgs[{i}]")
+        };
         let test = match shape(module, p.ty) {
             Shape::Any => continue,
             Shape::Primitive(kind) => format!("typeof {arg} === \"{kind}\""),
@@ -89,7 +102,7 @@ pub(super) fn function(module: &Module, f: &Function) -> String {
 
 #[derive(Default)]
 pub(super) struct Dispatch {
-    // A class must expose the same JS entry point as each requirement it implements.
+    // An implementation must expose the same JS entry point as each requirement it implements.
     aliases: BTreeMap<Rc<FunctionId>, String>,
     bridges: BTreeMap<Rc<FunctionId>, Vec<String>>,
 }
@@ -134,16 +147,11 @@ impl Dispatch {
         for data in module
             .types
             .values()
-            .filter(|d| d.kind == Kind::Class && !d.interfaces.is_empty())
+            .filter(|d| matches!(d.kind, Kind::Class | Kind::Struct) && !d.interfaces.is_empty())
         {
             for view in module.interfaces(&data.ty) {
                 let parent = &module.types[module.name(view)];
-                let subst = parent
-                    .type_params
-                    .iter()
-                    .copied()
-                    .zip(module.args(view).iter().copied())
-                    .collect();
+                let subst = module.member_subst(view, data.ty);
                 for req in parent.methods.values() {
                     let Some(witness) = module.implementation(data, req, &subst) else {
                         continue;
@@ -200,21 +208,16 @@ impl Dispatch {
     }
 
     fn validate_inherited(&self, module: &Module, data: &Nominal) -> Result<()> {
-        let mut seen = BTreeMap::<_, Vec<Vec<Ty>>>::new();
+        let mut seen = BTreeMap::<_, Vec<Vec<(bool, Ty)>>>::new();
         for view in std::iter::once(data.ty).chain(module.interfaces(&data.ty)) {
             let parent = &module.types[module.name(view)];
-            let subst = parent
-                .type_params
-                .iter()
-                .copied()
-                .zip(module.args(view).iter().copied())
-                .collect();
+            let subst = module.member_subst(view, data.ty);
             for method in parent.methods.values() {
                 let name = self.name(method);
                 let params = method
                     .params
                     .iter()
-                    .map(|p| module.tcx.substitute(p.ty, &subst))
+                    .map(|p| (p.inout, module.tcx.substitute(p.ty, &subst)))
                     .collect::<Vec<_>>();
                 let group = seen.entry(name).or_default();
                 if group.iter().any(|other| {
@@ -274,7 +277,7 @@ impl Dispatch {
                         .params
                         .iter()
                         .zip(&other.params)
-                        .any(|(a, b)| disjoint(module, a.ty, b.ty))
+                        .any(|(a, b)| disjoint(module, (a.inout, a.ty), (b.inout, b.ty)))
                 {
                     return Err(f.name.span.error(format!(
                         "JavaScript cannot distinguish overloads of '{}'. Use @jsName(\"...\") to export a separate entry point", f.name.text)));

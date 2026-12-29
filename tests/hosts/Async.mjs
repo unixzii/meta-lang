@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Counter, Page, Source, consume, forward, launch, lookup, onClick, optionalScore, read, retry, schedule, shared } from "./Async.mjs";
+import { Counter, Page, Source, consume, forward, launch, lookup, onClick, optionalScore, read, retry, schedule, shared, updateScore } from "./Async.mjs";
 
 const source = new Source();
 const task = forward(source);
@@ -25,8 +25,9 @@ const handle = shared();
 const first = await handle.value();
 first.add(9);
 const second = await handle.value();
-assert.equal(first, second);
-assert.equal(second.get(1), 9);
+assert.equal(first.get(1), 9);
+assert.equal(second.size, 1);
+assert.equal(await updateScore(), 42);
 
 const counter = new Counter();
 assert.equal(await read(counter, 3), 31);

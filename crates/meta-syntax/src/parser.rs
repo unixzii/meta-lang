@@ -241,6 +241,7 @@ impl Parser<'_> {
                 K::Export => std::mem::replace(&mut result.export, true),
                 K::External => std::mem::replace(&mut result.external, true),
                 K::Async => std::mem::replace(&mut result.is_async, true),
+                K::Mutating => std::mem::replace(&mut result.mutating, true),
                 K::Inline => std::mem::replace(&mut result.inline, true),
                 K::Open => std::mem::replace(&mut result.open, true),
                 K::Override => std::mem::replace(&mut result.overriding, true),
@@ -292,6 +293,7 @@ impl Parser<'_> {
                         is_async,
                         name,
                         args,
+                        members: Vec::new(),
                         optional: false,
                     });
                 }
@@ -312,10 +314,15 @@ impl Parser<'_> {
         } else {
             Vec::new()
         };
+        let mut members = Vec::new();
+        while self.eat(K::Dot) {
+            members.push(self.ident()?);
+        }
         Ok(Type {
             is_async,
             name,
             args,
+            members,
             optional: self.eat(K::Question),
         })
     }
@@ -342,9 +349,22 @@ impl Parser<'_> {
         }
         let mut fields = Vec::new();
         let mut methods = Vec::new();
+        let mut associated = Vec::new();
         if !external || self.at(K::LBrace) {
             self.expect(K::LBrace)?;
             while !self.eat(K::RBrace) {
+                if self.eat(K::Type) {
+                    let name = self.ident()?;
+                    let ty = if kind == Kind::Interface {
+                        self.eat(K::Colon).then(|| self.ty()).transpose()?
+                    } else {
+                        self.expect(K::Assign)?;
+                        Some(self.ty()?)
+                    };
+                    associated.push(Associated { name, ty });
+                    self.eat(K::Semi);
+                    continue;
+                }
                 let modifiers = self.modifiers()?;
                 if self.at(K::Func) || self.at(K::Init) {
                     methods.push(self.function(
@@ -379,6 +399,7 @@ impl Parser<'_> {
         Ok(Nominal {
             kind,
             bases,
+            associated,
             fields,
             methods,
         })
@@ -400,6 +421,7 @@ impl Parser<'_> {
             let name = self.ident()?;
             self.expect(K::Colon)?;
             params.push(Param {
+                inout: self.eat(K::Inout),
                 name,
                 ty: self.ty()?,
             });
@@ -802,8 +824,13 @@ impl Parser<'_> {
             self.expect(K::LParen)?;
             while !self.at(K::RParen) {
                 let label = self.label()?;
+                let inout = self.eat(K::Amp);
                 let value = self.expr()?;
-                self.pending_args.push(Argument { label, value });
+                self.pending_args.push(Argument {
+                    label,
+                    inout,
+                    value,
+                });
                 if !self.eat(K::Comma) {
                     break;
                 }
@@ -813,7 +840,11 @@ impl Parser<'_> {
         if trailing && self.at(K::LBrace) {
             let closure = self.closure()?;
             let value = self.tree.exprs.alloc(closure);
-            self.pending_args.push(Argument { label: None, value });
+            self.pending_args.push(Argument {
+                label: None,
+                inout: false,
+                value,
+            });
         }
         Ok(self.tree.arguments.list(self.pending_args.drain(mark..)))
     }

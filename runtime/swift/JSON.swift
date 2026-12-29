@@ -41,17 +41,17 @@ public final class JSONValue {
         return value
     }
 
-    public func iterator() -> any JSONIterator<JSONValue> {
+    public func iterator() -> JSONIterator<JSONValue> {
         let array = raw as? NSArray ?? []
-        return MetaRuntimeJSONIterator(array.count) { JSONValue(array[$0]) }
+        return JSONIterator(array.count) { JSONValue(array[$0]) }
     }
 
-    public func members() -> any JSONMembers {
-        MetaRuntimeJSONMembers(raw as? NSDictionary ?? [:])
+    public func members() -> JSONMembers {
+        JSONMembers(raw as? NSDictionary ?? [:])
     }
 }
 
-private final class MetaRuntimeJSONIterator<T>: JSONIterator {
+public struct JSONIterator<T> {
     private let count: Int
     private let read: (Int) -> T
     private var index = 0
@@ -61,22 +61,22 @@ private final class MetaRuntimeJSONIterator<T>: JSONIterator {
         self.read = read
     }
 
-    func hasNext() -> Bool { index < count }
-    func next() -> T {
+    public func hasNext() -> Bool { index < count }
+    public mutating func next() -> T {
         precondition(hasNext(), "IndexOutOfBounds")
         defer { index += 1 }
         return read(index)
     }
 }
 
-private final class MetaRuntimeJSONMembers: JSONMembers {
+public struct JSONMembers {
     private let object: NSDictionary
 
     init(_ object: NSDictionary) { self.object = object }
 
-    func iterator() -> any JSONIterator<JSONMember> {
+    public func iterator() -> JSONIterator<JSONMember> {
         let keys = object.allKeys
-        return MetaRuntimeJSONIterator(keys.count) { [object] index in
+        return JSONIterator(keys.count) { [object] index in
             let key = keys[index] as! String
             return JSONMember(key: key, value: JSONValue(object[key]))
         }
@@ -111,7 +111,7 @@ public func jsonFloat64(_ value: Double) -> Result<JSONValue, JSONError> {
 }
 
 // Retain the first error even if the caller later overwrites the same key.
-private struct MetaRuntimeJSONBuild {
+private struct JSONBuild {
     var failure: JSONError?
 
     mutating func accept(_ result: Result<JSONValue, JSONError>) -> Any? {
@@ -134,7 +134,7 @@ private struct MetaRuntimeJSONBuild {
 
 public final class JSONObjectBuilder {
     fileprivate var storage: [String: Any] = [:]
-    fileprivate var state = MetaRuntimeJSONBuild()
+    fileprivate var state = JSONBuild()
 
     public func put(_ key: String, _ value: String) { storage[key] = value }
     public func put(_ key: String, _ value: Bool) { storage[key] = value }
@@ -148,7 +148,7 @@ public final class JSONObjectBuilder {
 
 public final class JSONArrayBuilder {
     fileprivate var storage: [Any] = []
-    fileprivate var state = MetaRuntimeJSONBuild()
+    fileprivate var state = JSONBuild()
 
     public func add(_ value: String) { storage.append(value) }
     public func add(_ value: Bool) { storage.append(value) }

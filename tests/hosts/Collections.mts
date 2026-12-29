@@ -1,15 +1,16 @@
-import { firstOr, mutableListOf, mutableMapOf } from "./Collections.mjs";
-import type { List, MutableMap, Map } from "./Collections.mjs";
+import { firstOr, listOf, mapOf } from "./Collections.mjs";
+import type { Collection, List, ListIterator, Map } from "./Collections.mjs";
 
-const list = mutableListOf(1, 2);
-const read: List<number> = list;
-const first: number = firstOr(read, 0);
+const list: List<number> = listOf(1, 2);
+const first: number = firstOr(list, 0);
 list.add(first);
-// @ts-expect-error A read-only interface must not provide a mutator.
-read.add(3);
-const writer: MutableMap<string, number> = mutableMapOf();
-const reader: Map<string, number> = writer;
-writer.put("key", 42);
-const value: number | null = reader.get("key");
+const cursor: ListIterator<number> = list.iterator();
+const collection: Collection<number> = list;
+const item: number = collection.iterator().next();
+const map: Map<string, number> = mapOf();
+map.put("key", 42);
+const value: number | null = map.get("key");
 // @ts-expect-error The key type is part of the generic signature.
-reader.get(42);
+map.get(42);
+// @ts-expect-error A collection constraint only guarantees iteration and size.
+collection.add(3);

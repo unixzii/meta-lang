@@ -200,3 +200,33 @@ fn await_binds_to_the_call_before_arithmetic() {
         assert!(parse(0, invalid, "swift").is_err(), "{invalid}");
     }
 }
+
+#[test]
+fn associated_types_mutation_and_argument_markers_have_distinct_syntax() {
+    let source = "interface P { type E type C: Read<E> mutating func take(x: inout E) }
+        struct S: P { type E = Int32 type C = Cursor func f<T>(x: T) {} }
+        func send() { f(label: &object.items[0]) }";
+    let module = parse(0, source, "test").unwrap();
+    let ItemKind::Nominal(p) = &module.items[0].kind else {
+        panic!()
+    };
+    assert!(p.associated[0].ty.is_none());
+    assert!(p.associated[1].ty.is_some());
+    assert!(p.methods[0].modifiers.mutating);
+    let ItemKind::Function(take) = &p.methods[0].kind else {
+        panic!()
+    };
+    assert!(take.params[0].inout);
+    assert!(module.items[2].tree.arguments.as_slice()[0].inout);
+    for source in [
+        "interface P { type X: }",
+        "struct S { type X = }",
+        "func f(a: inout ) {}",
+        "func f() { g(&) }",
+        "func f(x: T.) {}",
+    ] {
+        let error = parse(4, source, "test").unwrap_err();
+        assert_eq!(error.span.file, 4);
+        assert!(error.span.start > 0);
+    }
+}

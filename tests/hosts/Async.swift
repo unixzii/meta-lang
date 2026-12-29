@@ -32,10 +32,12 @@ private func checkCalls(isolation: isolated any Actor) async {
     precondition(missing == 0 && present == 5)
 
     let handle = shared()
-    let first = await handle.value()
+    var first = await handle.value()
     first.add(9)
     let second = await handle.value()
-    precondition(first === second && second.get(1) == 9)
+    precondition(first.get(1) == 9 && second.size == 1)
+    let score = await updateScore()
+    precondition(score == 42)
 
     let counter = Counter()
     let hit = await read(counter, 3)

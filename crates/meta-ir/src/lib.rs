@@ -30,17 +30,14 @@ impl Module {
     /// The declaration pass rejects cycles and conflicting specializations.
     pub fn interfaces(&self, ty: &Ty) -> Vec<Ty> {
         let mut result = Vec::new();
-        let mut pending = vec![*ty];
+        // Lookup follows the bound, but parent arguments can project types
+        // from the original receiver (for example Base<Child.Item>).
+        let mut pending = vec![self.bound(*ty)];
         while let Some(next) = pending.pop()
-            && let TyKind::Named(name, args) = self.kind(next)
+            && let TyKind::Named(name, _) = self.kind(next)
         {
             let data = &self.types[name];
-            let subst = data
-                .type_params
-                .iter()
-                .copied()
-                .zip(args.iter().copied())
-                .collect();
+            let subst = self.member_subst(next, *ty);
             for interface in &data.interfaces {
                 let concrete = self.tcx.substitute(*interface, &subst);
                 if !result.contains(&concrete) {
@@ -68,10 +65,21 @@ impl Module {
         subst: &Substitution,
     ) -> Option<&'a Function> {
         data.methods.overloads(&required.id.name).iter().find(|f| {
-            f.params.iter().map(|p| p.ty).eq(required
+            if required.type_params.len() != f.type_params.len() {
+                return false;
+            }
+            let mut subst = subst.clone();
+            subst.extend(
+                required
+                    .type_params
+                    .iter()
+                    .copied()
+                    .zip(f.type_params.iter().copied()),
+            );
+            f.params.iter().map(|p| (p.inout, p.ty)).eq(required
                 .params
                 .iter()
-                .map(|p| self.tcx.substitute(p.ty, subst)))
+                .map(|p| (p.inout, self.tcx.substitute(p.ty, &subst))))
         })
     }
 
@@ -134,11 +142,20 @@ pub struct Nominal {
     pub meta: Metadata,
     pub base: Option<String>,
     pub interfaces: Vec<Ty>,
+    pub associated: BTreeMap<String, Associated>,
     pub cases: Vec<EnumCase>,
     /// Declaration order is also the order of memberwise constructor arguments.
     pub fields: Vec<Field>,
     pub methods: Functions,
     pub operators: BTreeMap<Operator, Vec<OperatorBinding>>,
+}
+
+#[derive(Debug)]
+pub struct Associated {
+    pub name: Ident,
+    /// A projection for an interface requirement, the actual type for a witness.
+    pub ty: Ty,
+    pub bound: Option<Ty>,
 }
 
 #[derive(Debug)]
@@ -195,6 +212,7 @@ pub struct Initialization {
 
 #[derive(Debug, Clone)]
 pub struct Param {
+    pub inout: bool,
     pub name: Ident,
     pub ty: Ty,
 }
@@ -278,6 +296,7 @@ pub struct Function {
     pub type_params: Vec<Ty>,
     pub bounds: BTreeMap<String, Ty>,
     pub inline: bool,
+    pub mutating: bool,
     pub is_async: bool,
     pub variadic: bool,
     pub overrides: bool,
@@ -302,6 +321,7 @@ pub enum LocalId {
     User(Symbol),
     /// A callback can mutate this binding between reads in an inline body.
     Mutable(Symbol),
+    Inout(Symbol),
     Capture(u32),
     Iterator(u32),
     Pattern(u32, u32),
@@ -311,7 +331,7 @@ pub enum LocalId {
 impl LocalId {
     pub fn name(self, module: &Module) -> std::borrow::Cow<'_, str> {
         match self {
-            Self::User(s) | Self::Mutable(s) => (&module.symbols[s]).into(),
+            Self::User(s) | Self::Mutable(s) | Self::Inout(s) => (&module.symbols[s]).into(),
             Self::Capture(n) => format!("__metaCapture{n}").into(),
             Self::Pattern(file, pos) => format!("__metaPattern{file}_{pos}").into(),
             Self::Iterator(n) => format!("__metaIterator{n}").into(),
@@ -362,24 +382,38 @@ impl ExprPool {
     /// Does evaluating this expression suspend? A closure body runs later,
     /// but its capture initializers are evaluated in the enclosing scope.
     pub fn suspends(&self, expr: &Expr) -> bool {
-        let child = |id| self.suspends(&self.nodes[id]);
+        self.any_evaluated(expr, &|node| {
+            matches!(node, Node::Call { awaited: true, .. })
+        })
+    }
+
+    /// Walk the expressions evaluated now, skipping nested closure bodies.
+    pub fn any_evaluated(&self, expr: &Expr, test: &impl Fn(&Node) -> bool) -> bool {
+        if test(&expr.node) {
+            return true;
+        }
+        let child = |id| self.any_evaluated(&self.nodes[id], test);
         match &expr.node {
-            Node::Switch(value, arms) => child(*value) || arms.iter().any(|arm| child(arm.body)),
-            Node::Call {
-                awaited,
-                receiver,
-                args,
-                ..
-            } => {
-                *awaited
-                    || receiver.is_some_and(child)
-                    || self.nodes[*args].iter().any(|arg| self.suspends(arg))
+            Node::Switch(value, arms) => {
+                child(*value)
+                    || arms
+                        .iter()
+                        .any(|arm| arm.guard.is_some_and(child) || child(arm.body))
+            }
+            Node::Call { receiver, args, .. } => {
+                receiver.is_some_and(child)
+                    || self.nodes[*args]
+                        .iter()
+                        .any(|arg| self.any_evaluated(arg, test))
             }
             Node::Closure(c) => c.captures.iter().any(|entry| child(entry.value)),
             Node::Unary(_, id) | Node::Coerce(id) | Node::Field { receiver: id, .. } => child(*id),
             Node::Binary(_, lhs, rhs) => child(*lhs) || child(*rhs),
             Node::Scope(bindings, body) => {
-                bindings.iter().any(|(_, arg)| self.suspends(arg)) || child(*body)
+                bindings
+                    .iter()
+                    .any(|(_, arg)| self.any_evaluated(arg, test))
+                    || child(*body)
             }
             _ => false,
         }
@@ -398,6 +432,8 @@ pub enum Stmt {
     },
     Assign {
         target: ExprId,
+        /// Compound updates evaluate a potentially indexed location just once.
+        op: Option<Binary>,
         value: ExprId,
     },
     Expr(ExprId),
@@ -512,10 +548,22 @@ pub enum Target {
     /// The receiver evaluates to a function value.
     Indirect,
     Function(Rc<FunctionId>),
+    /// Reads call the getter. A writable path can use the paired setter.
+    Index(Rc<WritableIndex>),
     Construct(usize),
     /// Index in the result type’s declaration-ordered case table.
     Case(usize),
     Builtin(Builtin),
+}
+
+impl Target {
+    pub fn function(&self) -> Option<&Rc<FunctionId>> {
+        match self {
+            Self::Function(id) => Some(id),
+            Self::Index(pair) => Some(&pair.get),
+            _ => None,
+        }
+    }
 }
 
 /// Operations whose meaning must agree across host standard libraries.

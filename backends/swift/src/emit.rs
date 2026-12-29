@@ -12,7 +12,40 @@ struct PatternPlan {
 impl<'a> Generator<'a> {
     pub fn emit(&mut self) -> String {
         let mut w = Writer::new(4);
+        // An associated type may have the same name as a top-level type.
+        // Give the global a distinct spelling inside that member scope.
+        let mut globals = BTreeSet::new();
         for data in self.module.types.values().filter(|d| !d.meta.external) {
+            for member in data.associated.keys() {
+                if let Some(global) = self.module.types.get(member)
+                    && globals.insert(member)
+                {
+                    let params = if global.kind == Kind::Interface {
+                        String::new()
+                    } else {
+                        generics(&global.generics)
+                    };
+                    let access = if global.meta.external || global.meta.exported {
+                        "public "
+                    } else {
+                        ""
+                    };
+                    w.line(format!(
+                        "{access}typealias __metaGlobal_{member}{params} = {}{params}",
+                        self.type_name(member)
+                    ));
+                }
+            }
+        }
+        for data in self.module.types.values().filter(|d| !d.meta.external) {
+            for member in data
+                .associated
+                .keys()
+                .filter(|name| globals.contains(*name))
+            {
+                self.aliases
+                    .insert(member.to_owned(), format!("__metaGlobal_{member}"));
+            }
             let name = ident(&data.name.text);
             let prefix = access(&data.meta);
             let conformances = data
@@ -23,25 +56,43 @@ impl<'a> Generator<'a> {
             match data.kind {
                 Kind::Interface => {
                     let primary = self.associated(data);
+                    self.aliases
+                        .extend(data.generics.iter().cloned().zip(primary.iter().cloned()));
                     let parents = if conformances.is_empty() {
-                        "AnyObject".into()
+                        String::new()
                     } else {
-                        conformances.join(", ")
+                        format!(": {}", conformances.join(", "))
                     };
-                    w.open_fmt(format_args!(
-                        "{prefix}protocol {name}{}: {parents}",
-                        generic_list(&primary)
-                    ));
-                    if data
-                        .interfaces
-                        .iter()
-                        .all(|t| self.module.args(*t).is_empty())
-                    {
-                        for ty in &primary {
-                            w.line_fmt(format_args!("associatedtype {ty}"));
+                    let mut equalities = Vec::new();
+                    for parent in &data.interfaces {
+                        let source = &self.module.types[self.module.name(*parent)];
+                        for (n, t) in self
+                            .associated(source)
+                            .iter()
+                            .zip(self.module.args(*parent).iter())
+                        {
+                            equalities.push(format!("{n} == {}", self.ty(t)));
                         }
                     }
-                    self.aliases = data.generics.iter().cloned().zip(primary).collect();
+                    let constraints = if equalities.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" where {}", equalities.join(", "))
+                    };
+                    w.open_fmt(format_args!(
+                        "{prefix}protocol {name}{}{parents}{constraints}",
+                        generic_list(&primary)
+                    ));
+                    for ty in &primary {
+                        w.line_fmt(format_args!("associatedtype {ty}"));
+                    }
+                    for (key, item) in &data.associated {
+                        let bound = item
+                            .bound
+                            .map(|t| format!(": {}", self.ty(&t)))
+                            .unwrap_or_default();
+                        w.line_fmt(format_args!("associatedtype {}{bound}", ident(key)));
+                    }
                     for field in &data.fields {
                         let accessors = if field.mutable { "get set" } else { "get" };
                         w.line_fmt(format_args!(
@@ -53,7 +104,6 @@ impl<'a> Generator<'a> {
                     for method in data.methods.values() {
                         w.line(self.signature(method, true, false));
                     }
-                    self.aliases.clear();
                 }
                 Kind::Enum => {
                     w.open_fmt(format_args!(
@@ -101,6 +151,13 @@ impl<'a> Generator<'a> {
                         "{prefix}{keyword} {name}{}{inheritance}",
                         generics(&data.generics)
                     ));
+                    for (key, item) in &data.associated {
+                        w.line_fmt(format_args!(
+                            "{prefix}typealias {} = {}",
+                            ident(key),
+                            self.ty(&item.ty)
+                        ));
+                    }
                     let mut defined = BTreeSet::new();
                     for interface in self.module.interfaces(&data.ty) {
                         let source = &self.module.types[self.module.name(interface)];
@@ -147,13 +204,85 @@ impl<'a> Generator<'a> {
                 }
             }
             w.close();
+            // In a generic extension the concrete sibling cannot win a
+            // second overload search after an explicit Meta specialization.
+            if data.kind == Kind::Interface {
+                for f in data.methods.values() {
+                    if !self.overloaded_requirements.contains(&f.id) {
+                        continue;
+                    }
+                    self.forwards_isolation = self.callers.contains(&f.id);
+                    w.open(format!("extension {name}"));
+                    let helper = self.function_name(f);
+                    w.open(self.named_signature(f, &helper, "fileprivate ", false, f.mutating));
+                    self.forward(f, &format!("self.{}", ident(&f.name.text)), &mut w);
+                    w.close();
+                    w.close();
+                    self.forwards_isolation = false;
+                }
+            }
+            self.aliases.clear();
             w.blank();
         }
         for f in self.module.functions.values().filter(|f| f.emitted()) {
             self.function(f, &mut w);
             w.blank();
         }
+        self.emit_optional_witnesses(&mut w);
+        self.emit_subscripts(&mut w);
         w.finish()
+    }
+
+    // A paired getter/setter is also a writable Swift location. A labeled
+    // subscript lets Swift evaluate its key once and own nested writeback.
+    fn emit_subscripts(&mut self, w: &mut Writer) {
+        for pair in std::mem::take(&mut self.features.subscripts) {
+            let WritableIndex {
+                owner: receiver,
+                get,
+                set,
+            } = pair.as_ref();
+            let owner = &self.module.types[receiver];
+            let source = &self.module.types[get.owner.as_ref().unwrap()];
+            let getter = self.module.function(get);
+            let setter = self.module.function(set);
+            w.open(format!("extension {}", self.type_name(&owner.name.text)));
+            if source.kind == Kind::Interface {
+                self.aliases = source
+                    .generics
+                    .iter()
+                    .cloned()
+                    .zip(self.associated(source))
+                    .collect();
+            }
+            w.open(format!(
+                "fileprivate subscript(__meta_{receiver}_{}_{} key: {}) -> {}",
+                get.name,
+                get.index,
+                self.ty(&getter.params[0].ty),
+                self.ty(&getter.result)
+            ));
+            let read = labeled(&self.labels(getter)[0], "key".into());
+            let labels = self.labels(setter);
+            let key = labeled(&labels[0], "key".into());
+            let val = labeled(&labels[1], "newValue".into());
+            w.line(format!(
+                "get {{ self.{}({read}) }}",
+                self.function_name(getter)
+            ));
+            let prefix = if !setter.mutating && owner.kind != Kind::Class {
+                "nonmutating "
+            } else {
+                ""
+            };
+            w.line(format!(
+                "{prefix}set {{ self.{}({key}, {val}) }}",
+                self.function_name(setter)
+            ));
+            w.close();
+            w.close();
+            self.aliases.clear();
+        }
     }
 
     fn initializer(&mut self, data: &Nominal, init: Option<&Function>, w: &mut Writer) {
@@ -222,9 +351,14 @@ impl<'a> Generator<'a> {
             }
             write!(
                 out,
-                "{}: {}",
+                "{}: {}{}",
                 escaped(&p.name.text),
-                self.parameter_type(&p.ty)
+                if p.inout { "inout " } else { "" },
+                if p.inout {
+                    self.ty(&p.ty)
+                } else {
+                    self.parameter_type(&p.ty)
+                }
             )
             .unwrap();
         }
@@ -235,10 +369,26 @@ impl<'a> Generator<'a> {
         let prefix = if protocol {
             ""
         } else if !wrapper && self.generic_overload(f) {
-            "private "
+            "fileprivate "
         } else {
             access(&f.meta)
         };
+        let name = if wrapper || protocol {
+            ident(&f.name.text)
+        } else {
+            self.function_name(f)
+        };
+        self.named_signature(f, &name, prefix, protocol, f.mutating)
+    }
+
+    pub(super) fn named_signature(
+        &mut self,
+        f: &Function,
+        name: &str,
+        prefix: &str,
+        protocol: bool,
+        mutating: bool,
+    ) -> String {
         let effect = if f.is_async { " async" } else { "" };
         let isolation = if f.is_async {
             "nonisolated(nonsending) "
@@ -255,28 +405,25 @@ impl<'a> Generator<'a> {
                 params.push_str(" = #isolation");
             }
         }
-        let qualifier = if f.overrides { "override " } else { "" };
+        let qualifier = if f.overrides {
+            "override "
+        } else if mutating {
+            "mutating "
+        } else {
+            ""
+        };
         let result = if f.result == Ty::UNIT {
             String::new()
         } else {
             format!(" -> {}", self.ty(&f.result))
         };
         format!(
-            "{prefix}{qualifier}{isolation}func {}{}({}){effect}{result}",
-            if wrapper {
-                ident(&f.name.text)
-            } else {
-                self.function_name(f)
-            },
+            "{prefix}{qualifier}{isolation}func {name}{}({}){effect}{result}",
             generic_list(
                 &f.generics
                     .iter()
                     .map(|n| match f.bounds.get(n) {
-                        Some(bound) => format!(
-                            "{}: {}",
-                            ident(n),
-                            self.ty(bound).trim_start_matches("any ")
-                        ),
+                        Some(bound) => format!("{}: {}", ident(n), self.ty(bound)),
                         None => ident(n),
                     })
                     .collect::<Vec<_>>()
@@ -285,19 +432,23 @@ impl<'a> Generator<'a> {
         )
     }
 
+    fn forward(&self, f: &Function, name: &str, w: &mut Writer) {
+        let params = f
+            .params
+            .iter()
+            .map(|p| format!("{}{}", if p.inout { "&" } else { "" }, ident(&p.name.text)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let args = self.isolated_arguments(f, params);
+        let effect = if f.is_async { "await " } else { "" };
+        w.line(format!("return {effect}{name}({args})"));
+    }
+
     fn function(&mut self, f: &Function, w: &mut Writer) {
         self.forwards_isolation = self.callers.contains(&f.id);
-        if f.meta.exported && self.generic_overload(f) {
+        if (f.meta.exported || f.id.owner.is_some()) && self.generic_overload(f) {
             w.open(self.signature(f, false, true));
-            let params = f
-                .params
-                .iter()
-                .map(|p| ident(&p.name.text))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let args = self.isolated_arguments(f, params);
-            let effect = if f.is_async { "await " } else { "" };
-            w.line(format!("return {effect}{}({args})", self.function_name(f)));
+            self.forward(f, &self.function_name(f), w);
             w.close();
         }
         w.open(self.signature(f, false, false));
@@ -470,11 +621,26 @@ impl<'a> Generator<'a> {
                         self.operand(pool, &pool.nodes[*value])
                     ));
                 }
-                Stmt::Assign { target, value } => w.line_fmt(format_args!(
-                    "{} = {}",
-                    self.operand(pool, &pool.nodes[*target]),
-                    self.operand(pool, &pool.nodes[*value])
-                )),
+                Stmt::Assign { target, op, value } => {
+                    let lhs = &pool.nodes[*target];
+                    let place = self.place(pool, lhs);
+                    let rhs = self.operand(pool, &pool.nodes[*value]);
+                    match op {
+                        None => w.line_fmt(format_args!("{place} = {rhs}")),
+                        Some(op @ (Binary::Div | Binary::Rem)) if lhs.ty.integer() => {
+                            // Swift's signed division can trap on min / -1.
+                            let ty = self.ty(&lhs.ty);
+                            let update = self.binary(*op, &lhs.ty, "a", "b");
+                            w.line(format!(
+                                "({{ (a: inout {ty}, b: {ty}) in a = {update} }})(&{place}, {rhs})"
+                            ));
+                        }
+                        Some(op) => {
+                            let prefix = if lhs.ty.integer() { "&" } else { "" };
+                            w.line_fmt(format_args!("{place} {prefix}{}= {rhs}", operator(*op)));
+                        }
+                    }
+                }
                 Stmt::Expr(expr) => {
                     let discard = if pool.nodes[*expr].ty != Ty::UNIT {
                         "_ = "

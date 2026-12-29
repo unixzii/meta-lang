@@ -1,0 +1,24 @@
+import assert from "node:assert/strict";
+import { Count, Editor, observe, Pair, Picker, Span, checkValues, exchange, first, increment, countWhere } from "./Values.mjs";
+
+assert.equal(checkValues(), true);
+const source = new Count(1, 10);
+const old = observe(source, () => source.next());
+assert.equal(old.current, 1);
+assert.equal(source.current, 2);
+const editor = new Editor();
+const word = { value: "hello" };
+editor.apply(word, text => editor.apply(text));
+assert.equal(word.value, "hello.");
+const span = new Span(7, 12);
+assert.equal(first(new Span(0, 0)), null);
+assert.equal(new Picker().pick(span), 7);
+const pair = new Pair(1, 2);
+pair.swap();
+assert.equal(pair.choose("?", n => String(n)), "2");
+const a = { value: 5 }, b = { value: 9 };
+exchange(a, b);
+increment(a);
+assert.equal(a.value, 10);
+assert.equal(b.value, 5);
+console.log("values", countWhere(span, x => x >= 7), first(span));

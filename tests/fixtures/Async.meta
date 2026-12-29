@@ -73,8 +73,29 @@ export async func optionalScore(load: (async () -> Int32?)?) -> Int32 {
     return (await task.value()) ?? 0
 }
 
-export func shared() -> Task<MutableList<Int32>> {
-    return launch { mutableListOf(1) }
+export func shared() -> Task<List<Int32>> {
+    return launch { listOf(1) }
+}
+
+struct Score {
+    var points: Int32
+
+    mutating async func add(load: async () -> Int32) {
+        this.points += await load()
+    }
+}
+
+async func increase(points: inout Int32, load: async () -> Int32) {
+    points += await load()
+}
+
+export async func updateScore() -> Int32 {
+    var scores = listOf(Score(39))
+    let initial = scores
+    await increase(&scores[0].points) { 1 }
+    await scores[0].add { 2 }
+    if initial[0].points != 39 { return 0 }
+    return scores[0].points
 }
 
 export func schedule(action: () -> Unit) {
@@ -111,7 +132,7 @@ async func run<T>(body: async () -> T) -> T {
     return await body()
 }
 
-export async func read(reader: Reader, cached: Int32?) -> Int32 {
+export async func read<R: Reader>(reader: R, cached: Int32?) -> Int32 {
     let op = async { [reader] in await reader.next() }
     let a = cached ?? twice(await op())
     if a == 0 && await reader.next() > 0 { return 0 }

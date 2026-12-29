@@ -59,7 +59,7 @@ struct Panel {
         return -1
     }
 
-    func frame(c: Surface, selected: Int32, pointer: Float64x2) {
+    func frame<S: Surface>(c: S, selected: Int32, pointer: Float64x2) {
         let left = this.x + this.margin()
         let right = this.x + this.width - this.margin()
         let top = this.y + this.titleHeight() * 0.5
@@ -109,7 +109,7 @@ struct Panel {
         }
     }
 
-    func grid(c: Surface, n: Int32) {
+    func grid<S: Surface>(c: S, n: Int32) {
         let o = this.origin()
         let side = this.side()
         var gray = 0.16
@@ -150,13 +150,13 @@ func panel(width: Float64, height: Float64, output: Bool) -> Panel {
     return Panel(width * offset, 0, width * 0.5, height, output)
 }
 
-func handle(c: Surface, a: Float64x2, b: Float64x2) {
+func handle<S: Surface>(c: S, a: Float64x2, b: Float64x2) {
     c.line(a.x, a.y, b.x, b.y, 1, 0.53)
     c.circle(b.x, b.y, 3.8, 0.85)
     c.circle(b.x, b.y, 2.5, 0.04)
 }
 
-func drawOutline(c: Surface, view: Panel, path: Outline, hover: Int32) {
+func drawOutline<S: Surface>(c: S, view: Panel, path: Outline, hover: Int32) {
     let points = path.points
     for s in path.segments {
         let a = view.point(points[s.start])
@@ -187,7 +187,7 @@ func drawOutline(c: Surface, view: Panel, path: Outline, hover: Int32) {
     }
 }
 
-func drawPixels(c: Surface, view: Panel, runs: List<Run>, n: Int32) {
+func drawPixels<S: Surface>(c: S, view: Panel, runs: List<Run>, n: Int32) {
     let o = view.origin()
     let unit = view.side() / Float64(n)
     for run in runs {
@@ -196,7 +196,7 @@ func drawPixels(c: Surface, view: Panel, runs: List<Run>, n: Int32) {
     }
 }
 
-func scan(c: Surface, view: Panel, hits: List<Crossing>, y: Float64, row: Int32) {
+func scan<S: Surface>(c: S, view: Panel, hits: List<Crossing>, y: Float64, row: Int32) {
     let o = view.origin()
     let side = view.side()
     let py = o.y + y * side

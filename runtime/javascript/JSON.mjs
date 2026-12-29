@@ -43,29 +43,52 @@ export class JSONValue {
 
   iterator() {
     const length = Array.isArray(this.#raw) ? this.#raw.length : 0;
-    return __metaJSONIterator(length, i => this.element(i));
+    return new JSONIterator(length, i => this.element(i));
   }
 
   members() {
     const keys = this.kind === JSONKind.object ? Object.keys(this.#raw) : [];
-    return {
-      iterator: () => __metaJSONIterator(keys.length, i => new JSONMember(keys[i], this.field(keys[i]))),
-    };
+    return new JSONMembers(this, keys);
   }
 }
 
 function __metaJSONNode(raw) { return new JSONValue(__metaJSONRaw, raw); }
 const __metaJSONMissing = __metaJSONNode(undefined);
 
-function __metaJSONIterator(length, read) {
-  let index = 0;
-  return {
-    hasNext() { return index < length; },
-    next() {
-      if (index >= length) throw new RangeError("IndexOutOfBounds");
-      return read(index++);
-    },
-  };
+export class JSONIterator {
+  #length;
+  #read;
+  #index;
+
+  constructor(length, read, index = 0) {
+    this.#length = length;
+    this.#read = read;
+    this.#index = index;
+  }
+
+  __metaCopy() { return new JSONIterator(this.#length, this.#read, this.#index); }
+  hasNext() { return this.#index < this.#length; }
+  next() {
+    if (!this.hasNext()) throw new RangeError("IndexOutOfBounds");
+    return this.#read(this.#index++);
+  }
+}
+
+export class JSONMembers {
+  #object;
+  #keys;
+
+  constructor(object, keys) {
+    this.#object = object;
+    this.#keys = keys;
+  }
+
+  iterator() {
+    return new JSONIterator(this.#keys.length, i => {
+      const key = this.#keys[i];
+      return new JSONMember(key, this.#object.field(key));
+    });
+  }
 }
 
 // JS accepts isolated surrogate escapes. Check decoded keys and strings

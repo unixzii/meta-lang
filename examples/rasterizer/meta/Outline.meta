@@ -32,16 +32,16 @@ struct Edge {
 
 // The editor and scan converter share one normalized, y-down coordinate space.
 class Outline {
-    let points: MutableList<Float64x2>
-    let segments: MutableList<Segment>
-    let edges: MutableList<Edge>
+    var points: List<Float64x2>
+    var segments: List<Segment>
+    var edges: List<Edge>
     private let center: Float64x2
     private let scale: Float64x2
     private var first: Int32 = 0
     private var last: Int32 = 0
 
-    init(center: Float64x2, scale: Float64x2, points: MutableList<Float64x2>,
-         segments: MutableList<Segment>, edges: MutableList<Edge>) {
+    init(center: Float64x2, scale: Float64x2, points: List<Float64x2>,
+         segments: List<Segment>, edges: List<Edge>) {
         this.points = points
         this.segments = segments
         this.edges = edges
@@ -123,5 +123,5 @@ class Outline {
 
 func outline(x: Float64, y: Float64, extent: Float64) -> Outline {
     return Outline(Float64x2(x, y), Float64x2(0.81, -0.81) / extent,
-        mutableListOf<Float64x2>(), mutableListOf<Segment>(), mutableListOf<Edge>())
+        listOf<Float64x2>(), listOf<Segment>(), listOf<Edge>())
 }

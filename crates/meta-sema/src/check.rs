@@ -1,3 +1,4 @@
+mod access;
 mod closures;
 mod coverage;
 mod overloads;
@@ -112,7 +113,7 @@ pub(crate) struct Checker<'a> {
     pub tree: &'a ast::Tree,
     pub module: &'a Module,
     pub owner: Option<&'a Nominal>,
-    pub generics: &'a [Ty],
+    pub generics: types::Scope<'a>,
     pub locals: BTreeMap<Symbol, Binding>,
     receiver: Option<Symbol>,
     result: Option<Ty>,
@@ -136,13 +137,17 @@ impl<'a> Checker<'a> {
         if let Some(f) = function {
             for p in &f.params {
                 let symbol = module.symbols.lookup(&p.name.text).unwrap();
-                locals.insert(symbol, Binding::local(symbol, p.ty, false));
+                let mut binding = Binding::local(symbol, p.ty, false);
+                if p.inout {
+                    binding.id = LocalId::Inout(symbol);
+                }
+                locals.insert(symbol, binding);
             }
         }
-        let generics = owner
-            .map(|t| t.type_params.as_slice())
-            .or_else(|| function.map(|f| f.type_params.as_slice()))
-            .unwrap_or_default();
+        let generics = types::Scope {
+            owner,
+            params: function.map_or(&[], |f| f.type_params.as_slice()),
+        };
         Self {
             pool: Default::default(),
             module,
@@ -415,7 +420,7 @@ impl<'a> Checker<'a> {
                     }
                     result.push(Stmt::Local {
                         name: temp,
-                        mutable: false,
+                        mutable: self.mutating_call(&next) || self.mutating_call(&condition),
                         ty: iterator.ty,
                         value: self.alloc(iterator),
                     });
@@ -478,12 +483,9 @@ impl<'a> Checker<'a> {
         op: Option<Binary>,
         value: &ast::ExprId,
     ) -> Result<Stmt> {
-        if let E::Index(obj, idx) = &self.tree.exprs[*target].kind {
-            if op.is_some() {
-                return Err(self.tree.exprs[*target]
-                    .span
-                    .error("compound subscript assignment is unsupported"));
-            }
+        if let E::Index(obj, idx) = &self.tree.exprs[*target].kind
+            && op.is_none()
+        {
             let receiver = self.expr(obj, None)?;
             let call = self.operator_call(
                 receiver,
@@ -494,41 +496,14 @@ impl<'a> Checker<'a> {
             return Ok(Stmt::Expr(self.alloc(call)));
         }
         let target = self.expr(target, None)?;
-        let mutable = match &target.node {
-            Node::Local(LocalId::Mutable(_)) => true,
-            Node::Field {
-                owner,
-                name,
-                receiver,
-            } => {
-                if op.is_some()
-                    && !matches!(
-                        self.pool.borrow().nodes[*receiver].node,
-                        Node::This | Node::Local(_)
-                    )
-                {
-                    return Err(target
-                        .span
-                        .error("compound assignment requires a stable receiver"));
-                }
-                self.module.types[&self.module.symbols[*owner]]
-                    .field(&self.module.symbols[*name])
-                    .unwrap()
-                    .mutable
-            }
-            _ => false,
-        };
-        if !mutable {
-            return Err(target.span.error("cannot assign to an immutable value"));
-        }
+        self.check_assignment(&target)?;
         let value = self.expected(value, &target.ty)?;
-        let value = if let Some(op) = op {
-            self.binary(op, target.clone(), value, target.span)?
-        } else {
-            value
-        };
+        if let Some(op) = op {
+            self.binary_type(op, &target, &value, target.span)?;
+        }
         Ok(Stmt::Assign {
             target: self.alloc(target),
+            op,
             value: self.alloc(value),
         })
     }
@@ -538,22 +513,11 @@ impl<'a> Checker<'a> {
         self.coerce(actual, expected)
     }
 
-    pub fn bound<'t>(&'t self, ty: &'t Ty) -> &'t Ty {
-        if let TyKind::Param(name) = self.module.kind(*ty)
-            && let Some(bound) = self.function.and_then(|f| f.bounds.get(name))
-        {
-            return bound;
-        }
-        ty
-    }
-
     pub fn coerce(&self, actual: Expr, expected: &Ty) -> Result<Expr> {
         if &actual.ty == expected {
             return Ok(actual);
         }
-        if assignable(&actual.ty, expected, self.module)
-            || assignable(self.bound(&actual.ty), expected, self.module)
-        {
+        if assignable(&actual.ty, expected, self.module) {
             return Ok(Expr {
                 span: actual.span,
                 ty: *expected,
@@ -589,6 +553,9 @@ impl<'a> Checker<'a> {
             }
             E::Name(name) => {
                 if let Some(local) = self.locals.get(name) {
+                    if self.in_closure && matches!(local.id, LocalId::Inout(_)) {
+                        return Err(span.error("a closure cannot capture an inout parameter; use an explicit value capture"));
+                    }
                     local.read()
                 } else {
                     let text = &self.module.symbols[*name];
@@ -605,6 +572,7 @@ impl<'a> Checker<'a> {
                                 .iter()
                                 .find(|f| {
                                     f.generics.is_empty()
+                                        && !f.params.iter().any(|p| p.inout)
                                         && f.is_async == sig.is_async
                                         && f.result == sig.result()
                                         && f.params
@@ -619,6 +587,11 @@ impl<'a> Checker<'a> {
                                 })?
                         }
                     };
+                    if f.params.iter().any(|p| p.inout) {
+                        return Err(
+                            span.error("a function with inout parameters requires a direct call")
+                        );
+                    }
                     if !f.generics.is_empty() || f.variadic || (f.inline && !f.meta.exported) {
                         return Err(
                             span.error("function reference requires a concrete emitted signature")
@@ -639,6 +612,9 @@ impl<'a> Checker<'a> {
                     self.locals[&symbol].read()
                 } else {
                     let data = self.owner.ok_or_else(|| span.error("missing receiver"))?;
+                    if self.in_closure && self.function.is_some_and(|f| f.mutating) {
+                        return Err(span.error("a closure cannot capture a mutating receiver; use an explicit value capture"));
+                    }
                     (data.ty, Node::This)
                 }
             }
@@ -808,6 +784,15 @@ impl<'a> Checker<'a> {
     }
 
     fn binary(&self, op: Binary, a: Expr, b: Expr, span: Span) -> Result<Expr> {
+        let ty = self.binary_type(op, &a, &b, span)?;
+        Ok(Expr {
+            span,
+            ty,
+            node: Node::Binary(op, self.alloc(a), self.alloc(b)),
+        })
+    }
+
+    fn binary_type(&self, op: Binary, a: &Expr, b: &Expr, span: Span) -> Result<Ty> {
         use Binary::*;
         let ty = match op {
             Coalesce
@@ -842,11 +827,7 @@ impl<'a> Checker<'a> {
                 )));
             }
         };
-        Ok(Expr {
-            span,
-            ty,
-            node: Node::Binary(op, self.alloc(a), self.alloc(b)),
-        })
+        Ok(ty)
     }
 
     pub fn access(&self, owner: &Nominal, meta: &Metadata, span: Span) -> Result<()> {

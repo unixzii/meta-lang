@@ -178,9 +178,8 @@ fn arithmetic_uses_the_left_operand_and_preserves_builtin_rules() {
 #[test]
 fn conversion_ranking_uses_static_types_and_diagnoses_ties() {
     let source = r#"
-        interface View {}
-        interface Other {}
-        class Button: View, Other {}
+        @native("View") external open class View { init() }
+        class Button: View { init(): super() {} }
         interface Ops {
             @operator("+") func optional(v: Button?) -> Int32
             @operator("+") func view(v: View) -> Bool
@@ -188,14 +187,14 @@ fn conversion_ranking_uses_static_types_and_diagnoses_ties() {
             @operator("-") func button(v: Button) -> String
             @operator("*") func multiply(v: Float64) -> String
             @operator("*") func scale(v: Int32) -> Bool
-            @operator("/") func viaView(v: View) -> Bool
-            @operator("/") func viaOther(v: Other) -> Bool
+            @operator("/") func viaView(v: View?) -> Bool
+            @operator("/") func viaOther(v: Button?) -> Bool
             @operator("%") func number(v: Int32?) -> Bool
             @operator("%") func text(v: String?) -> Bool
         }
     "#;
     check(&format!(
-        "{source} func f(o: Ops, b: Button, v: View) {{
+        "{source} func f<O: Ops>(o: O, b: Button, v: View) {{
         let a: Bool = o + b
         let c: String = o - b
         let d: Bool = o - v
@@ -207,9 +206,9 @@ fn conversion_ranking_uses_static_types_and_diagnoses_ties() {
     }}"
     ))
     .unwrap();
-    for expr in ["o / Button()", "o % null"] {
+    for expr in ["o / null", "o % null"] {
         rejects(
-            &format!("{source} func f(o: Ops) -> Bool {{ return {expr} }}"),
+            &format!("{source} func f<O: Ops>(o: O) -> Bool {{ return {expr} }}"),
             "ambiguous operator",
         );
     }
@@ -224,11 +223,11 @@ fn specialization_can_make_distinct_declarations_ambiguous() {
         }
     "#;
     check(&format!(
-        "{source} func f(s: Sink<Int32>) -> String {{ return s + \"x\" }}"
+        "{source} func f<S: Sink<Int32>>(s: S) -> String {{ return s + \"x\" }}"
     ))
     .unwrap();
     rejects(
-        &format!("{source} func f(s: Sink<String>) -> String {{ return s + \"x\" }}"),
+        &format!("{source} func f<S: Sink<String>>(s: S) -> String {{ return s + \"x\" }}"),
         "ambiguous operator",
     );
 }
@@ -237,15 +236,15 @@ fn specialization_can_make_distinct_declarations_ambiguous() {
 fn subscripts_require_a_binding_even_if_get_and_set_exist() {
     let source = "interface Store { func get(i: Int32) -> Bool func set(i: Int32, v: Bool) }";
     check(&format!(
-        "{source} func f(s: Store) {{ s.set(0, s.get(1)) }}"
+        "{source} func f<S: Store>(s: S) {{ s.set(0, s.get(1)) }}"
     ))
     .unwrap();
     rejects(
-        &format!("{source} func f(s: Store) {{ let v = s[0] }}"),
+        &format!("{source} func f<S: Store>(s: S) {{ let v = s[0] }}"),
         "no operator '[]'",
     );
     rejects(
-        &format!("{source} func f(s: Store) {{ s[0] = true }}"),
+        &format!("{source} func f<S: Store>(s: S) {{ s[0] = true }}"),
         "no operator '[]='",
     );
 }
@@ -262,7 +261,7 @@ fn setters_consider_both_operands_without_preferring_the_first() {
         }
     "#;
     check(&format!(
-        r#"{source} func f(s: Store) {{
+        r#"{source} func f<S: Store>(s: S) {{
         s["count"] = 3
         s["name"] = "test"
         s[0] = "item"
@@ -272,15 +271,15 @@ fn setters_consider_both_operands_without_preferring_the_first() {
     ))
     .unwrap();
     rejects(
-        &format!("{source} func f(s: Store) {{ s[0] = true }}"),
+        &format!("{source} func f<S: Store>(s: S) {{ s[0] = true }}"),
         "ambiguous operator '[]='",
     );
     rejects(
-        &format!("{source} func f(s: Store) {{ s[0] = 1 }}"),
+        &format!("{source} func f<S: Store>(s: S) {{ s[0] = 1 }}"),
         "no matching operator",
     );
     rejects(
-        &format!("{source} func f(s: Store) {{ let x = s[0] }}"),
+        &format!("{source} func f<S: Store>(s: S) {{ let x = s[0] }}"),
         "no operator '[]'",
     );
 }
@@ -309,6 +308,6 @@ fn resolves_contextual_arguments_and_respects_member_visibility() {
     );
     rejects(
         &format!(r#"{source} func f(d: Doc) {{ d["n"] += 1 }}"#),
-        "compound subscript",
+        "not accessible",
     );
 }

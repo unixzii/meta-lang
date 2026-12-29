@@ -1,6 +1,8 @@
-import { Table, describe, exercise, numberAsDecimal, numberAsInteger } from "./Overloads.mjs";
+import { Table, advance, describe, exercise, numberAsDecimal, numberAsInteger } from "./Overloads.mjs";
 import type { Lookup } from "./Overloads.mjs";
 
+const cell = { value: 40 };
+const n: number = advance(advance(cell));
 const view: Lookup = new Table("seed");
 const kind: string = describe(view.read(1));
 const other: string = describe(view.read("name"), 16);

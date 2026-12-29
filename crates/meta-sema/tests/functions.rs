@@ -49,7 +49,7 @@ fn resolves_each_initializer_and_specialized_interface_method() {
             func read(key: String) -> Int32 { return this.x }
         }
         func demo() {
-            let doc: Both = Doc("text")
+            let doc = Doc("text")
             let s: String = doc.read(0)
             let n: Int32 = doc.read("name")
             let m: Int32 = Doc(value: 42)["x"]

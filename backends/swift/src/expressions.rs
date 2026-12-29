@@ -34,6 +34,74 @@ impl<'a> Generator<'a> {
             .join(", ")
     }
 
+    fn flat_place(&mut self, place: String, ty: Ty) -> String {
+        self.features.optional_place = true;
+        let value = self.ty(&self.module.tcx.required(ty));
+        format!("{place}[__metaFlat: ({value}).self]")
+    }
+
+    pub(super) fn place(&mut self, pool: &ExprPool, expr: &Expr) -> String {
+        match &expr.node {
+            Node::Field {
+                receiver,
+                owner,
+                name,
+            } => {
+                let data = &self.module.types[&self.module.symbols[*owner]];
+                let field = data.field(&self.module.symbols[*name]).unwrap();
+                let base = if data.kind == Kind::Class {
+                    self.expr(pool, &pool.nodes[*receiver])
+                } else {
+                    self.place(pool, &pool.nodes[*receiver])
+                };
+                let value = self.field(field, &base);
+                if needs_flatten(
+                    self.module,
+                    &field.ty,
+                    &data.generics,
+                    &self.module.args(pool.nodes[*receiver].ty),
+                ) {
+                    self.flat_place(value, expr.ty)
+                } else {
+                    value
+                }
+            }
+            Node::Call {
+                receiver: Some(r),
+                target: Target::Index(pair),
+                args,
+                types,
+                ..
+            } => {
+                let base = &pool.nodes[*r];
+                self.features.subscripts.insert(pair.clone());
+                let WritableIndex { owner, get, set } = pair.as_ref();
+                let receiver = if self.module.function(set).mutating {
+                    self.place(pool, base)
+                } else {
+                    self.expr(pool, base)
+                };
+                let key = self.expr(pool, &pool.nodes[*args][0]);
+                let place = format!(
+                    "{receiver}[__meta_{owner}_{}_{}: {key}]",
+                    get.name, get.index
+                );
+                let source = &self.module.types[get.owner.as_ref().unwrap()];
+                if needs_flatten(
+                    self.module,
+                    &self.module.function(get).result,
+                    &source.generics,
+                    &pool.types[*types],
+                ) {
+                    self.flat_place(place, expr.ty)
+                } else {
+                    place
+                }
+            }
+            _ => self.expr(pool, expr),
+        }
+    }
+
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         match &expr.node {
             Node::Switch(value, arms) => {
@@ -91,8 +159,10 @@ impl<'a> Generator<'a> {
             Node::This => "self".into(),
             Node::Super => "super".into(),
             Node::Coerce(inner)
-                if matches!(self.module.kind(pool.nodes[*inner].ty), TyKind::Param(_))
-                    && matches!(self.module.kind(expr.ty), TyKind::Optional(_)) =>
+                if matches!(
+                    self.module.kind(pool.nodes[*inner].ty),
+                    TyKind::Param(_) | TyKind::Projection(..)
+                ) && matches!(self.module.kind(expr.ty), TyKind::Optional(_)) =>
             {
                 self.features.optional = true;
                 format!("__metaLift({})", self.expr(pool, &pool.nodes[*inner]))
@@ -126,6 +196,7 @@ impl<'a> Generator<'a> {
                 args,
                 types,
                 awaited,
+                ..
             } => match target {
                 Target::Indirect => {
                     let callee = self.expr(pool, &pool.nodes[receiver.unwrap()]);
@@ -155,25 +226,73 @@ impl<'a> Generator<'a> {
                 Target::Construct(index) => {
                     self.construct(pool, &expr.ty, *index, &pool.nodes[*args])
                 }
-                Target::Function(id) => {
+                Target::Function(_) | Target::Index(_) => {
+                    let id = target.function().unwrap();
                     let f = self.module.function(id);
                     let prefix = receiver
                         .as_ref()
-                        .map(|r| format!("{}.", self.expr(pool, &pool.nodes[*r])))
+                        .map(|r| {
+                            let base = &pool.nodes[*r];
+                            let value = if f.mutating {
+                                self.place(pool, base)
+                            } else {
+                                self.expr(pool, base)
+                            };
+                            format!("{value}.")
+                        })
                         .unwrap_or_default();
-                    let params = self.arguments(pool, &pool.nodes[*args], &self.labels(f));
+                    let labels = self.labels(f);
+                    let params = pool.nodes[*args]
+                        .iter()
+                        .enumerate()
+                        .map(|(index, arg)| {
+                            let value = if f.params.get(index).is_some_and(|p| p.inout) {
+                                format!("&{}", self.place(pool, arg))
+                            } else {
+                                self.expr(pool, arg)
+                            };
+                            labeled(labels.get(index).map_or("_", String::as_str), value)
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
                     let params = self.isolated_arguments(f, params);
                     let call = suspend(
                         format!("{prefix}{}({params})", self.function_name(f)),
                         *awaited,
                     );
+                    // Swift preserves Optional<Optional<T>> while Meta has one null.
                     let generics = id
                         .owner
                         .as_ref()
-                        .map_or(&f.generics, |n| &self.module.types[n].generics);
-                    // Swift preserves Optional<Optional<T>> while Meta has one null.
-                    // Supply the unflattened result context before discarding a layer.
-                    if needs_flatten(self.module, &f.result, generics, &pool.types[*types]) {
+                        .into_iter()
+                        .flat_map(|n| self.module.types[n].generics.iter())
+                        .chain(&f.generics);
+                    let flatten = match self.module.kind(f.result) {
+                        TyKind::Optional(inner) => match self.module.kind(inner) {
+                            TyKind::Param(name) => {
+                                generics.zip(&pool.types[*types]).any(|(n, arg)| {
+                                    n == name
+                                        && matches!(self.module.kind(*arg), TyKind::Optional(_))
+                                })
+                            }
+                            TyKind::Projection(..) => {
+                                let subst = f
+                                    .type_params
+                                    .iter()
+                                    .rev()
+                                    .copied()
+                                    .zip(pool.types[*types].iter().rev().copied())
+                                    .collect();
+                                matches!(
+                                    self.module.kind(self.module.tcx.substitute(inner, &subst)),
+                                    TyKind::Optional(_)
+                                )
+                            }
+                            _ => false,
+                        },
+                        _ => false,
+                    };
+                    if flatten {
                         format!("(({call} as Optional<{}>) ?? nil)", self.ty(&expr.ty))
                     } else if !f.generics.is_empty() && f.result != Ty::UNIT {
                         format!("({call} as {})", self.ty(&expr.ty))
@@ -326,25 +445,6 @@ impl<'a> Generator<'a> {
 
     fn coerce(&mut self, pool: &ExprPool, inner: &Expr, to: &Ty) -> String {
         let value = self.expr(pool, inner);
-        if let (TyKind::Named(from, _), TyKind::Named(name, args)) = (
-            self.module.kind(self.module.tcx.required(inner.ty)),
-            self.module.kind(self.module.tcx.required(*to)),
-        ) && from != name
-            && !args.is_empty()
-            && self.module.types[from].kind == Kind::Interface
-            && self.module.types[name].kind == Kind::Interface
-        {
-            // Swift can pair associated types by position when directly casting
-            // a refined existential. Open it in a generic function instead.
-            self.features.upcasts.insert(name.to_owned());
-            if matches!(self.module.kind(inner.ty), TyKind::Optional(_)) {
-                return format!("{value}.map {{ __metaAs{name}($0) }}");
-            }
-            if matches!(self.module.kind(*to), TyKind::Optional(_)) {
-                return format!("Optional.some(__metaAs{name}({value}))");
-            }
-            return format!("__metaAs{name}({value})");
-        }
         format!("({value} as {})", self.ty(to))
     }
 
@@ -394,7 +494,7 @@ impl<'a> Generator<'a> {
         result
     }
 
-    fn binary(&mut self, op: Binary, ty: &Ty, l: &str, r: &str) -> String {
+    pub(super) fn binary(&mut self, op: Binary, ty: &Ty, l: &str, r: &str) -> String {
         use Binary::*;
         let token = operator(op);
         match op {

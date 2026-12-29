@@ -1,9 +1,9 @@
-//! Swift source generation. Interfaces become class-bound protocols with
-//! primary associated types; no wrapper is allocated for an interface upcast.
+//! Swift source generation. Interface bounds become generic protocol constraints.
 mod emit;
 mod expressions;
 mod isolation;
 mod names;
+mod witnesses;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -40,22 +40,6 @@ impl Backend for Swift {
                         .error("Swift conversion bindings require a read-only field"));
                 }
             }
-            if t.kind == Kind::Interface {
-                let mut generic_parent = false;
-                for parent in &t.interfaces {
-                    if module.args(*parent).is_empty() {
-                        continue;
-                    }
-                    let mut actual = module.args(*parent).to_vec();
-                    actual.sort();
-                    let mut expected = t.type_params.clone();
-                    expected.sort();
-                    if generic_parent || actual != expected {
-                        return Err(t.name.span.error("Swift requires a single generic parent forwarding each interface parameter once"));
-                    }
-                    generic_parent = true;
-                }
-            }
             if let Some(attr) = &t.meta.native
                 && let Some((module, _)) = attr.value.text.split_once('.')
             {
@@ -73,6 +57,7 @@ impl Backend for Swift {
             module,
             aliases: BTreeMap::new(),
             callers: isolation::callers(module)?,
+            overloaded_requirements: overloaded_requirements(module),
             forwards_isolation: false,
             type_names: BTreeMap::new(),
             features: Features::default(),
@@ -100,8 +85,20 @@ impl Backend for Swift {
             w.line(include_str!("runtime/AsyncCoalesce.swift"));
             w.blank();
         }
-        if generator.features.optional {
+        // Native generic bindings also lift nullable elements into Meta's
+        // single optional layer before they cross the host boundary.
+        if generator.features.optional
+            || module.functions().any(|f| {
+                f.meta.external
+                    && matches!(module.kind(f.result), TyKind::Optional(inner)
+                if matches!(module.kind(inner), TyKind::Param(_) | TyKind::Projection(..)))
+            })
+        {
             w.line(include_str!("runtime/Optional.swift"));
+            w.blank();
+        }
+        if generator.features.optional_place {
+            w.line(include_str!("runtime/OptionalPlace.swift"));
             w.blank();
         }
         if generator.features.arithmetic {
@@ -110,19 +107,6 @@ impl Backend for Swift {
         }
         if generator.features.text {
             w.line(include_str!("runtime/Text.swift"));
-            w.blank();
-        }
-        for name in &generator.features.upcasts {
-            let interface = &module.types[name];
-            let args = generator
-                .associated(interface)
-                .iter()
-                .map(|parameter| format!("__Input.{parameter}"))
-                .collect::<Vec<_>>();
-            let protocol = ident(name);
-            w.open(format!("private func __metaAs{name}<__Input: {protocol}>(_ value: __Input) -> any {protocol}{}", generic_list(&args)));
-            w.line("value");
-            w.close();
             w.blank();
         }
         w.line(body);
@@ -136,8 +120,9 @@ impl Backend for Swift {
 
 #[derive(Default)]
 struct Features {
-    upcasts: BTreeSet<String>,
+    subscripts: BTreeSet<std::rc::Rc<WritableIndex>>,
     optional: bool,
+    optional_place: bool,
     async_switch: bool,
     async_coalesce: bool,
     async_types: bool,
@@ -149,9 +134,32 @@ struct Generator<'a> {
     module: &'a Module,
     aliases: BTreeMap<String, String>,
     callers: BTreeSet<std::rc::Rc<FunctionId>>,
+    overloaded_requirements: BTreeSet<std::rc::Rc<FunctionId>>,
     forwards_isolation: bool,
     type_names: BTreeMap<Ty, std::rc::Rc<str>>,
     features: Features,
+}
+
+// A refinement can add a concrete overload of an inherited generic method.
+fn overloaded_requirements(module: &Module) -> BTreeSet<std::rc::Rc<FunctionId>> {
+    let mut overloaded = BTreeSet::new();
+    for data in module.types.values().filter(|d| d.kind == Kind::Interface) {
+        let mut groups = BTreeMap::<_, Vec<_>>::new();
+        for view in std::iter::once(data.ty).chain(module.interfaces(&data.ty)) {
+            for f in module.types[module.name(view)].methods.values() {
+                groups
+                    .entry((&f.id.name, f.params.len()))
+                    .or_default()
+                    .push(f);
+            }
+        }
+        for group in groups.values().filter(|g| g.len() > 1) {
+            for f in group.iter().filter(|f| !f.generics.is_empty()) {
+                overloaded.insert(f.id.clone());
+            }
+        }
+    }
+    overloaded
 }
 
 fn access(meta: &Metadata) -> &'static str {
@@ -202,16 +210,24 @@ impl Generator<'_> {
             TyKind::F32 => "Swift.Float".into(),
             TyKind::F64 => "Double".into(),
             TyKind::Named(n, args) => {
-                let prefix = if self.module.types[n].kind == Kind::Interface {
-                    "any "
-                } else {
-                    ""
-                };
                 let types = args
                     .iter()
                     .map(|a| self.ty(a).to_string())
                     .collect::<Vec<_>>();
-                format!("{prefix}{}{}", self.type_name(n), generic_list(&types))
+                let name = self
+                    .aliases
+                    .get(n)
+                    .cloned()
+                    .unwrap_or_else(|| self.type_name(n));
+                format!("{name}{}", generic_list(&types))
+            }
+            TyKind::Projection(base, member) => {
+                if matches!(self.module.kind(base), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Interface)
+                {
+                    ident(member)
+                } else {
+                    format!("{}.{}", self.ty(&base), ident(member))
+                }
             }
             TyKind::Param(n) => self.aliases.get(n).cloned().unwrap_or_else(|| ident(n)),
             TyKind::Function(sig) => {
@@ -230,7 +246,7 @@ impl Generator<'_> {
             }
             TyKind::Optional(inner) => {
                 let t = self.ty(&inner);
-                if t.starts_with("any ") || matches!(self.module.kind(inner), TyKind::Function(_)) {
+                if matches!(self.module.kind(inner), TyKind::Function(_)) {
                     format!("({t})?")
                 } else {
                     format!("{t}?")
@@ -239,28 +255,7 @@ impl Generator<'_> {
         }
     }
 
-    /// A refining protocol must reuse its parent's primary associated type.
-    /// Renaming with a same-type constraint breaks existential upcasts in Swift.
     fn associated(&self, data: &Nominal) -> Vec<String> {
-        if let Some(TyKind::Named(parent, args)) = data
-            .interfaces
-            .iter()
-            .find(|t| !self.module.args(**t).is_empty())
-            .map(|t| self.module.kind(*t))
-        {
-            let inherited = self.associated(&self.module.types[parent]);
-            return data
-                .generics
-                .iter()
-                .map(|n| {
-                    let i = args
-                        .iter()
-                        .position(|ty| self.module.name(*ty) == n)
-                        .unwrap();
-                    inherited[i].clone()
-                })
-                .collect();
-        }
         data.generics
             .iter()
             .map(|n| format!("{}_{n}", data.name.text))
@@ -289,15 +284,34 @@ impl Generator<'_> {
             .collect()
     }
 
-    // Swift cannot spell explicit type arguments on a free function call.
+    // Swift cannot spell explicit type arguments on a function or method call.
     // Avoid a second overload search that could choose a concrete sibling.
     fn generic_overload(&self, f: &Function) -> bool {
         !f.generics.is_empty()
             && !f.meta.external
-            && self.module.functions.overloads(&f.id.name).len() > 1
+            && f.id
+                .owner
+                .as_ref()
+                .map_or(&self.module.functions, |n| &self.module.types[n].methods)
+                .overloads(&f.id.name)
+                .len()
+                > 1
+            && !f
+                .id
+                .owner
+                .as_ref()
+                .is_some_and(|n| self.module.types[n].kind == Kind::Interface)
     }
 
     fn function_name(&self, f: &Function) -> String {
+        if !f.generics.is_empty() && self.overloaded_requirements.contains(&f.id) {
+            return format!(
+                "__metaWitness_{}_{}_{}",
+                f.id.owner.as_ref().unwrap(),
+                f.id.index,
+                f.id.name
+            );
+        }
         if self.generic_overload(f) {
             return format!("__metaOverload{}_{}", f.id.index, f.id.name);
         }

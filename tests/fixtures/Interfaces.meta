@@ -13,19 +13,15 @@ export interface Resettable {
     func reset()
 }
 
-class Cursor<T> {
-    private let item: T
-    private var pending: Bool = true
-
-    init(item: T) {
-        this.item = item
-    }
+struct Cursor<T> {
+    let item: T
+    var pending: Bool
 
     func hasNext() -> Bool {
         return this.pending
     }
 
-    func next() -> T {
+    mutating func next() -> T {
         this.pending = false
         return this.item
     }
@@ -43,12 +39,16 @@ class Single<T>: Slot<T, String>, Resettable {
     func get(key: String) -> T { return this.current }
     func set(key: String, value: T) { this.current = value }
     func reset() { this.current = this.initial }
-    func iterator() -> Cursor<T> { return Cursor<T>(this.current) }
+    func iterator() -> Cursor<T> { return Cursor<T>(this.current, true) }
 }
 
-func fetch<K, V>(source: Access<K, V>, key: K) -> V {
+func fetch<K, V, S: Access<K, V>>(source: S, key: K) -> V {
     return source[key]
 }
+
+func reset<R: Resettable>(target: R) { target.reset() }
+
+func write<S: Slot<Int32, String>>(slot: S, value: Int32) { slot["item"] = value }
 
 inline func identity<T>(value: T) -> T { return value }
 
@@ -58,16 +58,13 @@ export func boundedRead<T: Access<String, Int32>>(value: T) -> Int32 {
 
 export func probe() -> Int32 {
     let storage = Single(5)
-    let slot: Slot<Int32, String> = storage
-    let read: Access<String, Int32> = slot
-    let reset: Resettable = storage
-    slot["item"] = 9
+    write(storage, 9)
     let first = fetch(storage, "item")
     if first != boundedRead(storage) { return -1 }
     var score = 0
     for item in storage {
         score += identity(item)
     }
-    reset.reset()
-    return first * 100 + score * 10 + read["item"]
+    reset(storage)
+    return first * 100 + score * 10 + storage["item"]
 }

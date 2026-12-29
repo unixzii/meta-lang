@@ -1,29 +1,43 @@
 import Collections
 
+func changeFirst(values: inout List<Int32>) -> Int32 {
+    values[0] = 3
+    return 0
+}
+
 export func listProbe() -> Int32 {
-    let write = mutableListOf(1)
-    let read: List<Int32> = write
-    write.add(2)
-    let snapshot = read.snapshot()
-    write.add(3)
-    if !sameIdentity(read, write) { return -1 }
-    return read.size * 10 + snapshot.size
+    var numbers = listOf(42)
+    if numbers[changeFirst(&numbers)] != 42 || numbers[0] != 3 { return -3 }
+    var values = listOf(1, 2)
+    let before: List<Int32> = values
+    var cursor = values.iterator()
+    let first = cursor.next()
+    var other = cursor
+    values.add(3)
+    if first != 1 || cursor.next() != 2 || other.next() != 2 { return -1 }
+    if cursor.hasNext() || other.hasNext() { return -2 }
+    return values.size * 10 + before.size
 }
 
 export func mapProbe() -> String {
-    let write = mutableMapOf<String, Int32>()
-    let read: Map<String, Int32> = write
-    write["\u{e9}"] = 1
-    write["e\u{301}"] = 2
-    write.put("last", 3)
-    write.put("\u{e9}", 4)
-    write.remove("last")
-    write.put("last", 5)
+    var values = mapOf<String, Int32>()
+    values["\u{e9}"] = 1
+    values["e\u{301}"] = 2
+    values.put("last", 3)
+    let before = values
+    let entries = values.entries
+    values.put("\u{e9}", 4)
+    values.remove("last")
+    values.put("last", 5)
+    if (before["last"] ?? 0) != 3 || entries[0].value != 1 { return "" }
+    if (values["\u{e9}"] ?? 0) != 4 || (values["e\u{301}"] ?? 0) != 2 { return "" }
 
     var order = ""
-    for entry in read {
+    for entry in values {
         order += entry.key
+        values.remove(entry.key)
     }
+    if !values.isEmpty { return "" }
     return order
 }
 
@@ -33,4 +47,69 @@ export func firstOr<T>(values: List<T>, fallback: T) -> T {
 
 export func lookupOr(values: Map<String, Int32?>, key: String) -> Int32 {
     return values[key] ?? 33
+}
+
+func array<T, C: Collection<T>>(source: C) -> List<T> {
+    var items = listOf<T>()
+    for item in source { items.add(item) }
+    return items
+}
+
+struct Tree {
+    let value: Int32
+    var children: List<Tree>
+}
+
+struct Point {
+    var x: Int32
+    mutating func move(dx: Int32) { this.x += dx }
+}
+
+class Index {
+    var count: Int32 = 0
+    func key() -> Int32 {
+        this.count += 1
+        return 0
+    }
+}
+
+func increment(value: inout Int32) { value += 1 }
+
+export func nested() -> Bool {
+    var tree = Tree(1, listOf<Tree>())
+    tree.children.add(tree)
+    if tree.children[0].value != 1 || !tree.children[0].children.isEmpty { return false }
+    let row = listOf(Point(3))
+    let index = Index()
+    var grid = listOf(row, row)
+    let original = grid
+    grid[index.key()][index.key()].move(1)
+    increment(&grid[0][0].x)
+    grid[1][0] = Point(6)
+    grid[0].add(Point(7))
+    if index.count != 2 || grid[0][0].x != 5 || grid[0][1].x != 7 { return false }
+    if grid[1][0].x != 6 || original[0][0].x != 3 || row.size != 1 { return false }
+    grid[index.key()][index.key()].x += 3
+    if index.count != 4 || grid[0][0].x != 8 { return false }
+    var nums = listOf(10)
+    nums[index.key()] *= 3
+    nums[0] /= 2
+    nums[0] %= 8
+    if index.count != 5 || nums[0] != 7 { return false }
+    let refs = listOf(index)
+    let shared = array(refs)
+    shared[0].count = 9
+    if index.count != 9 { return false }
+
+    var values = mapOf<String, List<Point>>()
+    values["a"] = grid[0]
+    let entries = array(values)
+    grid[0][0].x = 11
+    return entries[0].value[0].x == 8 && grid[0][0].x == 11
+}
+
+export func doubled(input: List<Int32>) -> List<Int32> {
+    var values = input
+    for item in values { values.add(item * 2) }
+    return values
 }

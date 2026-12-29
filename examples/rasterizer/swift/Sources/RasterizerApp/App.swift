@@ -48,7 +48,7 @@ private final class Host: ObservableObject {
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { scene.togglePause() }
     }
 
-    func frame(_ now: Date, _ surface: Surface, _ size: CGSize) {
+    func frame(_ now: Date, _ surface: CanvasSurface, _ size: CGSize) {
         scene.step(now.timeIntervalSince(lastFrame ?? now))
         lastFrame = now
         scene.render(surface, size.width, size.height)

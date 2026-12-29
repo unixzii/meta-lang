@@ -53,6 +53,10 @@ impl<T> Arena<T> {
         &self.0
     }
 
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.0
+    }
+
     /// Discard speculative allocations. No IDs from the discarded tail may escape.
     pub fn rewind(&mut self, len: usize) {
         debug_assert!(len <= self.0.len());

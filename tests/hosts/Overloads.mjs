@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Table, describe, dispatch, exercise, genericTag, tag, numberAsDecimal, numberAsInteger } from "./Overloads.mjs";
+import { Table, advance, describe, dispatch, exercise, genericTag, tag, numberAsDecimal, numberAsInteger } from "./Overloads.mjs";
 
 assert.equal(describe(42), "integer");
 assert.equal(describe("42"), "text");
@@ -15,6 +15,10 @@ assert.equal(table.scoreDecimal(42), 4);
 assert.equal(new Table(42).seed, 42);
 assert.equal(Table.fromDecimal(42).seed, 9);
 assert.throws(() => new Table(false), TypeError);
+const cell = { value: 40 };
+assert.equal(advance(cell), 41);
+assert.equal(advance(cell.value), 42);
+assert.equal(cell.value, 41);
 assert.equal(dispatch(), 10);
 assert.equal(tag(1), 4);
 assert.equal(genericTag(1), 3);

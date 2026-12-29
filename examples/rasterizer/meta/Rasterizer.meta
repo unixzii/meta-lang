@@ -68,7 +68,7 @@ export class Rasterizer {
     func reset() {
         this.demo = false
         this.grabbed = -1
-        this.home = ResetMotion(this.path().points.snapshot(), glyph(this.selected))
+        this.home = ResetMotion(this.path().points, glyph(this.selected))
         this.remaining = 1.0
         this.velocity = 0.0
     }
@@ -169,7 +169,7 @@ export class Rasterizer {
         }
     }
 
-    func render(c: Surface, width: Float64, height: Float64) {
+    func render<S: Surface>(c: S, width: Float64, height: Float64) {
         this.width = width
         this.height = height
         let left = panel(width, height, false)
@@ -190,8 +190,8 @@ export class Rasterizer {
         right.grid(c, n)
         let row = truncate(this.scanY * Float64(n))
         let y = (Float64(row) + 0.5) / Float64(n)
-        let hits = mutableListOf<Crossing>()
-        intersect(path.edges, y, hits)
+        var hits = listOf<Crossing>()
+        intersect(path.edges, y, &hits)
         scan(c, left, hits, y, row)
         scan(c, right, hits, y, row)
     }

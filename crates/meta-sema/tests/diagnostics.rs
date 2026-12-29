@@ -12,7 +12,7 @@ fn checks_exported_surfaces() {
         "struct Hidden {} export func leak() -> Hidden { return Hidden() }",
         "non-exported type",
     );
-    rejects("export struct S { var x: Int32 }", "visible let");
+    rejects("export struct S { private var x: Int32 }", "visible");
     rejects("func f(x: Missing) {}", "unknown type");
     rejects("func f() {} func f() {}", "duplicate");
     rejects(
@@ -98,7 +98,7 @@ fn infers_parameters_from_the_declared_interface() {
     let source = r#"
         interface Reader<T> { func read() -> T }
         class NumberReader: Reader<Int32> { func read() -> Int32 { return 1 } }
-        func read<T>(source: Reader<T>) -> T { return source.read() }
+        func read<T, R: Reader<T>>(source: R) -> T { return source.read() }
         func check() { let result = read(NumberReader()) }
     "#;
     let ast = parse(0, source, "js").unwrap();

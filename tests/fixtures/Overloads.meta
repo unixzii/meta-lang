@@ -37,7 +37,7 @@ export class Table: Lookup {
 inline func offset(value: Int32) -> Int32 { return value + 1 }
 inline func offset(value: String) -> Int32 { return 2 }
 
-func fromInterface(table: Lookup) -> Int32 {
+func fromInterface<T: Lookup>(table: T) -> Int32 {
     return table.read(key: "0") + table.read(key: 1) + table[2]
 }
 
@@ -49,13 +49,22 @@ export func exercise() -> Int32 {
         + numberKind(value: 42) + table.score(42.0) + offset("text") + offset(0)
 }
 
-// Reverse the declaration order in the witness. Both inputs become JS numbers.
+export func advance(value: inout Int32) -> Int32 {
+    value += 1
+    return value
+}
+
+export func advance(value: Int32) -> Int32 { return value + 1 }
+
+// Reverse the declaration order in the witness. Both scalar inputs become JS numbers.
 interface Numeric {
     func tag(value: Int32) -> Int32
     func tag(value: Float64) -> Int32
+    func tag<T>(value: T) -> Int32
 }
 
-class NumericTags: Numeric {
+struct NumericTags: Numeric {
+    func tag<T>(value: T) -> Int32 { return 7 }
     func tag(value: Float64) -> Int32 { return 2 }
     func tag(value: Int32) -> Int32 { return 1 }
 }
@@ -64,7 +73,14 @@ class NumericTags: Numeric {
 export func tag<T>(value: T) -> Int32 { return 3 }
 export func tag(value: Int32) -> Int32 { return 4 }
 
+func tags<N: Numeric>(numbers: N) -> Int32 {
+    if numbers.tag<Int32>(1) != 7 { return -1 }
+    return numbers.tag(1) + numbers.tag(1.0)
+}
+
 export func dispatch() -> Int32 {
-    let numbers: Numeric = NumericTags()
-    return numbers.tag(1) + numbers.tag(1.0) + tag<Int32>(1) + tag(1)
+    var n = 0
+    let next: (Int32) -> Int32 = advance
+    if advance(&n) != 1 || next(n) != 2 || n != 1 { return -1 }
+    return tags(NumericTags()) + tag<Int32>(1) + tag(1)
 }

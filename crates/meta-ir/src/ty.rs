@@ -41,6 +41,7 @@ pub struct DefId(pub Symbol);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub struct TypeParamId {
     pub owner: DefId,
+    pub method: Option<Symbol>,
     pub overload: usize,
     pub name: Symbol,
 }
@@ -102,6 +103,7 @@ impl Signature {
 enum Key {
     Named(DefId, TypeArgs),
     Param(TypeParamId),
+    Projection(Ty, Symbol),
     Optional(Ty),
     Function(Signature),
 }
@@ -119,6 +121,7 @@ pub enum TyKind<'a> {
     Text,
     Named(&'a str, TypeArgs),
     Param(&'a str),
+    Projection(Ty, &'a str),
     Optional(Ty),
     Function(Signature),
 }
@@ -127,6 +130,8 @@ pub enum TyKind<'a> {
 struct Table {
     ids: HashMap<Key, Ty>,
     keys: Vec<Key>,
+    bounds: HashMap<Ty, Ty>,
+    aliases: HashMap<(DefId, Symbol), (TypeArgs, Ty)>,
 }
 
 #[derive(Debug, Default)]
@@ -156,9 +161,45 @@ impl TypeContext {
     pub fn param(&self, owner: DefId, overload: usize, name: Symbol) -> Ty {
         self.intern(Key::Param(TypeParamId {
             owner,
+            method: None,
             overload,
             name,
         }))
+    }
+
+    pub fn method_param(&self, owner: DefId, method: Symbol, overload: usize, name: Symbol) -> Ty {
+        self.intern(Key::Param(TypeParamId {
+            owner,
+            method: Some(method),
+            overload,
+            name,
+        }))
+    }
+
+    pub fn set_bound(&self, param: Ty, bound: Ty) {
+        self.0.borrow_mut().bounds.insert(param, bound);
+    }
+
+    pub fn define_alias(&self, owner: DefId, params: &[Ty], name: Symbol, ty: Ty) {
+        self.0
+            .borrow_mut()
+            .aliases
+            .insert((owner, name), (TypeArgs::new(params), ty));
+    }
+
+    /// Keep projections symbolic in a generic body. Substituting a concrete
+    /// receiver (including during inline expansion) resolves its witness.
+    pub fn project(&self, base: Ty, name: Symbol) -> Ty {
+        if base.0 >= Ty::FIRST_COMPOUND
+            && let Key::Named(def, args) = self.key(base)
+        {
+            let alias = self.0.borrow().aliases.get(&(def, name)).cloned();
+            if let Some((params, ty)) = alias {
+                let subst = params.iter().copied().zip(args.iter().copied()).collect();
+                return self.substitute(ty, &subst);
+            }
+        }
+        self.intern(Key::Projection(base, name))
     }
 
     pub fn function(&self, params: &[Ty], result: Ty, is_async: bool) -> Ty {
@@ -197,6 +238,7 @@ impl TypeContext {
         }
         match self.key(ty) {
             Key::Param(_) => ty == param,
+            Key::Projection(base, _) => ty == param || self.contains(base, param),
             Key::Optional(inner) => self.contains(inner, param),
             Key::Named(_, args) | Key::Function(Signature { types: args, .. }) => {
                 args.iter().any(|a| self.contains(*a, param))
@@ -211,6 +253,12 @@ impl TypeContext {
         let sub = |arg| self.substitute(arg, subst);
         match self.key(ty) {
             Key::Param(_) => subst.get(&ty).copied().unwrap_or(ty),
+            Key::Projection(base, name) => {
+                // The self type of an interface only substitutes in projection
+                // position. The same interface in a bound stays a constraint.
+                let receiver = subst.get(&base).copied().unwrap_or_else(|| sub(base));
+                self.project(receiver, name)
+            }
             Key::Named(def, args) => match &*args {
                 [] => ty,
                 [a] => self.named(def, [sub(*a)]),
@@ -239,6 +287,7 @@ impl Module {
             _ => match self.tcx.key(ty) {
                 Key::Named(def, args) => TyKind::Named(&self.symbols[def.0], args),
                 Key::Param(p) => TyKind::Param(&self.symbols[p.name]),
+                Key::Projection(base, name) => TyKind::Projection(base, &self.symbols[name]),
                 Key::Function(sig) => TyKind::Function(sig),
                 Key::Optional(t) => TyKind::Optional(t),
             },
@@ -254,7 +303,7 @@ impl Module {
             TyKind::F32 => "Float32",
             TyKind::F64 => "Float64",
             TyKind::Text => "String",
-            TyKind::Named(n, _) | TyKind::Param(n) => n,
+            TyKind::Named(n, _) | TyKind::Param(n) | TyKind::Projection(_, n) => n,
             TyKind::Optional(_) => "Optional",
             TyKind::Function(_) => "<function>",
         }
@@ -268,8 +317,62 @@ impl Module {
         }
     }
 
+    /// A constraint is a lookup view only. The expression retains its own type.
+    pub fn bound(&self, ty: Ty) -> Ty {
+        match self.kind(ty) {
+            TyKind::Param(_) => self.tcx.0.borrow().bounds.get(&ty).copied().unwrap_or(ty),
+            TyKind::Projection(base, member) => {
+                if let Some((source, item)) = self.associated(base, member)
+                    && let Some(bound) = item.bound
+                {
+                    return self.tcx.substitute(bound, &self.member_subst(source, base));
+                }
+                ty
+            }
+            _ => ty,
+        }
+    }
+
+    pub fn associated(&self, base: Ty, name: &str) -> Option<(Ty, &crate::Associated)> {
+        let view = self.bound(base);
+        let TyKind::Named(n, _) = self.kind(view) else {
+            return None;
+        };
+        let owner = &self.types[n];
+        if let Some(item) = owner.associated.get(name) {
+            return Some((view, item));
+        }
+        if owner.kind == crate::Kind::Interface {
+            for parent in self.interfaces(&base) {
+                if let Some(item) = self.types[self.name(parent)].associated.get(name) {
+                    return Some((parent, item));
+                }
+            }
+        }
+        None
+    }
+
+    /// Substitute both the primary parameters of a declaring interface and
+    /// its associated types relative to the original (possibly generic) receiver.
+    pub fn member_subst(&self, view: Ty, receiver: Ty) -> Substitution {
+        let data = &self.types[self.name(view)];
+        let mut subst: Substitution = data
+            .type_params
+            .iter()
+            .copied()
+            .zip(self.args(view).iter().copied())
+            .collect();
+        if data.kind == crate::Kind::Interface {
+            // This also rebases inherited associated types referenced by a
+            // requirement declared on the refining interface.
+            subst.insert(data.ty, receiver);
+        }
+        subst
+    }
+
     pub fn describe(&self, ty: Ty) -> String {
         match self.kind(ty) {
+            TyKind::Projection(base, name) => return format!("{}.{name}", self.describe(base)),
             TyKind::Function(sig) => {
                 let params = sig
                     .params()

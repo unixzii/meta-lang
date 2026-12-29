@@ -34,6 +34,7 @@ impl<'a> Generator<'a> {
                         for (i, field) in case.fields.iter().enumerate() {
                             let arg = format!("arg{i}");
                             let value = self.checked(&field.ty, arg.clone(), data.meta.exported);
+                            let value = self.copy(field.ty, value);
                             params.push(arg);
                             fields.push(format!("[{}]: {value}", quote(&case.key(i))));
                         }
@@ -73,10 +74,26 @@ impl<'a> Generator<'a> {
                 for field in &data.fields {
                     let n = &field.name.text;
                     let value = self.checked(&field.ty, local(n), data.meta.exported);
-                    w.line_fmt(format_args!("this.{n} = {value};"));
+                    let value = self.copy(field.ty, value);
+                    if !field.mutable && data.fields.iter().any(|f| f.mutable) {
+                        w.line_fmt(format_args!("Object.defineProperty(this, {}, {{ value: {value}, enumerable: true }});", quote(n)));
+                    } else {
+                        w.line_fmt(format_args!("this.{n} = {value};"));
+                    }
                 }
-                w.line("Object.freeze(this);");
+                if data.fields.iter().all(|f| !f.mutable) {
+                    w.line("Object.freeze(this);");
+                }
                 w.close();
+                if data.fields.iter().any(|f| f.mutable) {
+                    let args = data
+                        .fields
+                        .iter()
+                        .map(|f| format!("this.{}", f.name.text))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    w.line(format!("__metaCopy() {{ return new {name}({args}); }}"));
+                }
             } else {
                 for field in &data.fields {
                     w.line_fmt(format_args!("{};", member(&field.meta, &field.name.text)));
@@ -154,7 +171,7 @@ impl<'a> Generator<'a> {
             w.line(format!("super({});", self.args(&plan.pool, args)));
         }
         for (field, expr) in data.fields.iter().zip(&plan.fields) {
-            let value = self.expr(&plan.pool, expr);
+            let value = self.value(&plan.pool, expr);
             w.line(format!(
                 "this.{} = {value};",
                 member(&field.meta, &field.name.text)
@@ -230,8 +247,19 @@ impl<'a> Generator<'a> {
             return;
         }
         for p in &f.params {
-            let n = local(&p.name.text);
+            let name = local(&p.name.text);
+            let n = if p.inout {
+                format!("{name}.value")
+            } else {
+                name
+            };
             let checked = self.checked(&p.ty, n.clone(), true);
+            // A native caller can retain and mutate the original in a callback.
+            let checked = if p.inout {
+                checked
+            } else {
+                self.copy(p.ty, checked)
+            };
             if n != checked {
                 w.line_fmt(format_args!("{n} = {checked};"));
             }
@@ -336,7 +364,7 @@ impl<'a> Generator<'a> {
         w.open(format!("{done}:"));
         w.line_fmt(format_args!(
             "const {tmp} = {};",
-            self.operand(pool, &pool.nodes[value])
+            self.value(pool, &pool.nodes[value])
         ));
         for arm in arms {
             let mut tests = Vec::new();
@@ -387,21 +415,21 @@ impl<'a> Generator<'a> {
                     w.line_fmt(format_args!(
                         "{keyword} {} = {};",
                         escaped(&name.name(self.module)),
-                        self.operand(pool, &pool.nodes[*value])
+                        self.value(pool, &pool.nodes[*value])
                     ));
                 }
-                Stmt::Assign { target, value } => w.line_fmt(format_args!(
-                    "{} = {};",
-                    self.place(pool, &pool.nodes[*target]),
-                    self.operand(pool, &pool.nodes[*value])
-                )),
+                Stmt::Assign { target, op, value } => {
+                    let statement =
+                        self.assignment(pool, &pool.nodes[*target], *op, &pool.nodes[*value]);
+                    w.line_fmt(format_args!("{statement};"));
+                }
                 Stmt::Expr(expr) => {
                     w.line_fmt(format_args!("{};", self.operand(pool, &pool.nodes[*expr])))
                 }
                 Stmt::Return(None) => w.line("return;"),
                 Stmt::Return(Some(value)) => w.line_fmt(format_args!(
                     "return {};",
-                    self.operand(pool, &pool.nodes[*value])
+                    self.value(pool, &pool.nodes[*value])
                 )),
                 Stmt::If {
                     binding,
@@ -409,7 +437,7 @@ impl<'a> Generator<'a> {
                     yes,
                     no,
                 } => {
-                    let expr = self.operand(pool, &pool.nodes[*condition]);
+                    let expr = self.value(pool, &pool.nodes[*condition]);
                     if let Some(n) = binding {
                         let tmp = self.temp();
                         w.line_fmt(format_args!("const {tmp} = {expr};"));

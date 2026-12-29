@@ -21,6 +21,7 @@ struct Expander {
     templates: BTreeMap<Rc<FunctionId>, Rc<Template>>,
     dest: ExprPool,
     active: Vec<Rc<FunctionId>>,
+    mutating_receiver: bool,
     next_temp: usize,
     expansions: usize,
 }
@@ -64,8 +65,11 @@ pub fn expand_inline(module: &mut Module) -> Result<()> {
                     .id
                     .owner
                     .as_ref()
-                    .map(|n| module.types[n].type_params.clone())
-                    .unwrap_or_else(|| function.type_params.clone()),
+                    .into_iter()
+                    .flat_map(|n| module.types[n].type_params.iter())
+                    .chain(&function.type_params)
+                    .copied()
+                    .collect(),
                 body,
                 pool: function.pool.clone(),
             }),
@@ -75,6 +79,7 @@ pub fn expand_inline(module: &mut Module) -> Result<()> {
         return Ok(());
     }
     for function in module.functions_mut().filter(|f| f.pool.needs_inline) {
+        pass.mutating_receiver = function.mutating;
         pass.block(&function.pool, &mut function.body)?;
         function.pool = std::mem::take(&mut pass.dest);
     }
@@ -90,7 +95,7 @@ impl Expander {
                 Stmt::Local { value, .. } | Stmt::Expr(value) | Stmt::Return(Some(value)) => {
                     self.root(src, value, Some(block))?;
                 }
-                Stmt::Assign { target, value } => {
+                Stmt::Assign { target, value, .. } => {
                     self.root(src, target, None)?;
                     self.root(src, value, None)?;
                 }
@@ -238,6 +243,8 @@ impl Expander {
                         .chain(template.params.iter().copied().map(Some).zip(values))
                     {
                         let actual = match actual.node {
+                            // Later arguments may mutate the original receiver.
+                            Node::This if !self.mutating_receiver => actual,
                             Node::Local(
                                 LocalId::User(_)
                                 | LocalId::Temp(_)
@@ -245,7 +252,6 @@ impl Expander {
                                 | LocalId::Iterator(_)
                                 | LocalId::Pattern(..),
                             )
-                            | Node::This
                             | Node::Int(_)
                             | Node::Float(_)
                             | Node::Text(_)

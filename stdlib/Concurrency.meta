@@ -1,5 +1,6 @@
 // Each handle represents one execution. Waiting again observes the same result.
-export interface Task<T> {
+@native("Task")
+external class Task<T> {
     async func value() -> T
 }
 

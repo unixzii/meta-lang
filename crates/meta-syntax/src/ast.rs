@@ -31,6 +31,7 @@ pub struct Type {
     pub is_async: bool,
     pub name: Ident,
     pub args: Vec<Type>,
+    pub members: Vec<Ident>,
     pub optional: bool,
 }
 
@@ -72,6 +73,7 @@ pub struct Modifiers {
     pub export: bool,
     pub external: bool,
     pub inline: bool,
+    pub mutating: bool,
     pub is_async: bool,
     pub open: bool,
     pub overriding: bool,
@@ -131,8 +133,16 @@ pub enum Kind {
 pub struct Nominal {
     pub kind: Kind,
     pub bases: Vec<Type>,
+    pub associated: Vec<Associated>,
     pub fields: Vec<Field>,
     pub methods: Vec<Item>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Associated {
+    pub name: Ident,
+    /// A constraint in an interface, a definition in a concrete type.
+    pub ty: Option<Type>,
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +156,7 @@ pub struct Field {
 
 #[derive(Debug, Clone)]
 pub struct Param {
+    pub inout: bool,
     pub name: Ident,
     pub ty: Type,
 }
@@ -226,6 +237,7 @@ pub enum PatternKind {
 
 #[derive(Debug, Clone)]
 pub struct Argument {
+    pub inout: bool,
     pub label: Option<Ident>,
     pub value: ExprId,
 }

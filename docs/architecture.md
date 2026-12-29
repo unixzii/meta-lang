@@ -41,7 +41,7 @@ A symbol identifies a spelling. Function tables group declarations by name.
 A function ID records its declaring scope, spelling and index within the
 group. The index identifies the declaration throughout checking, inlining,
 isolation analysis and emission. It never affects ranking. A type parameter
-is identified by its definition, overload index and symbol. The type context
+is identified by its owner, method if present, overload index and symbol. The type context
 interns structural keys, including nested arguments, and substitutions map
 canonical type IDs to type IDs. Type
 arguments of arity zero through two fit inline. Longer lists share storage.
@@ -73,9 +73,20 @@ are collected before bodies, so source order does not restrict references.
 
 The semantic pass checks value layout, member visibility, interface cycles,
 conformance, native inheritance, and export boundaries. Type parameters are
-invariant. Interface traversal substitutes arguments at every inheritance edge.
-Calls carry the declaring type, not just the receiver's static type. This
-allows a native override and a `super` call to share one binding.
+invariant. Both structs and classes can satisfy interface requirements.
+Interfaces constrain type parameters and declare conformances. A value
+keeps its concrete type throughout a call. Resolving a member through a
+bound records the declaration that supplied the requirement. The backend
+can select the corresponding implementation without packaging the value
+in an interface container.
+
+Each method gets its own type parameters in addition to those of its
+owner. A projection such as `S.Cursor` remains symbolic while checking
+a generic body. The type context substitutes the original receiver for
+the declaring interface when resolving a projection, including one
+inherited from a parent. Concrete arguments resolve their associated
+types through the aliases registered on the implementing type. A bound
+like `C: Iterable<T>` can also infer `T` from the conformance of `C`.
 
 Functions, methods, initializers and operators share a conversion ranking
 pass. It filters by arity, labels and visibility, infers substitutions and
@@ -95,12 +106,40 @@ assignment considers the key and value together. A tie is a diagnostic.
 
 The checker reuses independently inferred operands. Contextual trials use
 expression pool checkpoints so discarded calls and patterns cannot affect
-inlining or Swift isolation analysis. Only the selected method call reaches
-the backends. Operator syntax needs no host dispatch table or special IR node.
+inlining or Swift isolation analysis. The backends receive the selected
+method call. A writable subscript target also identifies its paired setter.
 
 Iteration resolves `iterator`, `hasNext` and `next`, then creates a local
-iterator and a `while` loop. The front end has no knowledge of collection
-type names or factories.
+iterator and a `while` loop. The checker makes the local mutable when
+advancing or testing the iterator requires write access. The front end
+has no knowledge of collection type names or factories. A native struct
+can store elements indirectly, so its type arguments alone do not imply
+a recursive layout. For example, a tree can contain a list of trees.
+
+## Value mutation and writeback
+
+A mutating receiver and an `inout` argument need a writable path. The
+checker walks value fields back to a variable or a mutable field on a
+class instance. It checks for overlapping writes within a call. Separate
+stored fields on a local struct may be borrowed together. A class property
+holds one access across all of its value fields. Interface requirements
+can share backing storage, so they are checked conservatively. Indexed paths
+into the same storage are treated as potentially overlapping even for
+different keys.
+
+A subscript read can occur on such a path when its getter and setter
+agree on the index and value types. The operator table records the
+pair, and the checker verifies access at the call site. Swift emits a
+labeled subscript in an extension of the receiving type. JavaScript
+uses temporary cells and writes their values back from the innermost
+subscript outward. A compound assignment keeps the operation and the
+location together in the IR so each index is evaluated once.
+
+Swift uses native value types, `mutating` methods and `inout` arguments.
+JavaScript copies mutable records at value boundaries, including explicit
+captures and generic arguments. Immutable records can share storage.
+Class instances keep their identity. See [Native bindings](bindings.md#value-types-and-inout)
+for the host contract.
 
 ## Typed IR and expansion
 
@@ -126,7 +165,7 @@ lazy operands for suspension, visiting capture initializers but skipping
 deferred closure bodies. Conditional expressions and an async fallback
 helper keep the right side lazy without using synchronous autoclosures.
 
-[Concurrency.meta](../stdlib/Concurrency.meta) defines the task interface
+[Concurrency.meta](../stdlib/Concurrency.meta) declares the concrete task handle
 and launch binding. The JS companion schedules the body once and retains
 its promise. Swift separates the native completion task from its result
 storage to support actor-local non-Sendable values. Swift binding metadata
@@ -168,8 +207,12 @@ paths as user enums. The CLI flag `--no-prelude` disables the automatic import.
 An explicit `import Prelude` still works.
 
 `stdlib/` contains only Meta source. A build check rejects other non-hidden files.
-[Collections.meta](../stdlib/Collections.meta) defines interfaces, generic
-implementations, mutation tracking, iteration, and ordered map operations.
+[Collections.meta](../stdlib/Collections.meta) defines `Iterator<T>`,
+`Iterable<T>`, `Collection<T>`, the concrete list iterator and the API of
+`List<T>` and `Map<K, V>`. Swift uses arrays and an index into the ordered
+entry list. JavaScript uses arrays and insertion-ordered maps with
+copy-on-write storage. An iterator retains the sequence at creation, and
+a copied iterator advances independently.
 [Geometry.meta](../stdlib/Geometry.meta) demonstrates target-specific type
 representation and shared algorithms. No generated host source is checked in.
 
@@ -209,9 +252,9 @@ its own selector without changing the front end.
 consumers, and compares their outputs with independently specified expected
 values. The arithmetic oracle uses widened Rust integers with one final
 truncation. This avoids relying on either generated backend as a reference.
-Host tests also assert type-level read-only access in TypeScript, native
-callbacks across a Swift module boundary, Unicode key distinctions, and
-preserved alias identity.
+Host tests also assert projected result types in TypeScript, native
+callbacks across a Swift module boundary, Unicode key distinctions,
+independent value copies, nested writeback and shared class identity.
 
 See the [compiler storage benchmarks](compiler-performance.md) for the
 measured node sizes, compilation times, heap usage and methodology.

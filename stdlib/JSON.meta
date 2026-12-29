@@ -9,9 +9,10 @@ export enum JSONError {
     case invalidJSON, missingValue, nonFiniteNumber, encodingFailed
 }
 
-export interface JSONIterator<T> {
+@native("JSONIterator")
+external struct JSONIterator<T> {
     func hasNext() -> Bool
-    func next() -> T
+    mutating func next() -> T
 }
 
 export struct JSONMember {
@@ -19,7 +20,8 @@ export struct JSONMember {
     let value: JSONValue
 }
 
-export interface JSONMembers {
+@native("JSONMembers")
+external struct JSONMembers {
     func iterator() -> JSONIterator<JSONMember>
 }
 

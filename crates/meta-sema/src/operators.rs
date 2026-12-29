@@ -1,10 +1,9 @@
 //! Build operator tables after signatures and inheritance have been validated.
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use meta_ir::*;
 use meta_syntax::Result;
-
-use crate::calls::substitute_receiver;
 
 type Table = BTreeMap<Operator, Vec<OperatorBinding>>;
 
@@ -45,7 +44,7 @@ fn table(module: &Module, data: &Nominal) -> Result<Table> {
             let (receiver, method) = match module.implementation(
                 data,
                 requirement,
-                &substitute_receiver(module, parent, &source),
+                &module.member_subst(source, data.ty),
             ) {
                 Some(implementation) => (data.ty, implementation),
                 None => (source, requirement),
@@ -59,14 +58,14 @@ fn table(module: &Module, data: &Nominal) -> Result<Table> {
                 }
                 continue;
             }
-            let owner = &module.types[module.name(receiver)];
-            let subst = substitute_receiver(module, owner, &receiver);
+            let subst = module.member_subst(receiver, data.ty);
             let params = method
                 .params
                 .iter()
                 .map(|p| module.tcx.substitute(p.ty, &subst))
                 .collect::<Vec<_>>();
-            if let Some(first) = signatures.insert((op, params), name) {
+            if let Some(previous) = signatures.insert((op, params), method) {
+                let first = &previous.id.name;
                 return Err(data.name.span.error(format!(
                     "duplicate operator '{}' signature on '{first}' and '{name}'",
                     op.spelling()
@@ -75,7 +74,27 @@ fn table(module: &Module, data: &Nominal) -> Result<Table> {
             table.entry(op).or_default().push(OperatorBinding {
                 receiver,
                 method: method.id.clone(),
+                writable: None,
             });
+        }
+    }
+    // Compare signatures on the declaration, before specializing a call.
+    // Equal types at a single instantiation do not make a generic setter safe.
+    if let Some(getters) = table.get_mut(&Operator::IndexGet) {
+        for entry in getters {
+            let get = module.function(&entry.method);
+            let subst = module.member_subst(entry.receiver, data.ty);
+            let pair = [get.params[0].ty, get.result].map(|t| module.tcx.substitute(t, &subst));
+            if let Some(set) = signatures.get(&(Operator::IndexSet, pair.to_vec()))
+                && !get.inline
+                && !set.inline
+            {
+                entry.writable = Some(Rc::new(WritableIndex {
+                    owner: data.name.text.clone(),
+                    get: get.id.clone(),
+                    set: set.id.clone(),
+                }));
+            }
         }
     }
     Ok(table)

@@ -9,7 +9,7 @@ struct Crossing {
 }
 
 // Include the lower endpoint only, so a shared vertex is counted exactly once.
-func intersect(edges: List<Edge>, y: Float64, hits: MutableList<Crossing>) {
+func intersect(edges: List<Edge>, y: Float64, hits: inout List<Crossing>) {
     hits.clear()
     for edge in edges {
         let a = edge.a
@@ -26,7 +26,7 @@ func intersect(edges: List<Edge>, y: Float64, hits: MutableList<Crossing>) {
 
 // Integrate the horizontal overlap of each nonzero-winding span with four
 // adjacent pixel columns. Four vertical samples complete one row.
-func accumulate(hits: List<Crossing>, row: MutableList<Float32x4>, n: Int32) {
+func accumulate(hits: List<Crossing>, row: inout List<Float32x4>, n: Int32) {
     var winding = 0
     var start = 0.0
     for hit in hits {
@@ -58,17 +58,17 @@ struct Run {
 }
 
 func rasterize(edges: List<Edge>, n: Int32) -> List<Run> {
-    let hits = mutableListOf<Crossing>()
-    let runs = mutableListOf<Run>()
-    let row = mutableListOf<Float32x4>()
+    var hits = listOf<Crossing>()
+    var runs = listOf<Run>()
+    var row = listOf<Float32x4>()
     var y = 0
     while y < n {
         row.clear()
         while row.size < n / 4 { row.add(splat(Float32(0))) }
         var sample = 0
         while sample < 4 {
-            intersect(edges, (Float64(y * 4 + sample) + 0.5) / Float64(n * 4), hits)
-            accumulate(hits, row, n)
+            intersect(edges, (Float64(y * 4 + sample) + 0.5) / Float64(n * 4), &hits)
+            accumulate(hits, &row, n)
             sample += 1
         }
         var x = 0

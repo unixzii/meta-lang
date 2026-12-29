@@ -36,12 +36,7 @@ pub(super) fn callers(module: &Module) -> Result<BTreeSet<Rc<FunctionId>>> {
     for data in module.types.values().filter(|d| !d.interfaces.is_empty()) {
         for parent in module.interfaces(&data.ty) {
             let interface = &module.types[module.name(parent)];
-            let subst = interface
-                .type_params
-                .iter()
-                .copied()
-                .zip(module.args(parent).iter().copied())
-                .collect();
+            let subst = module.member_subst(parent, data.ty);
             for requirement in interface.methods.values() {
                 if let Some(witness) = module.implementation(data, requirement, &subst)
                     && !witness.is_async
@@ -77,11 +72,15 @@ fn dependencies(module: &Module, pool: &ExprPool, caller: &Rc<FunctionId>, edges
 fn dependency(module: &Module, expr: &Expr, caller: &Rc<FunctionId>, edges: &mut Edges) {
     match &expr.node {
         Node::Call {
-            target: Target::Function(id),
+            target,
             awaited: false,
             ..
+        } => {
+            if let Some(id) = target.function() {
+                edges.entry(id.clone()).or_default().push(caller.clone());
+            }
         }
-        | Node::FunctionRef(id) => {
+        Node::FunctionRef(id) => {
             edges.entry(id.clone()).or_default().push(caller.clone());
         }
         Node::Closure(c) if matches!(module.kind(expr.ty), TyKind::Function(sig) if !sig.is_async) =>
