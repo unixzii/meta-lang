@@ -4,6 +4,7 @@ mod expressions;
 mod isolation;
 mod names;
 mod operations;
+mod stdlib;
 mod storage;
 mod support;
 mod witnesses;
@@ -22,7 +23,12 @@ impl Backend for Swift {
         "swift"
     }
 
-    fn generate(&self, module: &Module, name: &str) -> Result<Vec<Output>> {
+    fn generate(&self, context: &CodegenContext<'_>) -> Result<Vec<Output>> {
+        let CodegenContext {
+            module,
+            name,
+            libraries,
+        } = *context;
         validate(module, validate_name)?;
         validate_classes(module, "arc", |f| {
             native_name(&f.meta, &f.id.name).to_owned()
@@ -101,9 +107,9 @@ impl Backend for Swift {
             w.blank();
         }
         w.line(body);
+        stdlib::emit(libraries, &mut w);
         Ok(vec![Output {
             name: format!("{name}.swift"),
-            companion: ("swift", "swift"),
             contents: w.finish(),
         }])
     }

@@ -43,8 +43,10 @@ reports a skipped declaration check when the compiler is unavailable.
 3. For a backend change, add a native consumer in `tests/hosts/`. Verify the
    public API from a separate module. Avoid assertions that rely only on
    generated source formatting.
-4. Keep `stdlib/` exclusively for Meta source. Put hand-written host primitives
-   in `runtime/<backend>/`. Build output belongs in an ignored directory.
+4. Keep `stdlib/` exclusively for Meta source. Register native implementations
+   in `backends/<backend>/src/stdlib/mod.rs` alongside their host sources.
+   Put compiler helpers in `backends/<backend>/src/runtime/`. Build output
+   belongs in an ignored directory.
 5. Document any change to public behavior and check both supported targets.
    Do not commit build products or generated declarations.
 

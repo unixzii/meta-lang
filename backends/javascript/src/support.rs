@@ -8,10 +8,10 @@ const RUNTIME: &[&str] = &[
     include_str!("runtime/float32.mjs"),
     include_str!("runtime/uint8.mjs"),
     include_str!("runtime/text.mjs"),
-    include_str!("../../../runtime/javascript/collections-operations.mjs"),
+    include_str!("runtime/collections.mjs"),
 ];
 
-pub(super) fn emit(js: &mut String, code: &str, module: &Module) {
+pub(super) fn emit(js: &mut String, code: &str) {
     let functions: Vec<_> = RUNTIME
         .iter()
         .flat_map(|source| source.trim().split("\n\n"))
@@ -26,13 +26,6 @@ pub(super) fn emit(js: &mut String, code: &str, module: &Module) {
         })
         .collect();
     let mut needed = BTreeSet::new();
-    if module
-        .functions
-        .values()
-        .any(|f| f.meta.trusted && f.meta.host && native_name(&f.meta, &f.id.name) == "parseJSON")
-    {
-        needed.insert("__metaText");
-    }
     fn references<'a>(source: &'a str, needed: &mut BTreeSet<&'a str>) {
         for word in source.split(|c: char| c != '_' && !c.is_ascii_alphanumeric()) {
             if word.starts_with("__meta") {

@@ -3,8 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use meta_backend::{Backend, Output};
-use meta_ir::Module;
+use meta_backend::{Backend, CodegenContext, Output};
 
 struct Project(PathBuf);
 
@@ -459,19 +458,72 @@ fn check_and_failure_leave_output_untouched() {
 }
 
 #[test]
-fn a_backend_can_supply_a_new_condition_without_changing_the_front_end() {
+fn custom_backend_receives_selected_libraries_and_controls_the_complete_output() {
     struct TestBackend;
     impl Backend for TestBackend {
         fn name(&self) -> &'static str {
             "future"
         }
-        fn generate(&self, module: &Module, _: &str) -> meta_syntax::Result<Vec<Output>> {
-            assert!(module.functions.contains_key("selected"));
-            Ok(vec![])
+        fn generate(&self, context: &CodegenContext<'_>) -> meta_syntax::Result<Vec<Output>> {
+            assert!(context.module.functions.contains_key("selected"));
+            assert_eq!(
+                context.libraries,
+                &["Core", "Prelude", "JSON"].map(String::from).into()
+            );
+            Ok(vec![Output {
+                name: format!("{}.target", context.name),
+                contents: "backend-owned output".into(),
+            }])
         }
     }
-    let p = Project::new("#if future\nfunc selected() {}\n#else\ninvalid\n#endif");
-    metac::compile(&p.0.join("Test.meta"), "Test", &TestBackend).unwrap();
+    let p = Project::new("#if future\nimport JSON\nfunc selected() {}\n#else\ninvalid\n#endif");
+    let output = metac::compile_with_options(
+        &p.0.join("Test.meta"),
+        "Entry",
+        &TestBackend,
+        metac::Options {
+            no_prelude: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(output.len(), 1);
+    assert_eq!(output[0].name, "Entry.target");
+    assert_eq!(output[0].contents, "backend-owned output");
+}
+
+#[test]
+fn backends_emit_imported_native_libraries_once_per_output() {
+    let p = Project::new(
+        r#"
+        import "Shared.meta"
+        import JSON
+        #if js
+        import Concurrency
+        #elseif swift
+        import SIMD
+        #endif
+        "#,
+    );
+    p.file("Shared.meta", "import JSON");
+    let js = metac::compile(&p.0.join("Test.meta"), "Test", &meta_javascript::JavaScript).unwrap();
+    let output = |name: &str| {
+        js.iter()
+            .find(|o| o.name == name)
+            .unwrap()
+            .contents
+            .as_str()
+    };
+    assert_eq!(output("Test.d.ts"), output("Test.d.mts"));
+    for code in [output("Test.mjs"), output("Test.d.ts")] {
+        assert_eq!(code.matches("export class JSONValue").count(), 1);
+        assert_eq!(code.matches("export class Task").count(), 1);
+        assert!(!code.contains("__metaSIMDLane"));
+    }
+    let swift = p.compile("swift").unwrap();
+    assert_eq!(swift.matches("public final class JSONValue").count(), 1);
+    assert_eq!(swift.matches("public typealias Float32x4").count(), 1);
+    assert!(!swift.contains("public final class Task"));
 }
 
 #[test]

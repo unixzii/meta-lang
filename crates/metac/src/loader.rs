@@ -2,17 +2,14 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use meta_backend::Output;
 use meta_syntax::{Source, ast::Module};
 
 const STDLIB: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/stdlib.rs"));
 
-const RUNTIME: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/runtime.rs"));
-
 pub struct Loader<'a> {
     target: &'a str,
     visited: BTreeSet<PathBuf>,
-    libraries: BTreeSet<String>,
+    pub libraries: BTreeSet<String>,
     pub sources: Vec<Source>,
     pub module: Module,
 }
@@ -106,20 +103,5 @@ impl<'a> Loader<'a> {
             }
         }
         Ok(())
-    }
-
-    /// Attach only the imported libraries' hand-written host primitives.
-    /// Companion suffixes follow output file names, independent of target IDs.
-    pub fn attach_companions(&self, outputs: &mut [Output]) {
-        for output in outputs {
-            let (dir, suffix) = output.companion;
-            for library in &self.libraries {
-                let file = format!("{dir}/{library}.{suffix}");
-                if let Some((_, text)) = RUNTIME.iter().find(|(path, _)| *path == file) {
-                    output.contents.push('\n');
-                    output.contents.push_str(text);
-                }
-            }
-        }
     }
 }

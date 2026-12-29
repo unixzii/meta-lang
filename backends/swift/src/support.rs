@@ -30,34 +30,13 @@ impl Features {
             w.blank();
         }
         for (id, source) in [
-            (
-                MutableList,
-                include_str!("../../../runtime/swift/MutableList.swift"),
-            ),
-            (
-                MutableMap,
-                include_str!("../../../runtime/swift/MutableMap.swift"),
-            ),
-            (
-                MutableSet,
-                include_str!("../../../runtime/swift/MutableSet.swift"),
-            ),
-            (
-                Iterable,
-                include_str!("../../../runtime/swift/Traversal.swift"),
-            ),
-            (
-                ListLike,
-                include_str!("../../../runtime/swift/ReadList.swift"),
-            ),
-            (
-                MapLike,
-                include_str!("../../../runtime/swift/ReadMap.swift"),
-            ),
-            (
-                SetLike,
-                include_str!("../../../runtime/swift/ReadSet.swift"),
-            ),
+            (MutableList, include_str!("runtime/MutableList.swift")),
+            (MutableMap, include_str!("runtime/MutableMap.swift")),
+            (MutableSet, include_str!("runtime/MutableSet.swift")),
+            (Iterable, include_str!("runtime/Traversal.swift")),
+            (ListLike, include_str!("runtime/ReadList.swift")),
+            (MapLike, include_str!("runtime/ReadMap.swift")),
+            (SetLike, include_str!("runtime/ReadSet.swift")),
         ] {
             if self.active.contains(&id) {
                 w.line(source);

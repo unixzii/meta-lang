@@ -5,15 +5,25 @@ mod writer;
 pub use bindings::*;
 pub use writer::*;
 
+use std::collections::BTreeSet;
+
 use meta_ir::{Binary, Module};
 use meta_syntax::Result;
+
+/// Inputs shared by all output files for one compilation.
+pub struct CodegenContext<'a> {
+    pub module: &'a Module,
+    pub name: &'a str,
+    /// Loaded standard modules, including implicit and transitive imports.
+    /// Each backend chooses its own native sources and their emission order.
+    pub libraries: &'a BTreeSet<String>,
+}
 
 pub struct Output {
     /// A file name relative to the driver's output directory.
     pub name: String,
+    /// Complete file contents, including any required host support.
     pub contents: String,
-    /// The same companion can serve several host file extensions.
-    pub companion: (&'static str, &'static str),
 }
 
 pub trait Backend {
@@ -21,7 +31,7 @@ pub trait Backend {
     fn name(&self) -> &'static str;
 
     /// Validate target bindings and generate in memory before writing any files.
-    fn generate(&self, module: &Module, name: &str) -> Result<Vec<Output>>;
+    fn generate(&self, context: &CodegenContext<'_>) -> Result<Vec<Output>>;
 }
 
 pub fn operator(op: Binary) -> &'static str {

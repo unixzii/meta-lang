@@ -6,12 +6,12 @@ backend's signature checks. Only the CLI writes files.
 
 | Stage | Input | Output |
 | --- | --- | --- |
-| [Loader](../crates/metac/src/loader.rs) | Entry file, library imports and target | Source table and syntax module |
+| [Loader](../crates/metac/src/loader.rs) | Entry file, library imports and target | Source table, syntax module and loaded library names |
 | [Syntax](../crates/meta-syntax/src) | Selected source text | Declarations with symbols, spans and local arenas |
 | [Analysis](../crates/meta-sema/src/lib.rs) | All declaration headers, then bodies | Canonical types, checked witnesses and typed bodies |
 | [IR passes](../crates/meta-ir/src) | Resolved calls and structured control flow | Expanded inline calls and specialized implementations |
-| [JavaScript](../backends/javascript/src) | Typed module | ES module and TypeScript declarations |
-| [Swift](../backends/swift/src) | Typed module | Swift source for a host module |
+| [JavaScript](../backends/javascript/src) | Code generation context | ES module and TypeScript declarations |
+| [Swift](../backends/swift/src) | Code generation context | Swift source for a host module |
 
 ## Source and library identity
 
@@ -20,8 +20,9 @@ import resolves to embedded source. [Core](../stdlib/Core.meta) provides
 scalar types, literal defaults and the basic interfaces in every compilation.
 [Prelude](../stdlib/Prelude.meta) adds `Result` unless the caller passes
 `--no-prelude`. [Collections](../stdlib/Collections.meta) is an explicit
-import. The loader tracks imported libraries separately from filesystem
-paths when attaching matching runtime companions.
+import. The loader records standard module names separately from filesystem
+imports. The set includes implicit and transitive imports, with each name
+recorded once.
 
 Only the embedded library parser marks declarations as trusted. Copying a
 library into an application does not give the file permission to register
@@ -170,11 +171,19 @@ parameters. Exported signatures always keep the Meta reference type.
 
 The [binding guide](bindings.md) describes concrete representations, host
 validation, snapshots, reference aliases, overload names and the differences
-in native key equivalence. The emitters plan support from lowered operations
-and follow helper dependencies. Compiler-specific arithmetic stays under
-each backend. Library storage and traversal helpers live under
-[runtime](../runtime). Host consumers compile independently of the generated
-module.
+in native key equivalence. The driver passes a
+[`CodegenContext`](../crates/meta-backend/src/lib.rs) containing the specialized
+module, output stem and loaded library names to `Backend::generate`. Each
+backend selects its native implementations, determines their order and
+returns complete files. The CLI writes each `Output` unchanged.
+
+The [JavaScript backend](../backends/javascript/src/stdlib/mod.rs) combines
+generated code and imported native bodies before resolving runtime helper
+dependencies. It emits matching native declarations into both TypeScript
+outputs. The [Swift backend](../backends/swift/src/stdlib/mod.rs) emits
+imported implementations in its own source file alongside the generated
+declarations. Each backend keeps compiler helpers such as arithmetic,
+collection storage and traversal under its own `src/runtime/`.
 
 To add a target, implement [Backend](../crates/meta-backend/src/lib.rs),
 register it in `metac::backends` and select the appropriate type evidence

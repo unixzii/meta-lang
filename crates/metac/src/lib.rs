@@ -1,8 +1,8 @@
 //! Library entry point shared by the CLI and integration tests.
 mod loader;
 
-use meta_backend::{Backend, Output};
-use meta_syntax::{Diagnostic, Source};
+use meta_backend::{Backend, CodegenContext, Output};
+use meta_syntax::Diagnostic;
 use std::path::Path;
 
 /// Register additional targets here. Neither syntax nor analysis knows the set
@@ -41,32 +41,20 @@ pub fn compile_with_options(
     if !options.no_prelude {
         loader.prelude()?;
     }
-    let mut outputs = generate(
-        std::mem::take(&mut loader.module),
-        &loader.sources,
-        name,
-        backend,
-        options.use_fallbacks,
-    )?;
-    loader.attach_companions(&mut outputs);
-    Ok(outputs)
-}
-
-fn generate(
-    items: meta_syntax::ast::Module,
-    sources: &[Source],
-    name: &str,
-    backend: &dyn Backend,
-    use_fallbacks: bool,
-) -> Result<Vec<Output>, String> {
-    let render = |error: Diagnostic| error.render(sources);
-    let mut module = meta_sema::analyze(items, backend.name()).map_err(render)?;
-    if use_fallbacks {
+    let render = |error: Diagnostic| error.render(&loader.sources);
+    let mut module = meta_sema::analyze(loader.module, backend.name()).map_err(render)?;
+    if options.use_fallbacks {
         for f in module.functions_mut().filter(|f| f.meta.has_body) {
             f.meta.intrinsic = None;
         }
     }
     meta_ir::expand_inline(&mut module).map_err(render)?;
     meta_ir::specialize(&mut module, backend.name() == "js").map_err(render)?;
-    backend.generate(&module, name).map_err(render)
+    backend
+        .generate(&CodegenContext {
+            module: &module,
+            name,
+            libraries: &loader.libraries,
+        })
+        .map_err(render)
 }

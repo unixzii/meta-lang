@@ -5,6 +5,7 @@ mod emit;
 mod expressions;
 mod operations;
 mod overloads;
+mod stdlib;
 mod support;
 
 use std::collections::BTreeSet;
@@ -20,7 +21,12 @@ impl Backend for JavaScript {
         "js"
     }
 
-    fn generate(&self, module: &Module, name: &str) -> Result<Vec<Output>> {
+    fn generate(&self, context: &CodegenContext<'_>) -> Result<Vec<Output>> {
+        let CodegenContext {
+            module,
+            name,
+            libraries,
+        } = *context;
         validate(module, validate_name)?;
         validate_classes(module, "gc", |f| {
             native_name(&f.meta, &f.id.name).to_owned()
@@ -34,27 +40,26 @@ impl Backend for JavaScript {
             entries: Vec::new(),
             projections: Default::default(),
         };
-        let code = generator.emit();
-        let mut js = header(module, false);
-        support::emit(&mut js, &code, module);
-        js.push_str(&code);
-        let declarations = generator.declarations();
+        let mut code = generator.emit();
         let mut ts = header(module, true);
-        ts.push_str(&declarations);
+        ts.push_str(&generator.declarations());
+        stdlib::emit(libraries, &mut code, &mut ts);
+
+        // Resolve helpers against the complete body, including native code.
+        let mut js = header(module, false);
+        support::emit(&mut js, &code);
+        js.push_str(&code);
         Ok(vec![
             Output {
                 name: format!("{name}.mjs"),
-                companion: ("javascript", "mjs"),
                 contents: js,
             },
             Output {
                 name: format!("{name}.d.mts"),
-                companion: ("javascript", "d.ts"),
                 contents: ts.clone(),
             },
             Output {
                 name: format!("{name}.d.ts"),
-                companion: ("javascript", "d.ts"),
                 contents: ts,
             },
         ])
