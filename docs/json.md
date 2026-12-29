@@ -45,9 +45,9 @@ node is read-only. The root can be a scalar, including null.
 
 The loops use the concrete `JSONIterator<JSONValue>` and
 `JSONIterator<JSONMember>` cursors. To advance a cursor manually, bind
-it with `var` and call `next()` only while `hasNext()` is true.
-Copying a cursor preserves its current position. The copies then advance
-independently.
+it with `let` and call `next()` only while `hasNext()` is true. Assigning a
+cursor to a second binding shares its position. Call `iterator()` again to
+start an independent traversal.
 
 A missing key, an out-of-bounds index or a mismatched container produces
 a node of kind `.missing`. Further subscripts keep returning missing nodes.

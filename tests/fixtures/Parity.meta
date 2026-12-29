@@ -1,0 +1,182 @@
+import Collections
+
+class RangeIterator: Iterator<Int32> {
+    private var current: Int32
+    private let end: Int32
+
+    init(start: Int32, end: Int32) {
+        this.current = start
+        this.end = end
+    }
+
+    func hasNext() -> Bool { return this.current < this.end }
+
+    func next() -> Int32 {
+        let value = this.current
+        this.current += 1
+        return value
+    }
+}
+
+interface IntSource: Iterable<Int32> {}
+
+data class Range: IntSource, ListLike<Int32> {
+    type Cursor = RangeIterator
+    let start: Int32
+    let end: Int32
+    let size: Int32 { return this.end - this.start }
+    let isEmpty: Bool { return this.start == this.end }
+
+    func get(index: Int32) -> Int32 { return this.start + index }
+    func iterator() -> RangeIterator { return RangeIterator(this.start, this.end) }
+}
+
+func sum<C: Traversable<Int32>>(values: C) -> Int32 {
+    var total = 0
+    for value in values {
+        if value == 0 { continue }
+        if value == 4 { break }
+        total += value
+    }
+    return total
+}
+
+func first<C: ListLike<Int32>>(values: C) -> Int32 {
+    if values.isEmpty { return -1 }
+    return values[0]
+}
+
+export func extract<C: Traversable<Int32>>(values: C) -> Int32 {
+    for value in values {
+        if value > 0 { return value }
+    }
+    return -1
+}
+
+class Probe {
+    var calls: Int32 = 0
+    let items: MutableList<Int32>
+    init(items: MutableList<Int32>) { this.items = items }
+
+    func source() -> MutableList<Int32> {
+        this.calls = this.calls * 10 + 1
+        return this.items
+    }
+
+    func index() -> Int32 {
+        this.calls = this.calls * 10 + 2
+        return 0
+    }
+
+    func operand() -> Int32 {
+        this.calls = this.calls * 10 + 3
+        return 1
+    }
+}
+
+export func traversal() -> Bool {
+    let range = Range(0, 6)
+    let cursor = range.iterator()
+    let other = cursor
+    if cursor.next() != 0 || other.next() != 1 || range.iterator().next() != 0 { return false }
+    if sum(range) != 6 || sum(range) != 6 || extract(range) != 1 { return false }
+    if sum(listOf(1, 2, 3)) != 6 || sum(mutableListOf(1, 2, 3)) != 6 { return false }
+    if first(range) != 0 || first(listOf(7)) != 7 || first(mutableListOf(8)) != 8 { return false }
+    let probe = Probe(mutableListOf(0, 2, 3))
+    probe.source()[probe.index()] += probe.operand()
+    if probe.calls != 123 || probe.items[0] != 1 { return false }
+    var total = 0
+    for value in probe.source() { total += value }
+    return total == 6 && probe.calls == 1231
+}
+
+inline func twice(n: Int32) -> Int32 { return n + n }
+func square<T: Numeric>(x: T) -> T { return x * x }
+
+export func wide(value: Int64) -> Int64 { return value + 9007199254740993 }
+export func unsigned(value: UInt64) -> UInt64 { return value + 18446744073709551615 }
+export func product(value: UInt32) -> UInt32 { return square(value) }
+export func narrow(value: Float64) -> Int32? { return Int32(truncating: value) }
+export func exact(value: Float64) -> Int32? { return Int32(exactly: value) }
+export func clamped(value: Float64) -> UInt8 { return UInt8(clamping: value) }
+export func floatLiteral() -> Float32 { return 1.0000000596046448 }
+
+func optionalMin() -> Int64? { return min(9007199254740993, 9007199254740994) }
+
+export func smaller(x: Float64, y: Float64) -> Float64 { return min(x, y) }
+export func larger(x: Float64, y: Float64) -> Float64 { return max(x, y) }
+
+export func arithmetic(x: Float64) -> Bool {
+    if (optionalMin() ?? 0) != 9007199254740993 { return false }
+    if Float64(exactly: 9007199254740993) != null { return false }
+    if (UInt64(exactly: 18446744073709551615) ?? 0) != UInt64.max { return false }
+    if UInt8(4294967296) != 0 || UInt8(clamping: 4294967296) != 255 { return false }
+    let min64: Int64 = -9223372036854775808
+    // The halfway value rounds down to an even significand. Converting
+    // through Float64 would also round the next integer down incorrectly.
+    let halfway: UInt64 = 9223372586610589696
+    if Float32(halfway) != 9223372036854775808.0 { return false }
+    if Float32(halfway + 1) != 9223373136366403584.0 { return false }
+    if min64 / -1 != min64 || min64 % -1 != 0 { return false }
+    if UInt64.max + 1 != 0 || Int32.min.abs() != Int32.min { return false }
+    if UInt16.max + 1 != 0 || Int16.min - 1 != Int16.max { return false }
+    if Int8.max + 1 != Int8.min || UInt8(256) != 0 || UInt8(-1) != 255 { return false }
+    if Float64(5 / 2) != 2 || Float64(5) / 2 != 2.5 || Float64(2147483648) != 2147483648.0 { return false }
+    if min(1, x) != min(x, 1) || -1 + x != x + -1 { return false }
+    if x.rounded() != 3 || (-x).rounded() != -3 { return false }
+    return square(Int32.max) == 1 && twice(square(3)) == 18 && Int32(42).isEven()
+}
+
+export func reversed(text: String) -> String {
+    var i = text.endIndex
+    var result = ""
+    while i != text.startIndex {
+        i = text.indexBefore(i)
+        result = result + text[i].string
+    }
+    return result
+}
+
+export func unicode(text: String) -> Bool {
+    var i = text.startIndex
+    var size = 0
+    for scalar in text {
+        if scalar != text.scalarAt(i) { return false }
+        let end = text.indexAfter(i)
+        if text.slice(i, end) != scalar.string { return false }
+        i = end
+        size += 1
+    }
+    return text.slice(i, i).isEmpty && i == text.endIndex && size == text.scalarCount
+}
+
+export func bytes(text: String) -> Int32 { return text.utf8Count }
+
+#if swift
+export func hostSquare<T: Numeric>(value: T) -> T { return value * value }
+#endif
+
+export func algorithms() -> Bool {
+    let text = " 　👩‍💻é👩‍💻　 ".trim()
+    let parts = split(text, "👩‍💻")
+    if parts.size != 3 || join(parts, "|") != "|é|" { return false }
+    if text.replace("👩‍💻", "X") != "XéX" || text.replace("é", "Y") != text { return false }
+    if "aaa".replace("aa", "b") != "ba" || text.replace("", "!") != text { return false }
+    if split("", "").size != 1 || !"  ".trim().isEmpty { return false }
+    let values = mutableListOf(1, 2, 3)
+    let doubled = values.map { n in n * 2 }
+    values.clear()
+    let even = doubled.filter { n in n > 2 }
+    if (even.first() ?? 0) != 4 || (even.last() ?? 0) != 6 { return false }
+    let total = even.reduce(0) { result, item in result + item }
+    let a = setOf(1, 2)
+    let b = setOf(2, 3)
+    if a.union(b).size != 3 || a.intersection(b).size != 1 { return false }
+    if !a.subtracting(b).contains(1) { return false }
+    let map = mutableMapOf<Int32, String>()
+    map[1] = "one"
+    let before = map.toMap()
+    map[1] = "new"
+    let merged = before.merge(map.toMap())
+    return total == 10 && (before[1] ?? "") == "one" && (merged[1] ?? "") == "new"
+}

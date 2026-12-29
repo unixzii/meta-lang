@@ -1,7 +1,7 @@
 //! Static dispatch shared by functions, methods, initializers and operators.
 //! Only the winning declaration and its typed arguments reach the IR.
 use super::*;
-use crate::calls::infer;
+use crate::calls::{infer, infer_result};
 use meta_syntax::ast::Argument;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -77,7 +77,11 @@ impl Candidate<'_> {
 
 impl Checker<'_> {
     pub(super) fn has_operator(&self, ty: Ty, op: Operator) -> bool {
-        matches!(self.module.kind(self.module.bound(ty)), TyKind::Named(n, _) if self.module.types[n].operators.contains_key(&op))
+        self.views(ty).into_iter().any(|v| {
+            self.module
+                .nominal(v)
+                .is_some_and(|data| data.operators.contains_key(&op))
+        })
     }
 
     pub(super) fn operator_call(
@@ -88,7 +92,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<Expr> {
         debug_assert_eq!(op.arity(), ids.len());
-        let ty = self.module.bound(receiver.ty);
+        let ty = receiver.ty;
         let missing = || {
             span.error(format!(
                 "type '{}' has no operator '{}'",
@@ -96,19 +100,28 @@ impl Checker<'_> {
                 op.spelling()
             ))
         };
-        let TyKind::Named(name, _) = self.module.kind(ty) else {
-            return Err(missing());
-        };
-        let data = &self.module.types[name];
-        let bindings = data.operators.get(&op).ok_or_else(missing)?;
+        let name = self.module.name(receiver.ty);
+        let mut bindings = Vec::new();
+        for view in self.views(receiver.ty) {
+            if let Some(table) = self.module.nominal(view).and_then(|d| d.operators.get(&op)) {
+                for binding in table {
+                    if !bindings
+                        .iter()
+                        .any(|(_, b): &(Ty, &OperatorBinding)| b.method == binding.method)
+                    {
+                        bindings.push((view, binding));
+                    }
+                }
+            }
+        }
         if self.initializing && matches!(receiver.node, Node::This | Node::Super) {
             return Err(span.error("cannot call an instance method during initialization"));
         }
 
-        let outer = self.module.member_subst(ty, receiver.ty);
         let mut candidates = Vec::with_capacity(bindings.len());
         let mut inaccessible = None;
-        for binding in bindings {
+        for &(view, binding) in &bindings {
+            let outer = self.module.member_subst(view, receiver.ty);
             let method = self.module.function(&binding.method);
             let view = self.module.tcx.substitute(binding.receiver, &outer);
             let owner = &self.module.types[self.module.name(view)];
@@ -131,13 +144,13 @@ impl Checker<'_> {
             self.resolve(candidates, ids, &mut values[..ids.len()], span, || {
                 format!("operator '{}' on '{name}'", op.spelling())
             })?;
-        self.check_accesses(Some(&receiver), chosen.method, &args)?;
+        self.check_mutation(&receiver, chosen.method)?;
         let mut call = self.invoke_method(receiver, chosen.method, &chosen.subst, args, span);
         if op == Operator::IndexGet
             && let Some(pair) = bindings
                 .iter()
-                .find(|b| b.method == chosen.method.id)
-                .and_then(|b| b.writable.as_ref())
+                .find(|(_, b)| b.method == chosen.method.id)
+                .and_then(|(_, b)| b.writable.as_ref())
             && self
                 .access(
                     &self.module.types[pair.set.owner.as_ref().unwrap()],
@@ -167,9 +180,8 @@ impl Checker<'_> {
         for (method, mut subst) in variants {
             if method.params.len() != args.len()
                 || method.params.iter().zip(args).any(|(p, a)| {
-                    p.inout != a.inout
-                        || a.label
-                            .is_some_and(|l| self.module.symbols[l.symbol] != p.name.text)
+                    a.label
+                        .is_some_and(|l| self.module.symbols[l.symbol] != p.name.text)
                 })
             {
                 continue;
@@ -186,7 +198,9 @@ impl Checker<'_> {
                 subst.extend(generics.iter().copied().zip(types.iter().copied()));
             } else if !generics.is_empty() {
                 // Infer from inputs before using any remaining generic result context.
-                for (i, param) in method.params.iter().enumerate() {
+                let mut order: Vec<_> = method.params.iter().enumerate().collect();
+                order.sort_by_key(|(i, _)| self.literal_priority(ids[*i]));
+                for (i, param) in order {
                     if !generics
                         .iter()
                         .any(|p| !subst.contains_key(p) && self.module.tcx.contains(param.ty, *p))
@@ -206,7 +220,7 @@ impl Checker<'_> {
                     } else {
                         method.result
                     };
-                    infer(self.module, &result, expected, &mut subst);
+                    infer_result(self.module, result, *expected, &mut subst);
                 }
                 self.infer_bounds(method, &mut subst);
                 if generics.iter().any(|p| !subst.contains_key(p)) {
@@ -218,8 +232,7 @@ impl Checker<'_> {
                 }
             }
             if self.check_bounds(method, &subst, span).is_err()
-                || crate::capabilities::check_arguments(self.module, generics, &subst, span)
-                    .is_err()
+                || crate::bounds::check_arguments(self.module, generics, &subst, span).is_err()
             {
                 continue;
             }
@@ -367,10 +380,7 @@ impl Checker<'_> {
                     .len()
                     > 1
             }
-            E::Integer(n) => n > i32::MAX as f64,
-            E::Unary(Unary::Negate, child) => {
-                matches!(self.tree.exprs[child].kind, E::Integer(n) if n > -(i32::MIN as f64))
-            }
+            E::Integer(_) | E::Float(_) | E::Unary(Unary::Negate, _) => self.is_literal(id),
             E::Call { callee, types, .. } if self.tree.types[types].is_empty() => {
                 match self.tree.exprs[callee].kind {
                     E::ImplicitCase(_) => true,
@@ -434,17 +444,11 @@ impl Checker<'_> {
     // Only literals can adopt another numeric type. Discard out-of-range
     // candidates before comparing their ranks.
     pub(crate) fn literal_fits(&self, id: ast::ExprId, required: Ty) -> bool {
-        let kind = &self.tree.exprs[id].kind;
-        let literal = match kind {
-            E::Unary(Unary::Negate, child) => &self.tree.exprs[*child].kind,
-            _ => kind,
-        };
-        match (required, literal) {
-            (Ty::U8, E::Integer(n)) => matches!(kind, E::Integer(_)) && *n <= u8::MAX as f64,
-            (Ty::F32, E::Float(n) | E::Integer(n)) => (*n as f32).is_finite(),
-            (Ty::F64, E::Integer(_)) => true,
-            _ => false,
-        }
+        self.is_literal(id)
+            && required.numeric()
+            && self
+                .expr(&id, Some(&required))
+                .is_ok_and(|v| v.ty == required)
     }
 }
 

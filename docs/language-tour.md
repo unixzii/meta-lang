@@ -101,13 +101,13 @@ export func sampleRow() -> String {
 
 ```js
 console.log(trail.sampleRow());                      // +##..
-console.log(trail.row(trail.listOf(0, 1, 2, 1, 0))); // .#+#.
+console.log(trail.row([0, 1, 2, 1, 0])); // .#+#.
 ```
 
 `import Collections` loads a library embedded in the compiler. `listOf`
 infers the element type from its arguments. `List<Int32>` means a list
-of signed 32-bit integers. In JavaScript, use the generated `trail.listOf`
-to supply the methods a Meta list needs.
+of signed 32-bit integers. A list holds a snapshot of its elements.
+JavaScript callers pass arrays, and Swift callers pass `[Int32]`.
 
 `let` keeps a binding fixed. `var` lets you replace its value. Here `text`
 starts as an empty string and `+=` appends one mark per iteration.
@@ -135,14 +135,9 @@ either a location or the change in position for one step.
 ### Operator overloading
 
 ```meta
-export struct Cell {
-    var x: Int32
-    var y: Int32
-
-    mutating func move(by: Cell) {
-        this.x += by.x
-        this.y += by.y
-    }
+export data class Cell {
+    let x: Int32
+    let y: Int32
 
     func isInside() -> Bool {
         return this.x >= 0 && this.x < 5 && this.y >= 0 && this.y < 3
@@ -167,10 +162,8 @@ console.log(first.x, first.y, first.isInside()); // 1 0 true
 console.log(new trail.Cell(-1, 0).isInside());   // false
 ```
 
-A `struct` is a value. Its constructor takes fields in declaration order.
-In a method, `this` is the value you called it on. A `mutating func`
-can change its `var` fields. A `let` field stays fixed throughout the
-value's lifetime.
+A `data class` stores a fixed set of fields. Its constructor takes them
+in declaration order. Inside a method, `this` refers to the receiver.
 The four comparisons in `isInside` stop at the first false one. Use `||`
 to stop at the first true one and `!` to reverse a condition.
 
@@ -188,20 +181,22 @@ method with none. Precedence stays the same. For a mutable position, write
 Each argument still evaluates once, in order. Remove `inline` and the same
 operator works through a method call.
 
-### Change a position in place
+### Replace a position
 
-Pass a position to a helper that moves it and checks the new coordinates.
+To move the plotter, return a new cell and assign it to the variable
+that tracks the current position. To change only one coordinate,
+use the synthesized `copy` method.
 
 ```meta
-func advance(position: inout Cell, by: Cell) -> Bool {
-    position.move(by)
-    return position.isInside()
+func advance(position: Cell, by: Cell) -> Cell {
+    return position + by
 }
 
 export func copyProbe() -> Bool {
     let start = Cell(0, 0)
-    var next = start
-    return advance(&next, Cell(1, 0)) && start.x == 0 && next.x == 1
+    var next = advance(start, Cell(1, 0))
+    next = next.copy(y: 2)
+    return start == Cell(0, 0) && next == Cell(1, 2)
 }
 ```
 
@@ -209,11 +204,9 @@ export func copyProbe() -> Bool {
 console.log(trail.copyProbe()); // true
 ```
 
-Assigning `start` to `next` gives the two bindings independent values.
-`inout` gives the helper temporary write access to the caller's storage.
-The `&` marks that access at the call site. A normal parameter is read-only.
-Use a `var`, a writable field or a subscript with matching read and write
-methods. Two `inout` arguments in one call must access disjoint storage.
+Each replacement needs a field label. Omitted fields retain their original
+values. This is a shallow copy. If a field holds a shared object, the new
+record still points to that object.
 
 ### Decode a direction
 
@@ -272,54 +265,54 @@ export enum RouteError {
 
 export func walk(route: String) -> Result<List<Cell>, RouteError> {
     var position = Cell(0, 0)
-    var path = listOf(position)
-    let end = route.scalarCount
+    let path = mutableListOf(position)
     var i = 0
-    while i < end {
-        let symbol = route.sliceScalars(i, i + 1)
+    for scalar in route {
+        let symbol = scalar.string
         if let delta = step(symbol) {
-            if !advance(&position, delta) { return .err(.outside(position)) }
+            position = advance(position, delta)
+            if !position.isInside() { return .err(.outside(position)) }
             path.add(position)
         } else {
             return .err(.unknown(symbol: symbol, index: i))
         }
         i += 1
     }
-    return .ok(path)
+    return .ok(path.toList())
 }
 ```
 
 ```js
 const trip = trail.walk("RRD");
-if (trip.tag === "ok") console.log(trip.value.size); // 4
+if (trip.tag === "ok") console.log(trip.value.length); // 4
 const typo = trail.walk("R?D");
 if (typo.tag === "err") console.log(typo.value.symbol, typo.value.index); // ? 1
 ```
 
 The four positions for `"RRD"` are `(0,0)`, `(1,0)`, `(2,0)` and `(2,1)`.
-The successful result `.ok(path)` carries the whole list. For `"R?D"`,
+The successful result carries a snapshot of the whole path. For `"R?D"`,
 `.err(.unknown(symbol: "?", index: 1))` carries both the typo and its
 zero-based position. In JavaScript, check `tag` before reading `value`.
 
-Each iteration of `while` starts by checking its condition. `if let`
-unwraps a present value. Inside that branch, `delta` has type `Cell`, so
-you can add it to `position`. The `else` branch handles absence.
+A loop over a string visits Unicode scalars. Each `scalar.string` is
+a one-scalar string. `if let` unwraps a present step and binds the result
+as a `Cell`. The `else` branch handles absence.
 
-`sliceScalars(i, i + 1)` includes the first index and excludes the second.
-Meta counts Unicode scalars. `"é"` has one scalar and `"e\u{301}"` has
-two. The strings look alike but compare unequal with `==`.
-Use `utf8Count` for bytes. Repeated slicing can
-be expensive on long input. This plotter is meant for short routes.
+`"é"` has one scalar and `"e\u{301}"` has two. The strings look alike
+but compare unequal with `==`. Use `scalarCount` for the number of scalars
+and `utf8Count` for bytes. To move in reverse, begin at `endIndex` and use
+`indexBefore` until you reach `startIndex`. Read the scalar at an index with
+`route[index]`. Use indices only with the string that produced them.
 
-Each call to `path.add(position)` stores the current coordinates. The next
-move leaves every recorded position intact. Lists themselves are values
-too. Try editing a copy of the path.
+The path grows through a `let` binding. The binding keeps pointing to the
+same mutable list while its contents change. Calling `toList()` takes a
+snapshot. Try creating an independent editor from a snapshot.
 
 ```meta
 export func tryDetour() -> Int32 {
     let path = listOf(Cell(0, 0), firstStep())
-    var edited = path
-    edited[1].move(Cell(0, 1))
+    let edited = path.toMutableList()
+    edited[1] = edited[1].copy(y: 1)
     return path[1].y * 10 + edited[1].y
 }
 ```
@@ -328,10 +321,9 @@ export func tryDetour() -> Int32 {
 console.log(trail.tryDetour()); // 1
 ```
 
-The list subscript pairs `get` with `set`. Meta reads the element,
-calls `move` and writes the result back to the same index. The index
-expression runs once. A list of class instances copies the references,
-so both lists can still reach the same objects.
+Writing `edited[1]` leaves `path[1]` intact. A snapshot of a list of
+class instances preserves each reference, so a change to the object
+itself is visible through both lists.
 
 ### Match associated values
 
@@ -425,15 +417,15 @@ export interface Grid {
 
 export class Board: Grid {
     type Position = Cell
-    private var counts: Map<Int32, Int32>
+    private let counts: MutableMap<Int32, Int32>
 
-    init(counts: Map<Int32, Int32>) {
+    init(counts: MutableMap<Int32, Int32>) {
         this.counts = counts
     }
 
     func position(x: Int32, y: Int32) -> Position { return Cell(x, y) }
 
-    func record<C: Iterable<Cell>>(path: C) {
+    func record<C: Traversable<Cell>>(path: C) {
         for cell in path { this.visit(cell) }
     }
 
@@ -459,7 +451,7 @@ export class Board: Grid {
 }
 
 export func makeBoard() -> Board {
-    return Board(mapOf<Int32, Int32>())
+    return Board(mutableMapOf<Int32, Int32>())
 }
 ```
 
@@ -485,7 +477,8 @@ without a result returns `Unit`. You can omit `-> Unit`.
 The map uses one integer key per square. Row zero gets keys 0 through 4,
 row one gets 5 through 9, and so on. The bounds check keeps `(5, 0)` from
 sharing a key with `(0, 1)`. A missing map entry returns `null`, so the
-first read starts at zero. `Map<K, V>` has value semantics like `List<T>`.
+first read starts at zero. The board shares a `MutableMap` with its caller.
+Use `counts.toMap()` to save its current entries.
 Iteration order is unspecified. Each backend uses its native key equality.
 For example, Swift treats `"é"` and `"e\u{301}"` as the same key, while
 JavaScript treats them as distinct keys.
@@ -495,34 +488,35 @@ If the value type is optional, `containsKey` distinguishes a stored
 `private` limits access to the class. The factory creates the map and
 passes it to `init`. Initialize fields in declaration order using defaults,
 parameters or value construction. Do other work such as calling
-`mapOf` before constructing the object.
+`mutableMapOf` before constructing the object.
 
 ### Choose a map key
 
-A map key can be a `String`, `Bool`, `Int32`, `UInt8`, `Float32` or
-`Float64`. That's why the board converts a `Cell` to an integer.
-The compiler calls this ability `mapKey`. It follows `K` automatically
-through declarations such as a field of type `Map<K, V>` or the return
-type of `mapOf<K, V>()`.
+All integer and floating-point types, `String` and `Bool` implement
+`MapKey`. A user-defined cell cannot opt in. The board uses an integer
+key instead. A field declared as `Map<K, V>` contributes the constraint
+`K: MapKey` to the enclosing declaration. A use inside a function body
+needs an explicit bound.
 
-To count distinct steps, use each step as a key. Here the map only
-appears inside the function body, so declare the requirement explicitly.
+Count distinct steps by inserting them into a set. A set keeps one copy
+of each key according to the host's key equality rules.
 
 ```meta
-@requires(T, mapKey)
-export func distinctCount<T>(steps: List<T>) -> Int32 {
-    var seen = mapOf<T, Bool>()
-    for step in steps { seen[step] = true }
+export func distinctCount<T: MapKey>(steps: List<T>) -> Int32 {
+    let seen = mutableSetOf<T>()
+    for step in steps { seen.add(step) }
     return seen.size
 }
 ```
 
 ```js
-console.log(trail.distinctCount(trail.listOf("R", "R", "D"))); // 2
+console.log(trail.distinctCount(["R", "R", "D"])); // 2
 ```
 
-Try removing `@requires(T, mapKey)` and running `--check`. The compiler
-points to the call to `mapOf`. Restore the attribute before continuing.
+Try removing `: MapKey` and running `--check`. The compiler points to
+the call to `mutableSetOf`. Restore the bound before continuing.
+You can ask for several interfaces with `T: MapKey & Comparable` if the
+algorithm also needs to order the keys.
 
 ### Share a board
 
@@ -562,24 +556,24 @@ Here `sameIdentity(shared, board)` is true. The helper infers `G` as
 compiler checks each operation against the bound `G: Grid`. For example,
 `visit` belongs to `Board` and is unavailable through that bound.
 
-Both structs and classes can implement an interface. Use an interface in
+Both data classes and classes can implement an interface. Use an interface in
 a conformance list or a generic constraint. Store concrete values and pass
 them to generic functions for static dispatch.
 
 ### Iterate a path
 
-`record` introduces its own type parameter `C`. Its bound
-`Iterable<Cell>` requires a method `iterator() -> Cursor` and declares
-`type Cursor: Iterator<T>`, with `T` equal to `Cell` here. For a list,
-`List<Cell>.Cursor` names `ListIterator<Cell>`. The cursor holds a copy of
-the list and advances its own index in `mutating func next()`. Changes to
-the source after iteration starts leave the remaining sequence intact.
+The bound `C: Traversable<Cell>` lets `record` loop over both snapshots
+and mutable lists. Each loop evaluates its source once. A loop over a
+built-in list uses native storage. To grow the original while traversing
+its previous contents, loop over `path.toList()`. Changing the structure
+of a live traversal, even through another reference, is invalid.
 
-The loop itself works by matching methods at compile time. It evaluates
-the source once, calls `iterator()`, tests `hasNext() -> Bool` and calls
-`next()` for each element. All three methods are synchronous. A type can
-provide this shape without importing Collections or declaring a conformance.
-See [Interfaces.meta](../tests/fixtures/Interfaces.meta) for a small example.
+A custom source implements `Iterable<Cell>` and declares `type Cursor`.
+Its `iterator()` method returns a cursor implementing `Iterator<Cell>`.
+The loop calls `hasNext()` before each `next()`. A class cursor shares
+its position with every alias. Ask the source for another cursor to
+start again. See [Interfaces.meta](../tests/fixtures/Interfaces.meta)
+and the [range example](../tests/fixtures/Parity.meta).
 
 ## Draw the route
 
@@ -916,7 +910,7 @@ implementation at compile time.
 #elseif js
 @native("Math.sqrt")
 #endif
-external func squareRoot(value: Float64) -> Float64
+func squareRoot(value: Float64) -> Float64
 
 export func distance(route: String) -> Float64? {
     if let end = destination(route) {

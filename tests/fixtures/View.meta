@@ -4,7 +4,7 @@
 #elseif js
 @native("NativeView", module: "./Host.mjs", storage: gc)
 #endif
-external open class NativeView {
+open class NativeView {
     protected init(context: Int32)
 
     #if swift

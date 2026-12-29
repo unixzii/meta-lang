@@ -10,11 +10,12 @@ fn extra_layer(module: &Module, ty: Ty, subst: &Substitution) -> bool {
 
 impl Generator<'_> {
     pub(super) fn emit_optional_witnesses(&mut self, w: &mut Writer) {
-        for data in
-            self.module.types.values().filter(|d| {
-                !d.meta.external && d.kind != Kind::Interface && !d.interfaces.is_empty()
-            })
-        {
+        for data in self.module.types.values().filter(|d| {
+            !d.meta.host
+                && d.meta.intrinsic.is_none()
+                && d.kind != Kind::Interface
+                && !d.interfaces.is_empty()
+        }) {
             for view in self.module.interfaces(&data.ty) {
                 let source = &self.module.types[self.module.name(view)];
                 let subst = self.module.member_subst(view, data.ty);
@@ -50,14 +51,18 @@ impl Generator<'_> {
                     let name = ident(&field.name.text);
                     let slot = format!("{adapter}_{}", field.name.text);
                     let ty = self.ty(&field.ty);
-                    let accessors = if field.mutable { "get set" } else { "get" };
+                    let accessors = if field.mutable {
+                        "get nonmutating set"
+                    } else {
+                        "get"
+                    };
                     w.line(format!("var {slot}: {ty} {{ {accessors} }}"));
                     defaults.open(format!("{prefix}var {name}: {ty}"));
                     defaults.line(format!("get {{ self.{slot} }}"));
                     witnesses.open(format!("var {slot}: {ty}"));
                     witnesses.line(format!("get {{ __metaLift(self.{name}) }}"));
                     if field.mutable {
-                        defaults.line(format!("set {{ self.{slot} = newValue }}"));
+                        defaults.line(format!("nonmutating set {{ self.{slot} = newValue }}"));
                         witnesses.line(format!("set {{ self.{name} = newValue ?? nil }}"));
                     }
                     defaults.close();
@@ -67,24 +72,19 @@ impl Generator<'_> {
                     let actual = self.module.implementation(data, f, &subst).unwrap();
                     let name = ident(&f.name.text);
                     let slot = format!("{adapter}_{}_{}", f.name.text, f.id.index);
-                    w.line(self.named_signature(f, &slot, "", true, f.mutating));
-                    defaults.open(self.named_signature(f, &name, prefix, false, f.mutating));
-                    witnesses.open(self.named_signature(f, &slot, "", false, actual.mutating));
+                    w.line(self.named_signature(f, &slot, "", true));
+                    defaults.open(self.named_signature(f, &name, prefix, false));
+                    witnesses.open(self.named_signature(f, &slot, "", false));
                     let mut pass = Vec::new();
                     let mut args = Vec::new();
-                    for (i, param) in f.params.iter().enumerate() {
+                    for param in &f.params {
                         let p = ident(&param.name.text);
-                        let marker = if param.inout { "&" } else { "" };
-                        pass.push(format!("{marker}{p}"));
-                        if !lift(param.ty) {
-                            args.push(format!("{marker}{p}"));
-                        } else if param.inout {
-                            witnesses.line(format!("var __metaArg{i} = {p} ?? nil"));
-                            witnesses.line(format!("defer {{ {p} = __metaLift(__metaArg{i}) }}"));
-                            args.push(format!("&__metaArg{i}"));
+                        pass.push(p.clone());
+                        args.push(if lift(param.ty) {
+                            format!("{p} ?? nil")
                         } else {
-                            args.push(format!("{p} ?? nil"));
-                        }
+                            p
+                        });
                     }
                     if self.callers.contains(&f.id) {
                         pass.push("__metaIsolation: __metaIsolation".into());

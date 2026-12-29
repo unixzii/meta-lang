@@ -40,18 +40,18 @@ export class JsonDoc: Readable<JsonDoc> {
     @operator("[]=")
     func put(key: String, child: JsonDoc) {
         if case .object(fields) = this.value {
-            var copy = fields
+            let copy = fields.toMutableMap()
             copy[key] = child
-            this.value = .object(copy)
+            this.value = .object(copy.toMap())
         }
     }
 
     @operator("[]=")
     func replace(index: Int32, child: JsonDoc) {
         if case .array(items) = this.value {
-            var copy = items
+            let copy = items.toMutableList()
             copy[index] = child
-            this.value = .array(copy)
+            this.value = .array(copy.toList())
         }
     }
 
@@ -96,7 +96,7 @@ export func indexed<T: Readable<JsonDoc>>(root: T) -> JsonValue {
     return root[0].value
 }
 
-export struct Vector {
+export data class Vector {
     let x: Int32
     let y: Int32
 
@@ -127,10 +127,10 @@ export func arithmetic(a: Vector, b: Vector) -> Int32 {
 }
 
 class Trace {
-    var storage: List<Int32>
+    let storage: MutableList<Int32>
     var order: Int32 = 0
 
-    init(buffer: List<Int32>) { this.storage = buffer }
+    init(buffer: MutableList<Int32>) { this.storage = buffer }
 
     func receiver() -> Trace {
         this.order = this.order * 10 + 1
@@ -155,7 +155,7 @@ class Trace {
 }
 
 export func evaluation() -> Int32 {
-    let trace = Trace(listOf(0))
+    let trace = Trace(mutableListOf(0))
     trace.receiver()[trace.key()] = trace.argument()
     return trace.order * 100 + trace[0]
 }

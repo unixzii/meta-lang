@@ -36,7 +36,11 @@ impl<'a> Loader<'a> {
             return Ok(());
         }
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        self.file(Source { path, text })
+        self.file(Source { path, text }, false)
+    }
+
+    pub fn core(&mut self) -> Result<(), String> {
+        self.library("Core".into(), "Core.meta", meta_sema::CORE)
     }
 
     pub fn prelude(&mut self) -> Result<(), String> {
@@ -53,19 +57,27 @@ impl<'a> Loader<'a> {
 
     fn library(&mut self, module: String, name: &str, text: &str) -> Result<(), String> {
         if self.libraries.insert(module) {
-            self.file(Source {
-                path: Path::new("stdlib").join(name),
-                text: text.into(),
-            })?;
+            self.file(
+                Source {
+                    path: Path::new("stdlib").join(name),
+                    text: text.into(),
+                },
+                true,
+            )?;
         }
         Ok(())
     }
 
-    fn file(&mut self, source: Source) -> Result<(), String> {
+    fn file(&mut self, source: Source, trusted: bool) -> Result<(), String> {
         let file = self.sources.len();
         let dir = source.path.parent().unwrap_or(Path::new(".")).to_owned();
         self.sources.push(source);
-        meta_syntax::parse_into(
+        let parse = if trusted {
+            meta_syntax::parse_library
+        } else {
+            meta_syntax::parse_into
+        };
+        parse(
             &mut self.module,
             file,
             &self.sources[file].text,

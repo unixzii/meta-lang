@@ -1,23 +1,11 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, rc::Rc};
 
-use crate::capabilities::Requirements;
+use crate::bounds::{self, Requirements};
 use meta_ir::*;
 use meta_syntax::{Result, ast};
 
 pub fn builtin(name: &str) -> bool {
-    matches!(
-        name,
-        "Unit"
-            | "Bool"
-            | "Int32"
-            | "UInt8"
-            | "Float32"
-            | "Float64"
-            | "String"
-            | "min"
-            | "max"
-            | "sameIdentity"
-    )
+    matches!(name, "Unit" | "Self" | "sameIdentity")
 }
 
 pub fn check_name(name: &ast::Ident, symbols: &Interner) -> Result<()> {
@@ -34,18 +22,16 @@ pub fn check_spelling(text: &str, span: meta_syntax::Span) -> Result<()> {
 pub fn generic_params(
     params: &[ast::TypeParameter],
     module: &Module,
-    enum_owner: Option<&str>,
+    owner: Option<&str>,
 ) -> Result<Vec<String>> {
     let mut names = BTreeSet::new();
     for parameter in params {
         let param = &parameter.name;
         check_name(param, &module.symbols)?;
         let text = &module.symbols[param.symbol];
-        // Enum parameters are lexical inside payload declarations. A consumer
-        // declaring a type named T or E must not invalidate imported enums.
-        let conflicts =
-            enum_owner.map_or_else(|| module.types.contains_key(text), |owner| owner == text);
-        if builtin(text) || conflicts || !names.insert(text) {
+        // Type parameters are lexical. A global named T in another file
+        // cannot change the meaning of T in an imported declaration.
+        if builtin(text) || owner == Some(text) || !names.insert(text) {
             return Err(param
                 .span
                 .error(format!("invalid or duplicate type parameter '{}'", text)));
@@ -119,6 +105,9 @@ fn resolve_type(
         .copied()
         .or_else(|| {
             let owner = scope.owner?;
+            if name == "Self" {
+                return Some(module.self_type(owner));
+            }
             // Constraint names denote interfaces, even when the associated
             // type itself has the same spelling as the protocol it requires.
             if constraint
@@ -134,7 +123,7 @@ fn resolve_type(
                 .map(|_| module.tcx.project(owner.ty, syntax.name.symbol))
         });
     let arity = match name {
-        "Unit" | "Bool" | "Int32" | "UInt8" | "Float32" | "Float64" | "String" => 0,
+        "Unit" => 0,
         _ if param.is_some() => 0,
         _ => module
             .types
@@ -151,22 +140,17 @@ fn resolve_type(
     }
     if !args.is_empty() {
         let params = &module.types[name].type_params;
-        for ((&param, &actual), arg) in params.iter().zip(&args).zip(&syntax.args) {
+        let subst = Rc::new(params.iter().copied().zip(args.iter().copied()).collect());
+        for ((&formal, &actual), arg) in params.iter().zip(&args).zip(&syntax.args) {
             if let Some(requirements) = scope.requirements {
-                requirements.record(param, actual, arg.name.span);
+                requirements.record(formal, actual, &subst, arg.name.span);
             } else {
-                crate::capabilities::check(module, param, actual, arg.name.span)?;
+                bounds::check(module, formal, actual, &subst, arg.name.span)?;
             }
         }
     }
     let mut ty = match name {
         "Unit" => Ty::UNIT,
-        "Bool" => Ty::BOOL,
-        "Int32" => Ty::I32,
-        "UInt8" => Ty::U8,
-        "Float32" => Ty::F32,
-        "Float64" => Ty::F64,
-        "String" => Ty::TEXT,
         _ => param.unwrap_or_else(|| module.tcx.named(DefId(syntax.name.symbol), args)),
     };
     if let TyKind::Named(n, _) = module.kind(ty)

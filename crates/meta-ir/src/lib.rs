@@ -3,15 +3,19 @@
 //! A reference to a member records the *declaring* type. In particular, an
 //! inherited method keeps its native binding even when called on a subclass.
 mod inline;
+mod intrinsic;
 mod operator;
+mod specialize;
 mod ty;
 
 pub use inline::expand_inline;
+pub use intrinsic::*;
 use meta_syntax::Span;
 pub use meta_syntax::ast::{Access, Attribute, Binary, Spelling as Ident, Unary};
 use meta_syntax::{Arena, Id, ListId};
 pub use meta_syntax::{Interner, Symbol};
 pub use operator::*;
+pub use specialize::specialize;
 use std::rc::Rc;
 pub use ty::*;
 
@@ -23,32 +27,10 @@ pub struct Module {
     pub symbols: Interner,
     pub types: BTreeMap<String, Nominal>,
     pub functions: Functions,
+    pub literal_defaults: BTreeMap<String, Ty>,
 }
 
 impl Module {
-    /// Direct and transitive interfaces with all type arguments substituted.
-    /// The declaration pass rejects cycles and conflicting specializations.
-    pub fn interfaces(&self, ty: &Ty) -> Vec<Ty> {
-        let mut result = Vec::new();
-        // Lookup follows the bound, but parent arguments can project types
-        // from the original receiver (for example Base<Child.Item>).
-        let mut pending = vec![self.bound(*ty)];
-        while let Some(next) = pending.pop()
-            && let TyKind::Named(name, _) = self.kind(next)
-        {
-            let data = &self.types[name];
-            let subst = self.member_subst(next, *ty);
-            for interface in &data.interfaces {
-                let concrete = self.tcx.substitute(*interface, &subst);
-                if !result.contains(&concrete) {
-                    pending.push(concrete);
-                    result.push(concrete);
-                }
-            }
-        }
-        result
-    }
-
     pub fn function(&self, id: &FunctionId) -> &Function {
         match &id.owner {
             Some(owner) => &self.types[owner].methods.overloads(&id.name)[id.index],
@@ -76,10 +58,10 @@ impl Module {
                     .copied()
                     .zip(f.type_params.iter().copied()),
             );
-            f.params.iter().map(|p| (p.inout, p.ty)).eq(required
+            f.params.iter().map(|p| p.ty).eq(required
                 .params
                 .iter()
-                .map(|p| (p.inout, self.tcx.substitute(p.ty, &subst))))
+                .map(|p| self.tcx.substitute(p.ty, &subst)))
         })
     }
 
@@ -114,7 +96,15 @@ impl Module {
 #[derive(Clone, Debug, Default)]
 pub struct Metadata {
     pub exported: bool,
-    pub external: bool,
+    pub host: bool,
+    pub trusted: bool,
+    pub getter: bool,
+    pub has_body: bool,
+    pub requirement: bool,
+    pub is_static: bool,
+    pub intrinsic: Option<Intrinsic>,
+    pub intrinsic_span: Option<Span>,
+    pub literals: Vec<Attribute>,
     pub open: bool,
     pub access: Access,
     pub native: Option<Attribute>,
@@ -124,7 +114,7 @@ pub struct Metadata {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    Struct,
+    Data,
     Class,
     Interface,
     Enum,
@@ -155,7 +145,7 @@ pub struct Associated {
     pub name: Ident,
     /// A projection for an interface requirement, the actual type for a witness.
     pub ty: Ty,
-    pub bound: Option<Ty>,
+    pub bounds: Vec<Ty>,
 }
 
 #[derive(Debug)]
@@ -212,7 +202,6 @@ pub struct Initialization {
 
 #[derive(Debug, Clone)]
 pub struct Param {
-    pub inout: bool,
     pub name: Ident,
     pub ty: Ty,
 }
@@ -286,7 +275,7 @@ impl std::ops::Index<&str> for Functions {
 /// Internal constructor identity, independent of the surface keyword.
 pub const INIT: &str = "<init>";
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Function {
     pub id: Rc<FunctionId>,
     pub pool: ExprPool,
@@ -294,9 +283,7 @@ pub struct Function {
     pub meta: Metadata,
     pub generics: Vec<String>,
     pub type_params: Vec<Ty>,
-    pub bounds: BTreeMap<String, Ty>,
     pub inline: bool,
-    pub mutating: bool,
     pub is_async: bool,
     pub variadic: bool,
     pub overrides: bool,
@@ -311,7 +298,7 @@ impl Function {
     }
 
     pub fn emitted(&self) -> bool {
-        !self.meta.external && (!self.inline || self.meta.exported)
+        self.meta.has_body && self.meta.intrinsic.is_none() && (!self.inline || self.meta.exported)
     }
 }
 
@@ -321,9 +308,7 @@ pub enum LocalId {
     User(Symbol),
     /// A callback can mutate this binding between reads in an inline body.
     Mutable(Symbol),
-    Inout(Symbol),
     Capture(u32),
-    Iterator(u32),
     Pattern(u32, u32),
     Temp(usize),
 }
@@ -331,10 +316,9 @@ pub enum LocalId {
 impl LocalId {
     pub fn name(self, module: &Module) -> std::borrow::Cow<'_, str> {
         match self {
-            Self::User(s) | Self::Mutable(s) | Self::Inout(s) => (&module.symbols[s]).into(),
+            Self::User(s) | Self::Mutable(s) => (&module.symbols[s]).into(),
             Self::Capture(n) => format!("__metaCapture{n}").into(),
             Self::Pattern(file, pos) => format!("__metaPattern{file}_{pos}").into(),
-            Self::Iterator(n) => format!("__metaIterator{n}").into(),
             Self::Temp(n) => format!("__meta{n}").into(),
         }
     }
@@ -410,10 +394,7 @@ impl ExprPool {
             Node::Unary(_, id) | Node::Coerce(id) | Node::Field { receiver: id, .. } => child(*id),
             Node::Binary(_, lhs, rhs) => child(*lhs) || child(*rhs),
             Node::Scope(bindings, body) => {
-                bindings
-                    .iter()
-                    .any(|(_, arg)| self.any_evaluated(arg, test))
-                    || child(*body)
+                bindings.iter().any(|(_, arg)| child(*arg)) || child(*body)
             }
             _ => false,
         }
@@ -445,6 +426,13 @@ pub enum Stmt {
         no: Block,
     },
     While(ExprId, Block),
+    ForEach {
+        source: ExprId,
+        element: Ty,
+        name: LocalId,
+        body: Block,
+        plan: Iteration,
+    },
     Switch {
         value: ExprId,
         arms: Vec<Arm>,
@@ -478,7 +466,7 @@ pub enum PatternKind {
 pub enum Test {
     Case(usize),
     Bool(bool),
-    Int(i32),
+    Int(i128),
     Text(String),
     Null,
     Present,
@@ -514,7 +502,7 @@ pub enum Node {
     Closure(Box<Closure>),
     FunctionRef(Rc<FunctionId>),
     WeakRead(LocalId),
-    Int(i32),
+    Int(i128),
     Float(f64),
     Bool(bool),
     Text(String),
@@ -522,6 +510,10 @@ pub enum Node {
     Local(LocalId),
     This,
     Super,
+    StaticField {
+        owner: Symbol,
+        name: Symbol,
+    },
     Field {
         receiver: ExprId,
         owner: Symbol,
@@ -540,7 +532,7 @@ pub enum Node {
     Binary(Binary, ExprId, ExprId),
     Coerce(ExprId),
     /// Evaluate bindings once, in order, only when the surrounding expression runs.
-    Scope(Vec<(LocalId, Expr)>, ExprId),
+    Scope(Vec<(LocalId, ExprId)>, ExprId),
 }
 
 #[derive(Clone, Debug)]
@@ -553,7 +545,10 @@ pub enum Target {
     Construct(usize),
     /// Index in the result type’s declaration-ordered case table.
     Case(usize),
-    Builtin(Builtin),
+    Convert(Conversion),
+    SameIdentity,
+    /// Declaration indices in argument evaluation order.
+    Copy(Vec<usize>),
 }
 
 impl Target {
@@ -566,21 +561,71 @@ impl Target {
     }
 }
 
-/// Operations whose meaning must agree across host standard libraries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Builtin {
-    Min,
-    Max,
-    SameIdentity,
-    ToFloat64,
-    ToFloat32,
-    ToInt32,
-    ToUInt8,
-    IsEmpty,
-    ScalarCount,
-    Utf8Count,
-    StartsWith,
-    EndsWith,
-    Contains,
-    SliceScalars,
+pub enum Conversion {
+    Cast,
+    Exact,
+    Truncating,
+    Clamping,
+}
+
+#[derive(Clone, Debug)]
+pub enum Iteration {
+    Intrinsic(Intrinsic),
+    Iterator {
+        iterator: Rc<FunctionId>,
+        has_next: Rc<FunctionId>,
+        next: Rc<FunctionId>,
+    },
+    Generic(Ty),
+}
+
+impl Module {
+    pub fn traversal(&self, ty: Ty, span: Span) -> meta_syntax::Result<(Ty, Iteration)> {
+        let bound = self
+            .interfaces(&ty)
+            .into_iter()
+            .find(|&t| self.intrinsic(t) == Some(Intrinsic::Traversable))
+            .ok_or_else(|| {
+                span.error(format!(
+                    "{} is not Traversable; implement Iterable",
+                    self.describe(ty)
+                ))
+            })?;
+        let element = self.args(bound)[0];
+        let plan = if let Some(id) = self.intrinsic(ty) {
+            Iteration::Intrinsic(id)
+        } else if let Some(owner) = self.nominal(ty) {
+            // Conformance checking already validated the associated witness.
+            let witness = |data: &Nominal, name: &str| {
+                data.methods
+                    .overloads(name)
+                    .iter()
+                    .find(|f| f.params.is_empty() && f.type_params.is_empty())
+                    .map(|f| f.id.clone())
+                    .ok_or_else(|| span.error(format!("missing traversal witness '{name}'")))
+            };
+            let iterator = witness(owner, "iterator")?;
+            let cursor = self
+                .tcx
+                .substitute(self.function(&iterator).result, &self.member_subst(ty, ty));
+            let cursor = self
+                .nominal(cursor)
+                .or_else(|| {
+                    self.interfaces(&cursor)
+                        .into_iter()
+                        .find(|&v| self.intrinsic(v) == Some(Intrinsic::Iterator))
+                        .and_then(|v| self.nominal(v))
+                })
+                .ok_or_else(|| span.error("missing Iterator witness"))?;
+            Iteration::Iterator {
+                iterator,
+                has_next: witness(cursor, "hasNext")?,
+                next: witness(cursor, "next")?,
+            }
+        } else {
+            Iteration::Generic(bound)
+        };
+        Ok((element, plan))
+    }
 }

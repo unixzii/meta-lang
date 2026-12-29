@@ -26,9 +26,9 @@ enum Case {
 fn project(case: Case) -> Project {
     let numbers = "x: Int32, y: Int32";
     let document = "doc: Doc, i: Int32";
-    let pair = "struct Pair<T> { let first: T let second: T }\ninline func pick<T>(p: Pair<T>) -> T { return p.first }\n";
+    let pair = "data class Pair<T> { let first: T let second: T }\ninline func pick<T>(p: Pair<T>) -> T { return p.first }\n";
     let bindings = r#"@native("HostDoc")
-external class Doc {
+class Doc {
     @operator("[]") func field(key: String) -> Doc
     @operator("[]") func at(i: Int32) -> Doc
     @operator("[]=") func text(key: String, value: String)

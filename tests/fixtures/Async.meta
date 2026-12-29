@@ -6,7 +6,7 @@ import Concurrency
 #elseif js
 @native("NativeSource", module: "./AsyncHost.mjs")
 #endif
-external open class NativeSource {
+open class NativeSource {
     init()
     open async func fetch() -> Int32
     func checkContext()
@@ -77,32 +77,21 @@ export func shared() -> Task<List<Int32>> {
     return launch { listOf(1) }
 }
 
-struct Score {
-    var points: Int32
+data class Score {
+    let points: Int32
 
-    mutating async func add(load: async () -> Int32) {
-        this.points += await load()
+    async func adding(load: async () -> Int32) -> Score {
+        return this.copy(points: this.points + await load())
     }
 }
 
-async func increase(points: inout Int32, load: async () -> Int32) {
-    points += await load()
-}
-
 export async func updateScore() -> Int32 {
-    var scores = listOf(Score(39))
-    let initial = scores
-    await increase(&scores[0].points) { 1 }
-    await scores[0].add { 2 }
+    let scores = mutableListOf(Score(39))
+    let initial = scores.toList()
+    scores[0] = await scores[0].adding { 1 }
+    scores[0] = await scores[0].adding { 2 }
     if initial[0].points != 39 { return 0 }
-    let first = scores[0].points
-    if first != 42 || await changeThenWait(&scores[0].points, { 3 }) != 3 { return 0 }
-    return scores[0].points - 1
-}
-
-async func changeThenWait(value: inout Int32, load: async () -> Int32) -> Int32 {
-    value += 1
-    return await load()
+    return scores[0].points
 }
 
 export func schedule(action: () -> Unit) {

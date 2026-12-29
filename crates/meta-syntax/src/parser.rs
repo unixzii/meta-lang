@@ -27,6 +27,24 @@ pub fn parse_into(module: &mut Module, file: usize, source: &str, target: &str) 
     .module(&mut module.imports, &mut module.items)
 }
 
+/// Only the compiler's embedded modules can declare representations.
+pub fn parse_library(module: &mut Module, file: usize, source: &str, target: &str) -> Result<()> {
+    let first = module.items.len();
+    parse_into(module, file, source, target)?;
+    for decl in &mut module.items[first..] {
+        decl.item.modifiers.trusted = true;
+        if let ItemKind::Nominal(data) = &mut decl.item.kind {
+            for field in &mut data.fields {
+                field.modifiers.trusted = true;
+            }
+            for method in &mut data.methods {
+                method.modifiers.trusted = true;
+            }
+        }
+    }
+    Ok(())
+}
+
 struct Parser<'a> {
     tree: Tree,
     pending_stmts: Vec<Stmt>,
@@ -143,12 +161,12 @@ impl Parser<'_> {
                 let modifiers = self.modifiers()?;
                 let kind = self.current().kind;
                 let item = match kind {
-                    K::Func => {
-                        let external = modifiers.external;
-                        self.function(modifiers, external, false)?
-                    }
-                    K::Struct | K::Class | K::Interface | K::Enum => {
+                    K::Func => self.function(modifiers, false)?,
+                    K::Data | K::Class | K::Interface | K::Enum => {
                         self.pos += 1;
+                        if kind == K::Data {
+                            self.expect(K::Class)?;
+                        }
                         let name = self.ident()?;
                         let generics = self.generics()?;
                         let kind = if kind == K::Enum {
@@ -164,7 +182,11 @@ impl Parser<'_> {
                             }
                             ItemKind::Enum(cases)
                         } else {
-                            ItemKind::Nominal(self.nominal(kind, modifiers.external)?)
+                            ItemKind::Nominal(self.nominal(
+                                kind,
+                                modifiers.inactive_native
+                                    || modifiers.attributes.iter().any(|a| a.name.text == "native"),
+                            )?)
                         };
                         Item {
                             name,
@@ -220,12 +242,9 @@ impl Parser<'_> {
                     let name = self.ident()?;
                     self.expect(K::LParen)?;
                     if &self.symbols[name.symbol] == "requires" {
-                        let parameter = self.ident()?;
-                        self.expect(K::Comma)?;
-                        let capability = self.ident()?;
-                        self.expect(K::RParen)?;
-                        result.requirements.push((parameter, capability));
-                        continue;
+                        return Err(name.span.error(
+                            "@requires was removed; declare an interface bound such as K: MapKey",
+                        ));
                     }
                     self.expect(K::String)?;
                     let value = self.spelling();
@@ -247,9 +266,12 @@ impl Parser<'_> {
                     continue;
                 }
                 K::Export => std::mem::replace(&mut result.export, true),
-                K::External => std::mem::replace(&mut result.external, true),
+                K::InactiveNative => {
+                    result.inactive_native = true;
+                    false
+                }
                 K::Async => std::mem::replace(&mut result.is_async, true),
-                K::Mutating => std::mem::replace(&mut result.mutating, true),
+                K::Static => std::mem::replace(&mut result.is_static, true),
                 K::Inline => std::mem::replace(&mut result.inline, true),
                 K::Open => std::mem::replace(&mut result.open, true),
                 K::Override => std::mem::replace(&mut result.overriding, true),
@@ -280,9 +302,24 @@ impl Parser<'_> {
         }
         self.list(K::Gt, |p| {
             let name = p.ident()?;
-            let bound = if p.eat(K::Colon) { Some(p.ty()?) } else { None };
-            Ok(TypeParameter { name, bound })
+            Ok(TypeParameter {
+                name,
+                bounds: p.bounds()?,
+            })
         })
+    }
+
+    fn bounds(&mut self) -> Result<Vec<Type>> {
+        let mut bounds = Vec::new();
+        if self.eat(K::Colon) {
+            loop {
+                bounds.push(self.ty()?);
+                if !self.eat(K::Amp) {
+                    break;
+                }
+            }
+        }
+        Ok(bounds)
     }
 
     fn ty(&mut self) -> Result<Type> {
@@ -342,11 +379,11 @@ impl Parser<'_> {
         self.list(K::Gt, Self::ty)
     }
 
-    fn nominal(&mut self, keyword: K, external: bool) -> Result<Nominal> {
+    fn nominal(&mut self, keyword: K, native: bool) -> Result<Nominal> {
         let kind = match keyword {
             K::Class => Kind::Class,
             K::Interface => Kind::Interface,
-            _ => Kind::Struct,
+            _ => Kind::Data,
         };
         let mut bases = Vec::new();
         if self.eat(K::Colon) {
@@ -358,28 +395,24 @@ impl Parser<'_> {
         let mut fields = Vec::new();
         let mut methods = Vec::new();
         let mut associated = Vec::new();
-        if !external || self.at(K::LBrace) {
+        if !native || self.at(K::LBrace) {
             self.expect(K::LBrace)?;
             while !self.eat(K::RBrace) {
                 if self.eat(K::Type) {
                     let name = self.ident()?;
-                    let ty = if kind == Kind::Interface {
-                        self.eat(K::Colon).then(|| self.ty()).transpose()?
+                    let (ty, bounds) = if kind == Kind::Interface {
+                        (None, self.bounds()?)
                     } else {
                         self.expect(K::Assign)?;
-                        Some(self.ty()?)
+                        (Some(self.ty()?), Vec::new())
                     };
-                    associated.push(Associated { name, ty });
+                    associated.push(Associated { name, ty, bounds });
                     self.eat(K::Semi);
                     continue;
                 }
                 let modifiers = self.modifiers()?;
                 if self.at(K::Func) || self.at(K::Init) {
-                    methods.push(self.function(
-                        modifiers,
-                        external || kind == Kind::Interface,
-                        true,
-                    )?);
+                    methods.push(self.function(modifiers, true)?);
                 } else {
                     let mutable = self.eat(K::Var);
                     if !mutable {
@@ -388,6 +421,29 @@ impl Parser<'_> {
                     let name = self.ident()?;
                     self.expect(K::Colon)?;
                     let ty = self.ty()?;
+                    if self.at(K::LBrace) {
+                        if mutable {
+                            return Err(name.span.error("a computed property must be read-only"));
+                        }
+                        methods.push(Item {
+                            name,
+                            modifiers: Modifiers {
+                                getter: true,
+                                ..modifiers
+                            },
+                            generics: Vec::new(),
+                            kind: ItemKind::Function(Function {
+                                initializer: false,
+                                variadic: false,
+                                params: Vec::new(),
+                                result: Some(ty),
+                                super_args: None,
+                                body: Some(self.block()?),
+                            }),
+                        });
+                        self.eat(K::Semi);
+                        continue;
+                    }
                     let initial = if self.eat(K::Assign) {
                         Some(self.expr()?)
                     } else {
@@ -413,7 +469,7 @@ impl Parser<'_> {
         })
     }
 
-    fn function(&mut self, modifiers: Modifiers, external: bool, member: bool) -> Result<Item> {
+    fn function(&mut self, modifiers: Modifiers, member: bool) -> Result<Item> {
         let initializer = member && self.eat(K::Init);
         let name = if initializer {
             self.previous_ident()
@@ -429,7 +485,6 @@ impl Parser<'_> {
             let name = self.ident()?;
             self.expect(K::Colon)?;
             params.push(Param {
-                inout: self.eat(K::Inout),
                 name,
                 ty: self.ty()?,
             });
@@ -450,7 +505,7 @@ impl Parser<'_> {
         } else {
             None
         };
-        let body = if external { None } else { Some(self.block()?) };
+        let body = self.at(K::LBrace).then(|| self.block()).transpose()?;
         let kind = ItemKind::Function(Function {
             initializer,
             variadic,
@@ -702,12 +757,9 @@ impl Parser<'_> {
             self.expect(K::Integer)?;
             let digits = self.text(self.tokens[self.pos - 1]);
             let number = digits
-                .parse::<i64>()
-                .ok()
-                .and_then(|n| i32::try_from(if negative { -n } else { n }).ok());
-            PatternKind::Int(
-                number.ok_or_else(|| span.error("integer pattern outside Int32 range"))?,
-            )
+                .parse::<i128>()
+                .map_err(|_| span.error("integer pattern out of range"))?;
+            PatternKind::Int(if negative { -number } else { number })
         } else if self.at(K::Ident) {
             let name = self.ident()?;
             if &self.symbols[name.symbol] == "_" {
@@ -832,13 +884,8 @@ impl Parser<'_> {
             self.expect(K::LParen)?;
             while !self.at(K::RParen) {
                 let label = self.label()?;
-                let inout = self.eat(K::Amp);
                 let value = self.expr()?;
-                self.pending_args.push(Argument {
-                    label,
-                    inout,
-                    value,
-                });
+                self.pending_args.push(Argument { label, value });
                 if !self.eat(K::Comma) {
                     break;
                 }
@@ -848,11 +895,7 @@ impl Parser<'_> {
         if trailing && self.at(K::LBrace) {
             let closure = self.closure()?;
             let value = self.tree.exprs.alloc(closure);
-            self.pending_args.push(Argument {
-                label: None,
-                inout: false,
-                value,
-            });
+            self.pending_args.push(Argument { label: None, value });
         }
         Ok(self.tree.arguments.list(self.pending_args.drain(mark..)))
     }
@@ -886,16 +929,14 @@ impl Parser<'_> {
                 self.symbols
                     .intern(&self.source[start.start as usize..start.end as usize]),
             ),
-            K::Integer => ExprKind::Integer(
-                self.text(token)
-                    .parse()
-                    .map_err(|_| start.error("invalid number"))?,
-            ),
-            K::Float => ExprKind::Float(
-                self.text(token)
-                    .parse()
-                    .map_err(|_| start.error("invalid number"))?,
-            ),
+            K::Integer | K::Float => {
+                let text = self.tree.strings.alloc(self.text(token).to_owned());
+                if token.kind == K::Integer {
+                    ExprKind::Integer(text)
+                } else {
+                    ExprKind::Float(text)
+                }
+            }
             K::True | K::False => ExprKind::Bool(token.kind == K::True),
             K::String => ExprKind::String(
                 self.tree

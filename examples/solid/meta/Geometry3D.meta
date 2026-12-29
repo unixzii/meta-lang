@@ -28,7 +28,7 @@ func vec3Normalize(v: Float32x4) -> Float32x4 {
     return v / Float32(len)
 }
 
-struct Face {
+data class Face {
     // 3 vertices for triangles, 4 vertices for quads (d == -1 for triangles).
     let a: Int32
     let b: Int32
@@ -37,7 +37,7 @@ struct Face {
     let normal: Float32x4
 }
 
-struct Mesh {
+data class Mesh {
     let vertices: List<Float32x4>
     let faces: List<Face>
 }

@@ -25,8 +25,11 @@ impl Checker<'_> {
         let kind = match &pat.kind {
             P::Bool(b) if ty == Ty::BOOL => literal(Test::Bool(*b)),
             P::Int(n) if ty.integer() => {
-                if ty == Ty::U8 && u8::try_from(*n).is_err() {
-                    return Err(pat.span.error("integer pattern outside UInt8 range"));
+                if !ty.fits(*n) {
+                    return Err(pat.span.error(format!(
+                        "integer pattern outside {} range",
+                        self.module.name(ty)
+                    )));
                 }
                 literal(Test::Int(*n))
             }
@@ -135,6 +138,7 @@ impl Checker<'_> {
         // An expression needs a writable lexical scope while retaining the
         // enclosing function's expression IDs, captures and async context.
         let mut child = Checker {
+            traversing: self.traversing.clone(),
             module: self.module,
             tree: self.tree,
             owner: self.owner,

@@ -96,7 +96,7 @@ pub fn validate_classes(
     for data in module.types.values() {
         if let Some(attr) = &data.meta.native {
             if let Some(value) = option(attr, "storage") {
-                let expected = if data.kind == Kind::Struct {
+                let expected = if data.kind == Kind::Data {
                     "value"
                 } else {
                     storage

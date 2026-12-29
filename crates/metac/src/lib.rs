@@ -21,6 +21,7 @@ pub fn compile(input: &Path, name: &str, backend: &dyn Backend) -> Result<Vec<Ou
 #[derive(Default, Clone, Copy)]
 pub struct Options {
     pub no_prelude: bool,
+    pub use_fallbacks: bool,
 }
 
 pub fn compile_with_options(
@@ -35,15 +36,17 @@ pub fn compile_with_options(
         ));
     }
     let mut loader = loader::Loader::new(backend.name());
+    loader.load(input)?;
+    loader.core()?;
     if !options.no_prelude {
         loader.prelude()?;
     }
-    loader.load(input)?;
     let mut outputs = generate(
         std::mem::take(&mut loader.module),
         &loader.sources,
         name,
         backend,
+        options.use_fallbacks,
     )?;
     loader.attach_companions(&mut outputs);
     Ok(outputs)
@@ -54,9 +57,16 @@ fn generate(
     sources: &[Source],
     name: &str,
     backend: &dyn Backend,
+    use_fallbacks: bool,
 ) -> Result<Vec<Output>, String> {
     let render = |error: Diagnostic| error.render(sources);
     let mut module = meta_sema::analyze(items, backend.name()).map_err(render)?;
+    if use_fallbacks {
+        for f in module.functions_mut().filter(|f| f.meta.has_body) {
+            f.meta.intrinsic = None;
+        }
+    }
     meta_ir::expand_inline(&mut module).map_err(render)?;
+    meta_ir::specialize(&mut module, backend.name() == "js").map_err(render)?;
     backend.generate(&module, name).map_err(render)
 }

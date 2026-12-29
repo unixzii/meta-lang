@@ -14,7 +14,7 @@ fn rejects(source: &str, message: &str) {
 fn registers_ordinary_methods_with_distinct_operator_roles() {
     let module = check(
         r#"
-        @native("Host") external class Number {
+        @native("Host") class Number {
             @operator("-") @native("inverse") func negate() -> Number
             @native("difference") @operator("-") func subtract(other: Number) -> Number
             @operator("[]") func field(key: String) -> Int32
@@ -67,10 +67,14 @@ fn validates_annotation_sites_and_signatures() {
             "must be synchronous",
         ),
         (
-            r#"@operator("==") func f(x: Int32) -> Bool"#,
+            r#"@operator("**") func f(x: Int32) -> Bool"#,
             "unsupported operator",
         ),
         (r#"@operator("+") func f() -> Int32"#, "explicit parameter"),
+        (
+            r#"@operator("==") func f(x: Self) -> Int32"#,
+            "must return Bool",
+        ),
         (r#"@operator("[]") func f(x: Int32)"#, "must return a value"),
         (
             r#"@operator("[]=") func f(i: Int32, x: Int32) -> Bool"#,
@@ -95,7 +99,7 @@ fn inherited_operators_keep_specialized_declarations_and_witnesses() {
         class Document: Child<Int32> {
             func read(key: String) -> Int32 { return 0 }
         }
-        @native("Base") external open class Base {
+        @native("Base") open class Base {
             init()
             @operator("[]") open func at(index: Int32) -> Bool
         }
@@ -141,9 +145,9 @@ fn rejects_inherited_conflicts_after_substitution() {
 }
 
 #[test]
-fn arithmetic_uses_the_left_operand_and_preserves_builtin_rules() {
+fn arithmetic_uses_the_left_operand_and_resolves_declared_overloads() {
     let source = r#"
-        struct Vector {
+        data class Vector {
             let x: Int32
             @operator("+") func plus(rhs: Vector) -> Vector { return Vector(this.x + rhs.x) }
             @operator("-") func minus(rhs: Vector) -> Vector { return Vector(this.x - rhs.x) }
@@ -178,7 +182,7 @@ fn arithmetic_uses_the_left_operand_and_preserves_builtin_rules() {
 #[test]
 fn conversion_ranking_uses_static_types_and_diagnoses_ties() {
     let source = r#"
-        @native("View") external open class View { init() }
+        @native("View") open class View { init() }
         class Button: View { init(): super() {} }
         interface Ops {
             @operator("+") func optional(v: Button?) -> Int32

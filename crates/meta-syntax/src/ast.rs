@@ -70,11 +70,12 @@ pub struct Tree {
 #[derive(Debug, Clone, Default)]
 pub struct Modifiers {
     pub attributes: Vec<Attribute>,
-    pub requirements: Vec<(Ident, Ident)>,
+    pub trusted: bool,
+    pub getter: bool,
+    pub inactive_native: bool,
+    pub is_static: bool,
     pub export: bool,
-    pub external: bool,
     pub inline: bool,
-    pub mutating: bool,
     pub is_async: bool,
     pub open: bool,
     pub overriding: bool,
@@ -99,7 +100,7 @@ pub struct Attribute {
 #[derive(Debug, Clone)]
 pub struct TypeParameter {
     pub name: Ident,
-    pub bound: Option<Type>,
+    pub bounds: Vec<Type>,
 }
 
 #[derive(Debug, Clone)]
@@ -125,7 +126,7 @@ pub struct EnumCase {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    Struct,
+    Data,
     Class,
     Interface,
 }
@@ -142,7 +143,8 @@ pub struct Nominal {
 #[derive(Debug, Clone)]
 pub struct Associated {
     pub name: Ident,
-    /// A constraint in an interface, a definition in a concrete type.
+    pub bounds: Vec<Type>,
+    /// A definition in a concrete type.
     pub ty: Option<Type>,
 }
 
@@ -157,7 +159,6 @@ pub struct Field {
 
 #[derive(Debug, Clone)]
 pub struct Param {
-    pub inout: bool,
     pub name: Ident,
     pub ty: Type,
 }
@@ -230,7 +231,7 @@ pub enum PatternKind {
     Any,
     Bind(Ident),
     Bool(bool),
-    Int(i32),
+    Int(i128),
     Text(Id<String>),
     Null,
     Case(Ident, Option<Vec<(Option<Ident>, Id<Pattern>)>>),
@@ -238,7 +239,6 @@ pub enum PatternKind {
 
 #[derive(Debug, Clone)]
 pub struct Argument {
-    pub inout: bool,
     pub label: Option<Ident>,
     pub value: ExprId,
 }
@@ -270,8 +270,8 @@ pub enum ExprKind {
     Switch(ExprId, Box<[Arm<ExprId>]>),
     Await(ExprId),
     Closure(Id<Closure>),
-    Integer(f64),
-    Float(f64),
+    Integer(Id<String>),
+    Float(Id<String>),
     Bool(bool),
     String(Id<String>),
     Null,

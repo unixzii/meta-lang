@@ -1,4 +1,4 @@
-export struct Sample {
+export data class Sample {
     let channel: UInt8
     let gain: Float32
 }

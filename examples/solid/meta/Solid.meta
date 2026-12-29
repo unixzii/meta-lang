@@ -29,7 +29,7 @@ func bayer4x4() -> UInt8x16 {
     )
 }
 
-struct Rotation3 {
+data class Rotation3 {
     let r0: Float32x4
     let r1: Float32x4
     let r2: Float32x4
@@ -73,33 +73,28 @@ func makeRotation(yaw: Float64, pitch: Float64, roll: Float64) -> Rotation3 {
     )
 }
 
-struct ScreenVert {
+data class ScreenVert {
     let x: Float32
     let y: Float32
     let z: Float32
 }
 
-// The scene owns one buffer. Each pass borrows its bytes in place.
-class PixelBuffer {
-    var bytes: List<UInt8>
-    init(bytes: List<UInt8>) { this.bytes = bytes }
-}
-
-func makePixelBuffer() -> PixelBuffer {
+// The scene and its rasterization passes share one pixel buffer.
+func makePixelBuffer() -> MutableList<UInt8> {
     let total = stageSize() * stageSize()
-    var buf = listOf<UInt8>()
+    let buf = mutableListOf<UInt8>()
     var i = 0
     while i < total {
         buf.add(UInt8(0))
         i += 1
     }
-    return PixelBuffer(buf)
+    return buf
 }
 
 export class SolidScene {
     private var shape: SolidShape = .cube
     private var mesh: Mesh? = null
-    private var pixels: PixelBuffer? = null
+    private var pixels: MutableList<UInt8>? = null
     private var bayer: UInt8x16? = null
 
     private var time: Float64 = 0.0
@@ -145,7 +140,7 @@ export class SolidScene {
         return created
     }
 
-    private func ensurePixels() -> PixelBuffer {
+    private func ensurePixels() -> MutableList<UInt8> {
         if let p = this.pixels { return p }
         let created = makePixelBuffer()
         this.pixels = created
@@ -259,7 +254,7 @@ export class SolidScene {
         if y > this.dirtyMaxY { this.dirtyMaxY = y }
     }
 
-    private func clearDirtyBuffer(buf: inout List<UInt8>) {
+    private func clearDirtyBuffer(buf: MutableList<UInt8>) {
         let n = stageSize()
         let x0 = max(0, this.dirtyMinX)
         let x1 = min(n - 1, this.dirtyMaxX)
@@ -283,7 +278,7 @@ export class SolidScene {
 
     // 4-wide SIMD scanline triangle rasterizer with UInt8x16 4x4 Bayer dithering.
     private func rasterizeTriangle(
-        buf: inout List<UInt8>,
+        buf: MutableList<UInt8>,
         bayer: UInt8x16,
         v0: ScreenVert,
         v1: ScreenVert,
@@ -369,7 +364,7 @@ export class SolidScene {
     }
 
     // Crisp 1-pixel Bresenham architectural edge line into the same 1-bit grid.
-    private func rasterizeEdge(buf: inout List<UInt8>, ax: Float32, ay: Float32, bx: Float32, by: Float32) {
+    private func rasterizeEdge(buf: MutableList<UInt8>, ax: Float32, ay: Float32, bx: Float32, by: Float32) {
         let n = stageSize()
         var x0 = floorIntInRange(Float64(ax) + 0.5, 0, n - 1)
         var y0 = floorIntInRange(Float64(ay) + 0.5, 0, n - 1)
@@ -379,8 +374,8 @@ export class SolidScene {
         this.markDirty(min(x0, x1), min(y0, y1))
         this.markDirty(max(x0, x1), max(y0, y1))
 
-        let dx = absI(x1 - x0)
-        let dy = -absI(y1 - y0)
+        let dx = (x1 - x0).abs()
+        let dy = -(y1 - y0).abs()
         var sx = -1
         if x0 < x1 { sx = 1 }
         var sy = -1
@@ -405,7 +400,7 @@ export class SolidScene {
     }
 
     // Soft floating 1-bit Bayer ground shadow anchoring the sculpture in white space.
-    private func rasterizeShadow(buf: inout List<UInt8>, bayer: UInt8x16, bob: Float64) {
+    private func rasterizeShadow(buf: MutableList<UInt8>, bayer: UInt8x16, bob: Float64) {
         let n = stageSize()
         let cx = Float32(80.0)
         let cy = Float32(144.0)
@@ -471,11 +466,11 @@ export class SolidScene {
         let buffer = this.ensurePixels()
         let bayer = this.ensureBayer()
         let currentMesh = this.ensureMesh()
-        this.clearDirtyBuffer(&buffer.bytes)
+        this.clearDirtyBuffer(buffer)
 
         // Subtle calm floating bob.
         let bob = mathSin(this.time * 1.45) * 0.045
-        this.rasterizeShadow(&buffer.bytes, bayer, bob)
+        this.rasterizeShadow(buffer, bayer, bob)
 
         // Transform all 3D vertices via SIMD Rotation3 + perspective projection.
         let rot = makeRotation(this.yaw, this.pitch, this.roll)
@@ -485,8 +480,8 @@ export class SolidScene {
         let cx = Float32(80.0)
         let cy = Float32(69.0 - bob * 38.0)
 
-        var projected = listOf<ScreenVert>()
-        var worldVerts = listOf<Float32x4>()
+        let projected = mutableListOf<ScreenVert>()
+        let worldVerts = mutableListOf<Float32x4>()
         for v in currentMesh.vertices {
             let rv = rot.transform(v)
             worldVerts.add(rv)
@@ -516,19 +511,19 @@ export class SolidScene {
             let brightness = clampF(0.54 + ndotl * 0.48, 0.08, 0.96)
             let inkLevel = floorIntInRange((1.0 - brightness) * 16.0, 1, 14)
 
-            this.rasterizeTriangle(&buffer.bytes, bayer, p0, p1, p2, inkLevel)
+            this.rasterizeTriangle(buffer, bayer, p0, p1, p2, inkLevel)
             if face.d >= 0 {
                 let p3 = projected[face.d]
-                this.rasterizeTriangle(&buffer.bytes, bayer, p0, p2, p3, inkLevel)
+                this.rasterizeTriangle(buffer, bayer, p0, p2, p3, inkLevel)
                 // Draw only the 4 real quad perimeter edges (no diagonal!).
-                this.rasterizeEdge(&buffer.bytes, p0.x, p0.y, p1.x, p1.y)
-                this.rasterizeEdge(&buffer.bytes, p1.x, p1.y, p2.x, p2.y)
-                this.rasterizeEdge(&buffer.bytes, p2.x, p2.y, p3.x, p3.y)
-                this.rasterizeEdge(&buffer.bytes, p3.x, p3.y, p0.x, p0.y)
+                this.rasterizeEdge(buffer, p0.x, p0.y, p1.x, p1.y)
+                this.rasterizeEdge(buffer, p1.x, p1.y, p2.x, p2.y)
+                this.rasterizeEdge(buffer, p2.x, p2.y, p3.x, p3.y)
+                this.rasterizeEdge(buffer, p3.x, p3.y, p0.x, p0.y)
             } else {
-                this.rasterizeEdge(&buffer.bytes, p0.x, p0.y, p1.x, p1.y)
-                this.rasterizeEdge(&buffer.bytes, p1.x, p1.y, p2.x, p2.y)
-                this.rasterizeEdge(&buffer.bytes, p2.x, p2.y, p0.x, p0.y)
+                this.rasterizeEdge(buffer, p0.x, p0.y, p1.x, p1.y)
+                this.rasterizeEdge(buffer, p1.x, p1.y, p2.x, p2.y)
+                this.rasterizeEdge(buffer, p2.x, p2.y, p0.x, p0.y)
             }
         }
 
@@ -545,7 +540,7 @@ export class SolidScene {
             var runStart: Int32 = -1
             var x = x0
             while x <= x1 {
-                if buffer.bytes[rowBase + x] != UInt8(0) {
+                if buffer[rowBase + x] != UInt8(0) {
                     if runStart < 0 { runStart = x }
                 } else if runStart >= 0 {
                     let spanW = Float64(x - runStart) * cell + 0.2

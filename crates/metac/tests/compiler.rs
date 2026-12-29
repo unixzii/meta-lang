@@ -50,25 +50,25 @@ impl Drop for Project {
 
 #[test]
 fn native_bindings_are_target_local() {
-    let p = Project::new("#if swift\n@native(\"Host.Base\")\n#endif\nexternal class Base");
+    let p = Project::new("#if swift\n@native(\"Host.Base\")\n#endif\nclass Base");
     assert!(p.compile("swift").unwrap().contains("import Host"));
     let err = p.compile("js").unwrap_err();
     assert!(
-        err.contains("Test.meta:4:16:") && err.contains("target 'js'"),
+        err.contains("Test.meta:4:7:") && err.contains("target 'js'"),
         "{err}"
     );
 }
 
 #[test]
 fn target_specific_options_are_checked() {
-    let p = Project::new("@native(\"Base\", module: \"./host.mjs\") external class Base");
+    let p = Project::new("@native(\"Base\", module: \"./host.mjs\") class Base");
     assert!(p.compile("js").unwrap().contains("from \"./host.mjs\""));
     assert!(
         p.compile("swift")
             .unwrap_err()
             .contains("unsupported @native option")
     );
-    let p = Project::new("@native(\"Host.run\") external func run()");
+    let p = Project::new("@native(\"Host.run\") func run()");
     assert!(p.compile("swift").unwrap_err().contains("callable name"));
 }
 
@@ -76,7 +76,7 @@ fn target_specific_options_are_checked() {
 fn inline_arguments_are_hygienic_and_evaluated_once() {
     let p = Project::new(
         r#"
-        @native("nextValue") external func next() -> Int32
+        @native("nextValue") func next() -> Int32
         inline func double(x: Int32) -> Int32 { return x + x }
         export inline func evaluate() -> Int32 { return double(next()) }
     "#,
@@ -89,7 +89,12 @@ fn inline_arguments_are_hygienic_and_evaluated_once() {
             !generated.contains("=>") && !generated.contains(" in "),
             "{generated}"
         );
-        assert!(generated.contains("= nextValue()"), "{generated}");
+        assert!(
+            generated
+                .lines()
+                .any(|line| line.contains(" = ") && line.contains("nextValue()")),
+            "{generated}"
+        );
         assert!(generated.contains("evaluate("));
     }
 }
@@ -109,7 +114,7 @@ fn imports_are_relative_and_deduplicated() {
     let p = Project::new(
         "import \"Types.meta\"\nimport \"./Types.meta\"\nexport func make() -> Point { return Point(42) }",
     );
-    p.file("Types.meta", "export struct Point { let x: Int32 }");
+    p.file("Types.meta", "export data class Point { let x: Int32 }");
     for target in ["swift", "js"] {
         let first = p.compile(target).unwrap();
         assert_eq!(first, p.compile(target).unwrap());
@@ -121,14 +126,15 @@ fn imports_are_relative_and_deduplicated() {
 fn javascript_expands_indexed_mutations_into_local_reads_and_writes() {
     let p = Project::new(
         r#"
-        @native("nextKey") external func key() -> Int32
-        struct Slot<T> {
+        @native("nextKey") func key() -> Int32
+        class Slot<T> {
             var item: T
+            init(x: T) { this.item = x }
             @operator("[]") func read(i: Int32) -> T { return this.item }
-            @operator("[]=") mutating func write(i: Int32, value: T) { this.item = value }
+            @operator("[]=") func write(i: Int32, value: T) { this.item = value }
         }
         export func update() -> Int32 {
-            var pair = Slot(Slot(41))
+            let pair = Slot(Slot(41))
             pair[key()][key()] += 1
             return pair.item.item
         }
@@ -138,7 +144,7 @@ fn javascript_expands_indexed_mutations_into_local_reads_and_writes() {
     let body = js.split_once("export function update() {").unwrap().1;
     assert_eq!(body.matches("nextKey()").count(), 2, "{body}");
     assert_eq!(body.matches(".read(").count(), 2, "{body}");
-    assert_eq!(body.matches(".write(").count(), 2, "{body}");
+    assert_eq!(body.matches(".write(").count(), 1, "{body}");
     for allocation in ["=>", "get value()", ".push(", "new Promise"] {
         assert!(!body.contains(allocation), "{body}");
     }
@@ -157,27 +163,27 @@ fn map_keys_are_checked_at_every_specialization() {
     ] {
         let source = format!(
             "import Collections
-            struct Point {{ let x: Int32 }}
+            data class Point {{ let x: Int32 }}
             class Box {{}}
             enum State {{ case empty }}
             func test() {{ let map = mapOf<{key}, Bool>() }}"
         );
-        reject_on_both(&source, "mapOf.K -> Map.K");
+        reject_on_both(&source, "mapOf.K");
     }
     for source in [
-        "struct S { let items: List<Map<Point, Int32>> }",
+        "data class S { let items: List<Map<Point, Int32>> }",
         "func f(value: Map<Point, Int32>) {}",
         "func f() { let value: Map<Point, Int32> = mapOf() }",
         "func f() { let x = mapOf<String, Map<Point, Bool>>() }",
-        "@requires(K, mapKey) struct Key<K> { let k: K } func f() { let x = Key(Point(1)) }",
-        "@requires(K, mapKey) enum E<K> { case some(K) } func f() { let x = E.some(Point(1)) }",
-        "@requires(K, mapKey) func use<K>(k: K) {} func f() { use(Point(1)) }",
-        "struct S { @requires(K, mapKey) func use<K>(k: K) {} } func f() { S().use(Point(1)) }",
-        "interface Store { type Key func load() -> Map<Key, Int32> } struct S: Store { type Key = Point }",
+        "data class Key<K: MapKey> { let k: K } func f() { let x = Key(Point(1)) }",
+        "enum E<K: MapKey> { case some(K) } func f() { let x = E.some(Point(1)) }",
+        "func use<K: MapKey>(k: K) {} func f() { use(Point(1)) }",
+        "data class S { func use<K: MapKey>(k: K) {} } func f() { S().use(Point(1)) }",
+        "interface Store { type Key func load() -> Map<Key, Int32> } data class S: Store { type Key = Point }",
     ] {
         reject_on_both(
-            &format!("import Collections\nstruct Point {{ let x: Int32 }}\n{source}"),
-            "cannot be used as a map key",
+            &format!("import Collections\ndata class Point {{ let x: Int32 }}\n{source}"),
+            "does not satisfy MapKey",
         );
     }
 }
@@ -187,8 +193,8 @@ fn map_key_requirements_follow_declarations_but_do_not_escape_bodies() {
     reject_on_both(
         "import Collections
          func use(x: Repository<List<Int32>>) {}
-         struct Repository<ID> { let cache: Cache<ID> }
-         struct Cache<K> { let values: Map<K, String> }",
+         data class Repository<ID> { let cache: Cache<ID> }
+         data class Cache<K> { let values: Map<K, String> }",
         "Repository.ID -> Cache.K -> Map.K",
     );
     for body in [
@@ -199,26 +205,26 @@ fn map_key_requirements_follow_declarations_but_do_not_escape_bodies() {
         reject_on_both(
             &format!(
                 "import Collections
-            @requires(K, mapKey) func store<K>(key: K) -> K {{ return key }}
+            func store<K: MapKey>(key: K) -> K {{ return key }}
             func use<T>(key: T) {{ {body} }}"
             ),
-            "@requires(T, mapKey)",
+            "T: MapKey",
         );
     }
     reject_on_both(
         "import Collections
          interface Source { type Key }
          func use<S: Source>(values: Map<S.Key, Bool>) {}",
-        "@requires(Key, mapKey) to interface 'Source'",
+        "type Key: MapKey' to interface 'Source'",
     );
 }
 
 #[test]
 fn map_key_constraints_are_independent_of_native_bindings_and_overloads() {
     let p = Project::new(
-        "struct Map<K, V> { let key: K let value: V }
-         struct Point { let x: Int32 }
-         @requires(T, mapKey) func choose<T>(item: T) -> Int32 { return 1 }
+        "data class Map<K, V> { let key: K let value: V }
+         data class Point { let x: Int32 }
+         func choose<T: MapKey>(item: T) -> Int32 { return 1 }
          func choose<T>(item: Map<T, Int32>) -> Int32 { return item.value }
          export func run() -> Int32 { return choose(Map(Point(1), 2)) }",
     );
@@ -226,8 +232,8 @@ fn map_key_constraints_are_independent_of_native_bindings_and_overloads() {
         p.compile(target).unwrap();
     }
     reject_on_both(
-        r#"@native("Storage") @requires(ID, mapKey) external struct Table<V, ID>
-           struct Entry { let id: Int32 }
+        r#"@native("Storage") data class Table<V, ID: MapKey>
+           data class Entry { let id: Int32 }
            func use(t: Table<String, Entry>) {}"#,
         "Table.ID",
     );
@@ -240,9 +246,9 @@ fn map_key_inference_preserves_parameter_identity_and_handles_cycles() {
          interface Hashable {}
          class Link<T> { var other: Node<T>? = null }
          class Node<K> { var next: Link<K>? = null var table: Map<K, Bool>? = null }
-         struct Free<T> { let value: T }
-         @requires(Key, mapKey) interface Source { type Key }
-         struct KeySource<K>: Source { type Key = K let value: K }
+         data class Free<T> { let value: T }
+         interface Source { type Key: MapKey }
+         data class KeySource<K>: Source { type Key = K let value: K }
          func make<S: Source>(s: S) -> Map<S.Key, String> { return mapOf() }
          func use() {
              let free = Free(listOf(1))
@@ -260,7 +266,6 @@ fn map_key_inference_preserves_parameter_identity_and_handles_cycles() {
         "struct Free<T>",
         "struct KeySource<K: Swift.Hashable>",
         "associatedtype Key: Swift.Hashable",
-        "private var items: [K: V]",
     ] {
         assert!(swift.contains(expected), "{expected}");
     }
@@ -269,23 +274,23 @@ fn map_key_inference_preserves_parameter_identity_and_handles_cycles() {
 }
 
 #[test]
-fn invalid_capability_declarations_are_diagnosed() {
+fn rejects_untrusted_bindings_and_unsupported_conformances() {
     for (source, error) in [
-        ("@requires(K, unknown) struct S<K> {}", "unknown capability"),
+        ("@requires(K, mapKey) data class S<K> {}", "K: MapKey"),
+        (r#"@intrinsic("list") data class Fake<T> {}"#, "reserved"),
         (
-            "@requires(X, mapKey) struct S<K> {}",
-            "unknown type parameter",
+            r#"@literal("integer", inferred: yes) data class Fake {}"#,
+            "reserved",
         ),
         (
-            "@requires(K, mapKey) @requires(K, mapKey) struct S<K> {}",
-            "duplicate mapKey",
+            r#"@native("Host") class Host { @native("go") func go() {} }"#,
+            "Meta body",
         ),
+        ("class C { func f() }", "bodyless function"),
+        ("class Box: MapKey {}", "MapKey"),
+        ("interface Key: MapKey {} data class D: Key {}", "MapKey"),
         (
-            "struct S<K> { @requires(K, mapKey) let k: K }",
-            "cannot be applied to a field",
-        ),
-        (
-            "interface I { func f<T>(x: T) } struct S: I { @requires(T, mapKey) func f<T>(x: T) {} }",
+            "interface I { func f<T>(x: T) } data class S: I { func f<T: MapKey>(x: T) {} }",
             "method does not satisfy",
         ),
     ] {
@@ -294,28 +299,104 @@ fn invalid_capability_declarations_are_diagnosed() {
 }
 
 #[test]
-fn value_parameters_do_not_grant_mutable_access() {
-    for body in [
-        "func change(x: List<Int32>) { x.add(5) }",
-        "func change(x: Map<String, Bool>) { x[\"a\"] = true }",
-        "func change(x: List<List<Int32>>) { x[0].clear() }",
-        "func change(x: List<Int32>) { let it = x.iterator(); it.next() }",
+fn immutable_snapshots_expose_only_reads() {
+    for (body, reason) in [
+        ("func change(x: List<Int32>) { x.add(5) }", "unknown method"),
+        (
+            "func change(x: Map<String, Bool>) { x[\"a\"] = true }",
+            "no operator '[]='",
+        ),
+        ("func change(x: Set<Int32>) { x.add(5) }", "unknown method"),
+        (
+            "func change(x: List<List<Int32>>) { x[0].clear() }",
+            "unknown method",
+        ),
+        (
+            "func f(a: List<Int32>) -> Bool { return sameIdentity(a, a) }",
+            "compatible references",
+        ),
+        (
+            "func f(x: MutableList<Int32>) { for n in x { x.add(n) } }",
+            "during traversal",
+        ),
+        (
+            "func f(x: MutableMap<Int32, Bool>) { for n in x { x.clear() } }",
+            "during traversal",
+        ),
+        (
+            "func f(x: MutableMap<Int32, Bool>) { for n in x { x[n.key] = false } }",
+            "during traversal",
+        ),
+        (
+            "func f(x: MutableMap<Int32, Bool>) { for n in x { x.set(n.key, false) } }",
+            "during traversal",
+        ),
+        (
+            "func f(x: MutableSet<Int32>) { for n in x { x.remove(n) } }",
+            "during traversal",
+        ),
     ] {
-        reject_on_both(&format!("import Collections\n{body}"), "immutable");
+        reject_on_both(&format!("import Collections\n{body}"), reason);
+    }
+    let p = Project::new(
+        "import Collections
+         class Box { var value: Int32 = 0 }
+         func change(x: MutableList<Box>) -> Bool {
+             let alias = x
+             let snapshot = x.toList()
+             for value in snapshot { value.value += 1 alias.add(value) }
+             return sameIdentity(x, alias)
+         }",
+    );
+    for target in ["js", "swift"] {
+        p.compile(target).unwrap();
     }
 }
 
 #[test]
-fn collection_values_require_disjoint_access_and_have_no_identity() {
-    reject_on_both(
-        "import Collections\nfunc f(a: List<Int32>) -> Bool { return sameIdentity(a, a) }",
-        "compatible references",
+fn native_collection_abi_and_direct_loops_are_visible_in_outputs() {
+    let p = Project::new(
+        "import Collections
+         export func doubled(values: List<Int32>) -> List<Int32> {
+             let result = mutableListOf<Int32>()
+             for value in values { result.add(value * 2) }
+             return result.toList()
+         }
+         export func counts<K: MapKey>(d: Map<K, Int32>) -> Map<K, Int32> { return d }
+         export func gather(s: Set<String>) -> Set<String> { return s }",
     );
-    reject_on_both(
-        "import Collections\nfunc swap(a: inout Int32, b: inout Int32) {}
-        func f(a: inout List<Int32>) { swap(&a[0], &a[1]) }",
-        "overlapping",
-    );
+    let js = p.compile("js").unwrap();
+    assert!(js.contains("for (const value of ") && js.contains("Math.imul(value, 2)"));
+    let swift = p.compile("swift").unwrap();
+    for expected in [
+        "doubled(_ values: [Int32]) -> [Int32]",
+        "counts<K: Swift.Hashable>(_ d: [K: Int32]) -> [K: Int32]",
+        "Swift.Set<String>",
+        "for value in values",
+        "value &*",
+    ] {
+        assert!(swift.contains(expected), "{expected}\n{swift}");
+    }
+    assert!(p.command().args(["-t", "js"]).status().unwrap().success());
+    let types = fs::read_to_string(p.0.join("generated/Test.d.ts")).unwrap();
+    for expected in [
+        "doubled(values: ReadonlyArray<number>): ReadonlyArray<number>",
+        "K extends string | number | boolean | bigint",
+        "ReadonlyMap<K, number>",
+        "ReadonlySet<string>",
+    ] {
+        assert!(types.contains(expected), "{expected}\n{types}");
+    }
+    for output in [&js, &swift, &types] {
+        for removed in [
+            "ListIterator",
+            "class List<",
+            "interface MapKey",
+            "protocol MapKey",
+        ] {
+            assert!(!output.contains(removed), "{removed}\n{output}");
+        }
+    }
 }
 
 #[test]
@@ -406,12 +487,12 @@ fn standard_library_is_source_only() {
 
 #[test]
 fn native_member_collisions_and_invalid_storage_are_diagnostics() {
-    let p = Project::new(r#"@native("Host", storage: arc) external class Host"#);
+    let p = Project::new(r#"@native("Host", storage: arc) class Host"#);
     assert!(p.compile("js").unwrap_err().contains("storage: gc"));
     p.compile("swift").unwrap();
 
     let p = Project::new(
-        r#"@native("Host") external class Host {
+        r#"@native("Host") class Host {
         @native("width") let x: Int32
         @native("width") let y: Int32
     }"#,
@@ -443,7 +524,7 @@ fn initializer_and_inline_visibility_cannot_leak_private_state() {
 fn nested_inline_calls_remap_template_and_caller_nodes() {
     let p = Project::new(
         r#"
-        struct Pair<T> { let first: T let second: T }
+        data class Pair<T> { let first: T let second: T }
         inline func swap<T>(pair: Pair<T>) -> Pair<T> {
             return Pair(first: pair.second, second: pair.first)
         }
@@ -468,7 +549,7 @@ fn closure_scopes_and_capture_diagnostics() {
             "weak capture requires",
         ),
         (
-            "struct S { func f() { let c = { [weak this] in } } }",
+            "data class S { func f() { let c = { [weak this] in } } }",
             "weak capture requires",
         ),
         (
@@ -585,7 +666,7 @@ fn reject_on_both(source: &str, message: &str) {
 #[test]
 fn async_signatures_are_distinct_and_unit_specializes_generics() {
     let p = Project::new(
-        "struct Box<T> { let result: T async func value() -> T { return this.result } }
+        "data class Box<T> { let result: T async func value() -> T { return this.result } }
          func same<T>(x: T) -> T { return x }
          func test(x: Box<Unit>) -> Box<Unit> { return same<Box<Unit>>(x) }
          async func load() -> Int32 { return 1 }
@@ -613,7 +694,7 @@ fn async_signatures_are_distinct_and_unit_specializes_generics() {
             "does not satisfy",
         ),
         ("func f() {} func g() { let x = f() }", "cannot hold Unit"),
-        ("async struct Bad {}", "invalid modifier"),
+        ("async data class Bad {}", "invalid modifier"),
         ("class C { async var x: Int32 = 0 }", "field"),
     ] {
         reject_on_both(source, message);
@@ -664,7 +745,7 @@ fn await_is_explicit_and_local_to_the_enclosing_callable() {
             "initializers require",
         ),
         (
-            r#"@native("Base") external open class Base { init() open async func run() }
+            r#"@native("Base") open class Base { init() open async func run() }
             class Sub: Base { init(): super() {} override func run() {} }"#,
             "override does not match",
         ),
@@ -690,7 +771,7 @@ fn await_is_explicit_and_local_to_the_enclosing_callable() {
 fn lower_async_functions_and_lazy_inline_arguments() {
     let p = Project::new(
         r#"
-        @native("fetch") external async func load() -> Int32
+        @native("fetch") async func load() -> Int32
         inline func twice(x: Int32) -> Int32 { return x + x }
         export async func run(cached: Int32?, op: async (Int32) -> Int32) -> Int32 {
             let value = cached ?? twice(await load())
@@ -736,7 +817,7 @@ fn task_handles_use_ordinary_generic_bindings() {
     let js = p.compile("js").unwrap();
     assert_eq!(js.matches("await task.value()").count(), 2);
     assert_eq!(js.matches("export function launch(").count(), 1);
-    let custom = Project::new("struct Task<T> { let result: T } func launch() {}");
+    let custom = Project::new("data class Task<T> { let result: T } func launch() {}");
     assert!(
         !custom
             .compile("swift")
@@ -792,7 +873,7 @@ fn prelude_is_an_ordinary_idempotent_import() {
 fn inline_subscripts_preserve_native_targets_and_evaluate_arguments_once() {
     let p = Project::new(
         r#"
-        @native("Backing") external class Storage {
+        @native("Backing") class Storage {
             @operator("[]")
             @native("readSlot")
             func read(index: Int32) -> Int32
@@ -810,9 +891,9 @@ fn inline_subscripts_preserve_native_targets_and_evaluate_arguments_once() {
             @operator("[]") inline func load(i: Int32) -> Int32 { return this.backing[i] }
             @operator("[]=") inline func save(i: Int32, x: Int32) { this.backing[i] = x }
         }
-        @native("nextStorage") external func storage() -> Storage
-        @native("nextIndex") external func index() -> Int32
-        @native("nextValue") external func value() -> Int32
+        @native("nextStorage") func storage() -> Storage
+        @native("nextIndex") func index() -> Int32
+        @native("nextValue") func value() -> Int32
         export func run() -> Int32 {
             Wrapper(storage())[index()] = value()
             return Wrapper(storage())[0]
@@ -846,7 +927,7 @@ fn inline_subscripts_preserve_native_targets_and_evaluate_arguments_once() {
 fn numeric_literals_and_conversions_respect_the_destination_type() {
     for (source, message) in [
         ("func f() -> UInt8 { return 256 }", "outside UInt8"),
-        ("func f() -> UInt8 { return -1 }", "invalid unary"),
+        ("func f() -> UInt8 { return -1 }", "outside UInt8"),
         ("func f() -> UInt8 { return 1.5 }", "expected UInt8"),
         ("func f() -> Float32 { return 1e40 }", "outside Float32"),
         ("func f(n: Int32) -> UInt8 { return n }", "expected UInt8"),
@@ -896,7 +977,7 @@ fn simd_operators_require_matching_lanes_and_read_only_subscripts() {
 }
 
 #[test]
-fn javascript_legacy_numbers_keep_their_original_precision_and_helpers() {
+fn javascript_emits_only_the_arithmetic_helpers_it_uses() {
     let p = Project::new("export func calc(x: Int32) -> Float64 { return Float64(x * 2) + 0.1 }");
     let js = p.compile("js").unwrap();
     assert!(js.contains("Math.imul") && js.contains("__metaInt32"));
@@ -904,11 +985,11 @@ fn javascript_legacy_numbers_keep_their_original_precision_and_helpers() {
         assert!(!js.contains(helper), "{js}");
     }
     let contextual = Project::new(
-        r#"@native("nextNumber") external func next<T>() -> T
+        r#"@native("nextNumber") func next<T>() -> T
         export func endpoint() -> Float64 { return Float64(1 + next()) }"#,
     );
     let js = contextual.compile("js").unwrap();
-    assert!(js.contains("(1 + nextNumber()) | 0"), "{js}");
+    assert!(js.contains("(1 + __metaInt32(nextNumber())) | 0"), "{js}");
 }
 
 #[test]
@@ -919,10 +1000,10 @@ fn javascript_requires_explicit_exports_for_overlapping_runtime_shapes() {
         "export func f(x: UInt8) {} export func f(x: Int32) {}",
         "export func f(x: Float32) {} export func f(x: UInt8) {}",
         "export class Foo { init(x: Int32) {} init(x: Float64) {} }",
-        "export struct Cell { let value: Int32 } export func f(x: Cell) {} export func f(x: inout Int32) {}",
-        "export func f(x: inout Int32) {} export func f(x: inout Float32) {}",
+        "import Collections export func f(x: List<Int32>) {} export func f(x: List<Float32>) {}",
+        "import Collections export func f(x: List<Int32>) {} export func f(x: MutableList<Int32>) {}",
         "export interface API { func f(x: String?) func f(x: Int32?) }",
-        "export struct Box<T> { let value: T } export func f(x: Box<Int32>) {} export func f(x: Box<String>) {}",
+        "export data class Box<T> { let value: T } export func f(x: Box<Int32>) {} export func f(x: Box<String>) {}",
         "export func f(x: (String) -> Bool) {} export func f(x: (Bool) -> Bool) {}",
     ] {
         let p = Project::new(source);
@@ -945,18 +1026,22 @@ fn javascript_requires_explicit_exports_for_overlapping_runtime_shapes() {
 }
 
 #[test]
-fn overloads_keep_external_bindings_and_initializer_labels() {
+fn overloads_keep_native_bindings_and_initializer_labels() {
     let p = Project::new(
         r#"
-        @native("Base") external open class Base {
+        @native("Base") open class Base {
             #if swift
             @native("init(number:)")
-            #endif
             init(value: Int32)
+            #elseif js
+            init(value: Int32)
+            #endif
             #if swift
             @native("init(text:)")
-            #endif
             init(value: String)
+            #elseif js
+            init(value: String)
+            #endif
             @native("readNumber") open func read(value: Int32) -> Int32
             @native("readText") open func read(value: String) -> Int32
         }
@@ -981,7 +1066,7 @@ fn imported_overloads_keep_distinct_bindings_and_bodies() {
         r#"
         import "Extra.meta"
         @native("number", module: "./host.mjs")
-        external func read(value: Int32) -> Int32
+        func read(value: Int32) -> Int32
         func add(value: Int32) -> Int32 { return read(value) + 5 }
         export func run() -> Int32 { return add(1) + add("s") }
     "#,
@@ -990,7 +1075,7 @@ fn imported_overloads_keep_distinct_bindings_and_bodies() {
         "Extra.meta",
         r#"
         @native("text", module: "./host.mjs")
-        external func read(value: String) -> Int32
+        func read(value: String) -> Int32
         func add(value: String) -> Int32 { return read(value) + 7 }
     "#,
     );
@@ -1005,5 +1090,83 @@ fn imported_overloads_keep_distinct_bindings_and_bodies() {
             .next()
             .unwrap();
         assert_eq!(js.matches(&format!("{alias}(value)")).count(), 1, "{js}");
+    }
+}
+
+#[test]
+fn private_numeric_templates_specialize_for_each_result_width() {
+    let p = Project::new(
+        "func square<T: Numeric>(v: T) -> T { return v * v }
+         func twice<T: Numeric>(v: T) -> T { return square(v) + square(v) }
+         export func runI(x: Int32) -> Int32 { return twice(x) }
+         export func runF(x: Float32) -> Float32 { return twice(x) }",
+    );
+    let js = p.compile("js").unwrap();
+    // Two calls with identical type evidence share their specialization.
+    assert_eq!(js.matches("Math.imul(v, v)").count(), 1, "{js}");
+    assert_eq!(js.matches("Math.fround(v * v)").count(), 1, "{js}");
+    assert!(!js.contains("function square(") && !js.contains("function twice("));
+    let swift = p.compile("swift").unwrap();
+    assert!(swift.contains("v &* v"), "{swift}");
+    assert!(swift.contains("v * v"), "{swift}");
+}
+
+#[test]
+fn javascript_rejects_width_dependent_exports_including_indirect_dependencies() {
+    for source in [
+        "export func square<T: Numeric>(v: T) -> T { return v * v }",
+        "func square<T: Numeric>(v: T) -> T { return v * v }
+         export func wrapper<T: Numeric>(v: T) -> T { return square(v) }",
+    ] {
+        let p = Project::new(source);
+        let error = p.compile("js").unwrap_err();
+        assert!(error.contains("concrete type evidence"), "{error}");
+        p.compile("swift").unwrap();
+    }
+    let p = Project::new(
+        "export func pass<T: Numeric>(v: T) -> T { return v }
+         export func same<T: Equatable>(a: T, b: T) -> Bool { return a == b }
+         export func before<T: Comparable>(a: T, b: T) -> Bool { return a < b }",
+    );
+    for target in ["js", "swift"] {
+        p.compile(target).unwrap();
+    }
+}
+
+#[test]
+fn scalar_programs_do_not_require_the_prelude_or_unrelated_runtime_helpers() {
+    for backend in metac::backends() {
+        for source in [
+            "export func square(x: Int32) -> Int32 { return x * x }",
+            "export func hello(name: String) -> String { return \"Hello \" + name }",
+        ] {
+            let p = Project::new(source);
+            let files = metac::compile_with_options(
+                &p.0.join("Test.meta"),
+                "Test",
+                backend.as_ref(),
+                metac::Options {
+                    no_prelude: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            for output in files {
+                let code = output.contents;
+                for unexpected in [
+                    "class MutableList",
+                    "ListIterator",
+                    "MapEntry",
+                    "enum Result",
+                    "scalarCount",
+                    "StringIndex",
+                ] {
+                    assert!(!code.contains(unexpected), "{code}");
+                }
+                if source.contains("square") {
+                    assert!(!code.contains("__metaText"), "{code}");
+                }
+            }
+        }
     }
 }

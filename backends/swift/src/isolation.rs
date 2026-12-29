@@ -87,11 +87,6 @@ fn dependency(module: &Module, expr: &Expr, caller: &Rc<FunctionId>, edges: &mut
         {
             dependencies(module, &c.pool, caller, edges);
         }
-        Node::Scope(bindings, _) => {
-            for (_, value) in bindings {
-                dependency(module, value, caller, edges);
-            }
-        }
         _ => {}
     }
 }

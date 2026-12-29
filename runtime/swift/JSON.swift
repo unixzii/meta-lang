@@ -51,7 +51,7 @@ public final class JSONValue {
     }
 }
 
-public struct JSONIterator<T> {
+public final class JSONIterator<T> {
     private let count: Int
     private let read: (Int) -> T
     private var index = 0
@@ -62,7 +62,7 @@ public struct JSONIterator<T> {
     }
 
     public func hasNext() -> Bool { index < count }
-    public mutating func next() -> T {
+    public func next() -> T {
         precondition(hasNext(), "IndexOutOfBounds")
         defer { index += 1 }
         return read(index)

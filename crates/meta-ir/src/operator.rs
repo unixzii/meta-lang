@@ -12,16 +12,26 @@ pub enum Operator {
     Divide,
     Remainder,
     Negate,
+    Equal,
+    Less,
+    Greater,
+    LessEqual,
+    GreaterEqual,
 }
 
 impl Operator {
-    pub fn arithmetic(binary: Binary) -> Option<Self> {
+    pub fn binary(binary: Binary) -> Option<Self> {
         Some(match binary {
             Binary::Add => Self::Add,
             Binary::Sub => Self::Subtract,
             Binary::Mul => Self::Multiply,
             Binary::Div => Self::Divide,
             Binary::Rem => Self::Remainder,
+            Binary::Eq | Binary::Ne => Self::Equal,
+            Binary::Lt => Self::Less,
+            Binary::Le => Self::LessEqual,
+            Binary::Gt => Self::Greater,
+            Binary::Ge => Self::GreaterEqual,
             _ => return None,
         })
     }
@@ -35,6 +45,11 @@ impl Operator {
             Self::Multiply => "*",
             Self::Divide => "/",
             Self::Remainder => "%",
+            Self::Equal => "==",
+            Self::Less => "<",
+            Self::Greater => ">",
+            Self::LessEqual => "<=",
+            Self::GreaterEqual => ">=",
         }
     }
 
@@ -56,6 +71,11 @@ impl Operator {
             Self::Divide,
             Self::Remainder,
             Self::Negate,
+            Self::Equal,
+            Self::Less,
+            Self::Greater,
+            Self::LessEqual,
+            Self::GreaterEqual,
         ]
         .into_iter()
         .find(|op| op.spelling() == spelling && op.arity() == arity)

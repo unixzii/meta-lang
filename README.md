@@ -1,8 +1,8 @@
 # Meta
 
-Meta is a statically typed language that compiles to any other language source.
-You can write programs that can be consumed directly from the host project. The
-compiler only produces source files and has no runtime.
+Meta is a statically typed language that compiles to any other language
+source. Import the generated module directly from the host project. The
+compiler embeds its standard library and emits the host helpers it needs.
 
 > ⚠️ This is an **experimental** project.
 >
@@ -10,7 +10,7 @@ compiler only produces source files and has no runtime.
 Source syntax, the command line, and the generated API may change.
 
 ```meta
-export struct Cart {
+export data class Cart {
     let subtotalCents: Int32
     let shippingCents: Int32
 }
@@ -59,8 +59,8 @@ target/release/metac path/to/YourProgram.meta --target js
 Use `--check` for validation without writing output, `--module Name` to override
 the file stem, and `--help` for all options. The compiler imports
 [Prelude](stdlib/Prelude.meta) automatically. Use `--no-prelude` for a
-standalone compilation without that implicit import. Compile each target separately.
-Host symbols are resolved by the host toolchain.
+compilation with only [Core](stdlib/Core.meta) and your explicit imports. Compile
+each target separately. Host symbols are resolved by the host toolchain.
 
 [A tour of Meta](docs/language-tour.md) walks you through drawing a route on a grid
 and running the same program from JavaScript and Swift.

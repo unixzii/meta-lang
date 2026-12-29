@@ -10,6 +10,7 @@ const CASES: &[(&str, &str)] = &[
     ("Async", "async 42 31 43 8"),
     ("Enums", "enums 42 7 1"),
     ("Numbers", "numbers 255 0"),
+    ("Parity", "parity 1 11"),
     ("Overloads", "overloads 70"),
     ("Operators", "operators 42 30 12342"),
     ("Cells", "cells 42 9"),
@@ -144,6 +145,24 @@ pub fn run(options: Options) -> Result<()> {
                 .into());
             }
             println!("{target} / {name} passed");
+            if name == "Parity" {
+                let out = out.join("fallback");
+                execute(
+                    Command::new(&compiler)
+                        .arg(&input)
+                        .args(["--target", target, "--use-fallbacks", "--output"])
+                        .arg(&out),
+                )?;
+                let fallback = if target == "js" {
+                    js(&out, name, &args, options.tsc.as_deref())?
+                } else {
+                    swift(&out, name, &args, options.optimized)?
+                };
+                if fallback != result {
+                    return Err(format!("{target} / {name} fallback mismatch").into());
+                }
+                println!("{target} / {name} fallbacks passed");
+            }
         }
     }
     Ok(())

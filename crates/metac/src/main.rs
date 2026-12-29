@@ -15,6 +15,7 @@ Options:
   -o, --output <directory>  Output directory [default: generated]
       --module <name>       Output stem [default: input stem]
       --no-prelude          Skip the implicit import of Prelude
+      --use-fallbacks       Use checked Meta bodies for optional intrinsic operations
       --check               Validate without writing files
       --list-targets        List registered backends
   -V, --version             Print the compiler version
@@ -61,6 +62,7 @@ fn run() -> Result<(), String> {
                 return Ok(());
             }
             "--no-prelude" => options.no_prelude = true,
+            "--use-fallbacks" => options.use_fallbacks = true,
             "--check" => check = true,
             "-t" | "--target" => target = Some(value()?),
             "-o" | "--output" => out = PathBuf::from(value()?),

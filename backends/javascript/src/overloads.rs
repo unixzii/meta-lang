@@ -9,21 +9,32 @@ enum Shape<'a> {
     Any,
     Primitive(&'static str),
     Object,
+    Native(&'static str),
     Class(&'a str),
 }
 
 fn shape(module: &Module, ty: Ty) -> Shape<'_> {
     match module.kind(module.tcx.required(ty)) {
-        TyKind::I32 | TyKind::U8 | TyKind::F32 | TyKind::F64 => Shape::Primitive("number"),
+        TyKind::I64 | TyKind::U64 => Shape::Primitive("bigint"),
+        _ if module.tcx.required(ty).numeric() => Shape::Primitive("number"),
         TyKind::Bool => Shape::Primitive("boolean"),
         TyKind::Text => Shape::Primitive("string"),
         TyKind::Function(_) => Shape::Primitive("function"),
         TyKind::Named(name, _) => {
             let data = &module.types[name];
+            if let Some(intrinsic) = data.meta.intrinsic {
+                return match intrinsic {
+                    Intrinsic::StringIndex | Intrinsic::UnicodeScalar => Shape::Primitive("number"),
+                    Intrinsic::List | Intrinsic::MutableList => Shape::Native("Array"),
+                    Intrinsic::Map | Intrinsic::MutableMap => Shape::Native("globalThis.Map"),
+                    Intrinsic::Set | Intrinsic::MutableSet => Shape::Native("globalThis.Set"),
+                    _ => Shape::Any,
+                };
+            }
             match data.kind {
                 Kind::Enum if !data.has_payload() => Shape::Primitive("string"),
-                Kind::Class if !data.meta.external => Shape::Class(name),
-                _ if data.meta.external => Shape::Any,
+                Kind::Class if !data.meta.host => Shape::Class(name),
+                _ if data.meta.host => Shape::Any,
                 _ => Shape::Object,
             }
         }
@@ -31,21 +42,15 @@ fn shape(module: &Module, ty: Ty) -> Shape<'_> {
     }
 }
 
-// An inout parameter accepts a cell. Only a primitive can always be
-// distinguished from the cell itself. Compare the contents of two cells.
-fn disjoint(module: &Module, (a_ref, a): (bool, Ty), (b_ref, b): (bool, Ty)) -> bool {
-    if a_ref != b_ref {
-        return matches!(
-            shape(module, if a_ref { b } else { a }),
-            Shape::Primitive(_)
-        );
-    }
+fn disjoint(module: &Module, a: Ty, b: Ty) -> bool {
     if a != module.tcx.required(a) && b != module.tcx.required(b) {
         return false;
     }
     use Shape::*;
     match (shape(module, a), shape(module, b)) {
-        (Any, _) | (_, Any) | (Class(_), Object) | (Object, Class(_)) => false,
+        (Any, _) | (_, Any) | (Class(_) | Native(_), Object) | (Object, Class(_) | Native(_)) => {
+            false
+        }
         (a, b) => a != b,
     }
 }
@@ -53,17 +58,13 @@ fn disjoint(module: &Module, (a_ref, a): (bool, Ty), (b_ref, b): (bool, Ty)) -> 
 pub(super) fn guard(module: &Module, f: &Function) -> String {
     let mut tests = vec![format!("__metaArgs.length === {}", f.params.len())];
     for (i, p) in f.params.iter().enumerate() {
-        let arg = if p.inout {
-            tests.push(format!("__metaArgs[{i}] !== null && typeof __metaArgs[{i}] === \"object\" && \"value\" in __metaArgs[{i}]"));
-            format!("__metaArgs[{i}].value")
-        } else {
-            format!("__metaArgs[{i}]")
-        };
+        let arg = format!("__metaArgs[{i}]");
         let test = match shape(module, p.ty) {
             Shape::Any => continue,
             Shape::Primitive(kind) => format!("typeof {arg} === \"{kind}\""),
             Shape::Object => format!("{arg} !== null && typeof {arg} === \"object\""),
-            Shape::Class(name) => format!("{arg} instanceof {name}"),
+            Shape::Native("Array") => format!("Array.isArray({arg})"),
+            Shape::Class(name) | Shape::Native(name) => format!("{arg} instanceof {name}"),
         };
         tests.push(if module.tcx.required(p.ty) == p.ty {
             test
@@ -88,7 +89,7 @@ pub(super) fn internal(f: &Function) -> String {
 
 pub(super) fn function(module: &Module, f: &Function) -> String {
     if overloaded(module, f)
-        && (!f.meta.external
+        && (!f.meta.host
             || f.meta
                 .native
                 .as_ref()
@@ -144,11 +145,11 @@ impl Dispatch {
             .filter(|g| g.len() > 1)
             .map(|g| g[0].id.name.as_str())
             .collect::<BTreeSet<_>>();
-        for data in module
-            .types
-            .values()
-            .filter(|d| matches!(d.kind, Kind::Class | Kind::Struct) && !d.interfaces.is_empty())
-        {
+        for data in module.types.values().filter(|d| {
+            matches!(d.kind, Kind::Class | Kind::Data)
+                && !d.interfaces.is_empty()
+                && d.meta.intrinsic.is_none()
+        }) {
             for view in module.interfaces(&data.ty) {
                 let parent = &module.types[module.name(view)];
                 let subst = module.member_subst(view, data.ty);
@@ -183,7 +184,11 @@ impl Dispatch {
             }
         }
         plan.validate(module, None, &module.functions)?;
-        for data in module.types.values().filter(|d| !d.meta.external) {
+        for data in module
+            .types
+            .values()
+            .filter(|d| !d.meta.host && d.meta.intrinsic.is_none())
+        {
             plan.validate(module, Some(data), &data.methods)?;
             if data.kind == Kind::Interface && data.meta.exported && !data.interfaces.is_empty() {
                 plan.validate_inherited(module, data)?;
@@ -208,7 +213,7 @@ impl Dispatch {
     }
 
     fn validate_inherited(&self, module: &Module, data: &Nominal) -> Result<()> {
-        let mut seen = BTreeMap::<_, Vec<Vec<(bool, Ty)>>>::new();
+        let mut seen = BTreeMap::<_, Vec<Vec<Ty>>>::new();
         for view in std::iter::once(data.ty).chain(module.interfaces(&data.ty)) {
             let parent = &module.types[module.name(view)];
             let subst = module.member_subst(view, data.ty);
@@ -217,7 +222,7 @@ impl Dispatch {
                 let params = method
                     .params
                     .iter()
-                    .map(|p| (p.inout, module.tcx.substitute(p.ty, &subst)))
+                    .map(|p| module.tcx.substitute(p.ty, &subst))
                     .collect::<Vec<_>>();
                 let group = seen.entry(name).or_default();
                 if group.iter().any(|other| {
@@ -237,7 +242,10 @@ impl Dispatch {
 
     fn validate(&self, module: &Module, owner: Option<&Nominal>, scope: &Functions) -> Result<()> {
         let mut used = BTreeMap::new();
-        for f in scope.values().filter(|f| self.exposed(f)) {
+        for f in scope
+            .values()
+            .filter(|f| self.exposed(f) && f.meta.intrinsic.is_none())
+        {
             let name = self.name(f);
             if let Some(base) = owner.and_then(|ty| ty.base.as_ref())
                 && !f.overrides
@@ -277,7 +285,7 @@ impl Dispatch {
                         .params
                         .iter()
                         .zip(&other.params)
-                        .any(|(a, b)| disjoint(module, (a.inout, a.ty), (b.inout, b.ty)))
+                        .any(|(a, b)| disjoint(module, a.ty, b.ty))
                 {
                     return Err(f.name.span.error(format!(
                         "JavaScript cannot distinguish overloads of '{}'. Use @jsName(\"...\") to export a separate entry point", f.name.text)));

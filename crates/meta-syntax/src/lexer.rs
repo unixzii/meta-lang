@@ -5,7 +5,7 @@ macro_rules! tokens {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         pub enum TokenKind {
             $( $kind, )+
-            Ident, Integer, Float, String, Eof,
+            Ident, Integer, Float, String, InactiveNative, Eof,
         }
 
         impl TokenKind {
@@ -16,6 +16,7 @@ macro_rules! tokens {
                     Self::Integer => "integer literal",
                     Self::Float => "floating-point literal",
                     Self::String => "string literal",
+                    Self::InactiveNative => "inactive native binding",
                     Self::Eof => "end of file",
                 }
             }
@@ -32,10 +33,10 @@ macro_rules! tokens {
 
 // Keep source spellings out of the parser, type checker and emitters.
 tokens! {
-    Import => "import", Export => "export", External => "external", Inline => "inline",
+    Import => "import", Export => "export", Static => "static", Inline => "inline",
     Open => "open", Override => "override", Private => "private", Protected => "protected",
-    Struct => "struct", Class => "class", Interface => "interface", Enum => "enum", Func => "func", Init => "init",
-    Mutating => "mutating", Inout => "inout", Type => "type", Amp => "&",
+    Data => "data", Class => "class", Interface => "interface", Enum => "enum", Func => "func", Init => "init",
+    Type => "type", Amp => "&",
     Async => "async", Await => "await",
     Weak => "weak", Let => "let", Var => "var", This => "this", Super => "super", Return => "return",
     If => "if", Else => "else", While => "while", For => "for", In => "in",
@@ -117,6 +118,69 @@ impl Conditions {
     }
 }
 
+// Inactive source need not be valid for this target. Only scan annotation
+// boundaries, retaining a skipped native binding until a declaration consumes it.
+#[derive(Default)]
+struct SkippedAttributes {
+    native: Option<Span>,
+    arguments: bool,
+    comment: bool,
+}
+
+impl SkippedAttributes {
+    fn line(&mut self, mut rest: &str, span: Span) {
+        loop {
+            if self.comment {
+                let Some((_, tail)) = rest.split_once("*/") else {
+                    return;
+                };
+                self.comment = false;
+                rest = tail;
+            }
+            rest = rest.trim_start();
+            if rest.is_empty() || rest.starts_with("//") {
+                return;
+            }
+            if let Some(tail) = rest.strip_prefix("/*") {
+                self.comment = true;
+                rest = tail;
+                continue;
+            }
+            if !self.arguments {
+                let Some(attr) = rest.strip_prefix('@') else {
+                    self.native = None;
+                    return;
+                };
+                let Some((name, tail)) = attr.split_once('(') else {
+                    return;
+                };
+                if name.trim() == "native" {
+                    self.native = Some(span);
+                }
+                rest = tail;
+                self.arguments = true;
+            }
+            let mut quoted = false;
+            let mut chars = rest.chars();
+            while let Some(ch) = chars.next() {
+                match ch {
+                    '\\' if quoted => {
+                        chars.next();
+                    }
+                    '"' => quoted = !quoted,
+                    ')' if !quoted => {
+                        self.arguments = false;
+                        break;
+                    }
+                    '/' if !quoted && chars.as_str().starts_with('/') => return,
+                    _ => {}
+                }
+            }
+            rest = chars.as_str();
+        }
+    }
+}
+
 pub fn lex(file: usize, source: &str, target: &str) -> Result<(Vec<Token>, Vec<String>)> {
     let file = u32::try_from(file).map_err(|_| Span::default().error("too many source files"))?;
     if source.len() > u32::MAX as usize {
@@ -134,6 +198,7 @@ pub fn lex(file: usize, source: &str, target: &str) -> Result<(Vec<Token>, Vec<S
     };
     let mut comment = None;
     let mut offset = 0;
+    let mut skipped = SkippedAttributes::default();
     for line in source.split_inclusive('\n') {
         let trimmed = line.trim_start();
         let start = offset;
@@ -148,7 +213,22 @@ pub fn lex(file: usize, source: &str, target: &str) -> Result<(Vec<Token>, Vec<S
             continue;
         }
         if !conditions.active {
+            skipped.line(
+                trimmed,
+                Span {
+                    file,
+                    start: start as u32,
+                    end: offset as u32,
+                },
+            );
             continue;
+        }
+        if let Some(span) = std::mem::take(&mut skipped).native {
+            tokens.push(Token {
+                kind: TokenKind::InactiveNative,
+                span,
+                literal: 0,
+            });
         }
         let mut pos = start;
         while pos < offset {

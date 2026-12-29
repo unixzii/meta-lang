@@ -1,4 +1,4 @@
-//! Resolve fields, calls, generic arguments and the small set of built-in operations.
+//! Resolve declaration identities, instantiate signatures and lower calls.
 use meta_ir::*;
 use meta_syntax::{
     Result, Span,
@@ -88,10 +88,7 @@ pub(crate) fn infer(module: &Module, formal: &Ty, actual: &Ty, subst: &mut Subst
         }
         TyKind::Optional(inner) => infer(module, &inner, &module.tcx.required(*actual), subst),
         TyKind::Named(n, _) if !matches!(module.kind(*actual), TyKind::Named(m, _) if n == m) => {
-            let bound = module.bound(*actual);
-            if matches!(module.kind(bound), TyKind::Named(m, _) if n == m) {
-                infer(module, formal, &bound, subst);
-            } else if let Some(view) = module
+            if let Some(view) = module
                 .interfaces(actual)
                 .iter()
                 .find(|v| module.name(**v) == n)
@@ -105,6 +102,17 @@ pub(crate) fn infer(module: &Module, formal: &Ty, actual: &Ty, subst: &mut Subst
             }
         }
     }
+}
+
+// An optional result context can lift a concrete call result. A parameter
+// constrained by interfaces must be inferred from the payload in that case.
+pub(crate) fn infer_result(module: &Module, result: Ty, expected: Ty, subst: &mut Substitution) {
+    let expected = match module.kind(result) {
+        TyKind::Param(_) if module.bounds(result).is_empty() => expected,
+        TyKind::Optional(_) => expected,
+        _ => module.tcx.required(expected),
+    };
+    infer(module, &result, &expected, subst);
 }
 
 impl Checker<'_> {
@@ -190,6 +198,23 @@ impl Checker<'_> {
         if let Some(owner) = self.enum_owner(*obj) {
             return self.enum_case(Some(owner), field, None, span, hint);
         }
+        if let E::Name(symbol) = self.tree.exprs[*obj].kind
+            && !self.locals.contains_key(&symbol)
+            && let Some(owner) = self.module.types.get(&self.module.symbols[symbol])
+            && let Some(f) = owner
+                .field(&self.module.symbols[field.symbol])
+                .filter(|f| f.meta.is_static)
+        {
+            self.access(owner, &f.meta, span)?;
+            return Ok(Expr {
+                span,
+                ty: f.ty,
+                node: Node::StaticField {
+                    owner: symbol,
+                    name: field.symbol,
+                },
+            });
+        }
         let receiver = if self.initializing
             && !self.in_closure
             && matches!(self.tree.exprs[*obj].kind, E::This)
@@ -202,18 +227,23 @@ impl Checker<'_> {
         } else {
             self.expr(obj, None)?
         };
+        let name = &self.module.symbols[field.symbol];
+        if self.views(receiver.ty).into_iter().any(|v| {
+            self.module.types[self.module.name(v)]
+                .methods
+                .get(name)
+                .is_some_and(|f| f.meta.getter)
+        }) {
+            return self.method(receiver, name, &[], &[], hint, span);
+        }
         self.field(receiver, field, span)
     }
 
     fn field(&self, receiver: Expr, field: &ast::Ident, span: Span) -> Result<Expr> {
         let name = &self.module.symbols[field.symbol];
-        let TyKind::Named(n, _) = self.module.kind(self.module.bound(receiver.ty)) else {
-            return self.builtin_method(receiver, name, &[], span, true);
-        };
-        let (owner, instantiated) = self.declaring_field(receiver.ty, name);
-        let f = owner
-            .field(name)
-            .ok_or_else(|| field.span.error(format!("unknown field '{name}' on '{n}'")))?;
+        let (owner, instantiated, f) = self
+            .declaring_field(receiver.ty, name)
+            .ok_or_else(|| self.missing_member(receiver.ty, "field", name, field.span))?;
         self.access(owner, &f.meta, field.span)?;
         let ty = self
             .module
@@ -231,26 +261,40 @@ impl Checker<'_> {
         })
     }
 
-    fn declaring_field(&self, receiver: Ty, name: &str) -> (&Nominal, Ty) {
-        let ty = self.module.bound(receiver);
-        let data = &self.module.types[self.module.name(ty)];
-        let defines = |t: &Nominal| t.field(name).is_some();
-        if !defines(data) {
-            if let Some(base) = &data.base
-                && defines(&self.module.types[base])
-            {
-                return (&self.module.types[base], self.module.types[base].ty);
+    pub(crate) fn views(&self, receiver: Ty) -> Vec<Ty> {
+        if let Some(owner) = self.module.nominal(receiver) {
+            let mut views = vec![receiver];
+            if let Some(base) = &owner.base {
+                views.push(self.module.types[base].ty);
             }
-            if data.kind == Kind::Interface {
-                for parent in self.module.interfaces(&receiver) {
-                    let inherited = &self.module.types[self.module.name(parent)];
-                    if defines(inherited) {
-                        return (inherited, parent);
-                    }
-                }
-            }
+            views
+        } else {
+            self.module.interfaces(&receiver)
         }
-        (data, ty)
+    }
+
+    fn missing_member(
+        &self,
+        receiver: Ty,
+        kind: &str,
+        name: &str,
+        span: Span,
+    ) -> meta_syntax::Diagnostic {
+        let ty = self.module.describe(receiver);
+        if matches!(self.module.kind(receiver), TyKind::Optional(_)) {
+            span.error(format!("unwrap '{ty}' with if let before using '{name}'"))
+        } else {
+            span.error(format!("unknown {kind} '{name}' on '{ty}'"))
+        }
+    }
+
+    fn declaring_field(&self, receiver: Ty, name: &str) -> Option<(&Nominal, Ty, &Field)> {
+        self.views(receiver).into_iter().find_map(|view| {
+            let data = self.module.nominal(view)?;
+            data.field(name)
+                .filter(|f| !f.meta.is_static)
+                .map(|f| (data, view, f))
+        })
     }
 
     pub fn call_expression(
@@ -274,10 +318,6 @@ impl Checker<'_> {
             expr.span,
             hint,
         )?;
-        if !matches!(&call.node, Node::Call { target: Target::Function(id), .. } if !self.module.function(id).variadic)
-        {
-            self.check_argument_modes(&self.tree.arguments[*args], &[])?;
-        }
         match (&call.node, awaited) {
             (Node::Call { awaited: true, .. }, false) => {
                 Err(expr.span.error("async call requires await"))
@@ -320,7 +360,7 @@ impl Checker<'_> {
                         if types.is_empty()
                             && let Some(expected) = hint
                         {
-                            infer(self.module, &f.result, expected, &mut seed);
+                            infer_result(self.module, f.result, *expected, &mut seed);
                         }
                         let (subst, args) =
                             self.specialize(&f.type_params, types, params, args, span, seed)?;
@@ -331,7 +371,6 @@ impl Checker<'_> {
                         self.named_call(name, variants, args, &types, hint, span)?
                     };
                     let types = f.type_params.iter().map(|n| subst[n]).collect();
-                    self.check_accesses(None, f, &args)?;
                     Ok(self.invoke(
                         span,
                         self.module.tcx.substitute(f.result, &subst),
@@ -343,7 +382,27 @@ impl Checker<'_> {
                 } else if let Some(data) = self.module.types.get(name) {
                     self.construct(data, types, args, span, hint)
                 } else {
-                    self.builtin(name, types, args, span, hint)
+                    if name != "sameIdentity" {
+                        return Err(span.error(format!("unknown function or type '{name}'")));
+                    }
+                    arity(span, 0, types.len())?;
+                    arity(span, 2, args.len())?;
+                    let a = self.expr(&args[0].value, None)?;
+                    let b = self.expr(&args[1].value, None)?;
+                    if !reference(&a.ty, self.module)
+                        || !(crate::assignable(&a.ty, &b.ty, self.module)
+                            || crate::assignable(&b.ty, &a.ty, self.module))
+                    {
+                        return Err(span.error("sameIdentity expects compatible references"));
+                    }
+                    Ok(self.invoke(
+                        span,
+                        Ty::BOOL,
+                        Target::SameIdentity,
+                        None,
+                        vec![a, b],
+                        vec![],
+                    ))
                 }
             }
             E::ImplicitCase(name) => self.enum_case(None, name, Some(args), span, hint),
@@ -379,16 +438,61 @@ impl Checker<'_> {
                     self.expr(obj, None)?
                 };
                 let name = &self.module.symbols[member.symbol];
-                let ty = self.module.bound(receiver.ty);
-                if matches!(self.module.kind(ty), TyKind::Named(..))
-                    && self
-                        .declaring_field(receiver.ty, name)
-                        .0
-                        .field(name)
-                        .is_some()
+                if name == "copy"
+                    && let Some(data) = self.module.nominal(receiver.ty)
+                    && data.kind == Kind::Data
+                    && !data.meta.host
+                    && data.meta.intrinsic.is_none()
                 {
+                    arity(span, 0, types.len())?;
+                    let mut indices = Vec::new();
+                    let mut replacements = Vec::new();
+                    let subst = self.module.member_subst(receiver.ty, receiver.ty);
+                    for arg in args {
+                        let label = arg
+                            .label
+                            .ok_or_else(|| span.error("copy requires labeled replacements"))?;
+                        let name = &self.module.symbols[label.symbol];
+                        let (index, field) = data
+                            .fields
+                            .iter()
+                            .enumerate()
+                            .find(|(_, f)| f.name.text == name)
+                            .ok_or_else(|| {
+                                label.span.error(format!("unknown stored field '{name}'"))
+                            })?;
+                        self.access(data, &field.meta, label.span)?;
+                        if indices.contains(&index) {
+                            return Err(label.span.error("duplicate replacement"));
+                        }
+                        indices.push(index);
+                        replacements.push(
+                            self.expected(
+                                &arg.value,
+                                &self.module.tcx.substitute(field.ty, &subst),
+                            )?,
+                        );
+                    }
+                    return Ok(self.invoke(
+                        span,
+                        receiver.ty,
+                        Target::Copy(indices),
+                        Some(receiver),
+                        replacements,
+                        vec![],
+                    ));
+                }
+                if self.declaring_field(receiver.ty, name).is_some() {
                     let value = self.field(receiver, member, span)?;
                     return self.indirect(value, &types, args, span);
+                }
+                if self.views(receiver.ty).into_iter().any(|v| {
+                    self.module.types[self.module.name(v)]
+                        .methods
+                        .get(name)
+                        .is_some_and(|f| f.meta.getter)
+                }) {
+                    return Err(span.error("read a computed property without parentheses"));
                 }
                 self.method(receiver, name, args, &types, hint, span)
             }
@@ -401,10 +505,11 @@ impl Checker<'_> {
     pub(crate) fn infer_bounds(&self, f: &Function, subst: &mut Substitution) {
         loop {
             let before = subst.len();
-            for (name, bound) in &f.bounds {
-                let index = f.generics.iter().position(|n| n == name).unwrap();
-                if let Some(&actual) = subst.get(&f.type_params[index]) {
-                    infer(self.module, bound, &actual, subst);
+            for &param in &f.type_params {
+                if let Some(&actual) = subst.get(&param) {
+                    for bound in self.module.bounds(param) {
+                        infer(self.module, &bound, &actual, subst);
+                    }
                 }
             }
             if before == subst.len() {
@@ -419,20 +524,7 @@ impl Checker<'_> {
         subst: &Substitution,
         span: Span,
     ) -> Result<()> {
-        for (param, bound) in &f.bounds {
-            let index = f.generics.iter().position(|n| n == param).unwrap();
-            let actual = &subst[&f.type_params[index]];
-            let expected = self.module.tcx.substitute(*bound, subst);
-            if !crate::satisfies(self.module, *actual, expected) {
-                return Err(span.error(format!(
-                    "type argument {} does not satisfy {param}: {}",
-                    self.module.describe(*actual),
-                    self.module.describe(expected)
-                )));
-            }
-        }
-
-        Ok(())
+        crate::bounds::check_arguments(self.module, &f.type_params, subst, span)
     }
 
     pub(crate) fn infer_signature(
@@ -480,21 +572,6 @@ impl Checker<'_> {
         ))
     }
 
-    /// Iteration has no syntax for a suspension point.
-    pub fn implicit_method(
-        &self,
-        receiver: Expr,
-        name: &str,
-        args: &[Argument],
-        span: Span,
-    ) -> Result<Expr> {
-        let call = self.method(receiver, name, args, &[], None, span)?;
-        if matches!(call.node, Node::Call { awaited: true, .. }) {
-            return Err(span.error(format!("implicit call to '{name}' must be synchronous")));
-        }
-        Ok(call)
-    }
-
     fn method(
         &self,
         receiver: Expr,
@@ -504,21 +581,19 @@ impl Checker<'_> {
         hint: Option<&Ty>,
         span: Span,
     ) -> Result<Expr> {
-        let TyKind::Named(n, _) = self.module.kind(self.module.bound(receiver.ty)) else {
-            if !types.is_empty() {
-                return Err(span.error("unexpected type arguments"));
-            }
-            return self.builtin_method(receiver, name, args, span, false);
+        let sources = self.views(receiver.ty);
+        let Some(&ty) = sources.first() else {
+            return Err(self.missing_member(receiver.ty, "method", name, span));
         };
+        let n = self.module.name(ty);
         if self.initializing && matches!(receiver.node, Node::This | Node::Super) {
             return Err(span.error("cannot call an instance method during initialization"));
         }
-        let ty = self.module.bound(receiver.ty);
         let owner = &self.module.types[n];
         let direct = owner.methods.overloads(name);
         let (f, subst, args) = if let [only] = direct
             && owner.base.is_none()
-            && (owner.kind != Kind::Interface || owner.interfaces.is_empty())
+            && sources.len() == 1
         {
             self.access(owner, &only.meta, span)?;
             let mut subst = self.module.member_subst(ty, receiver.ty);
@@ -526,7 +601,7 @@ impl Checker<'_> {
                 && !only.type_params.is_empty()
                 && let Some(expected) = hint
             {
-                infer(self.module, &only.result, expected, &mut subst);
+                infer_result(self.module, only.result, *expected, &mut subst);
             }
             let (subst, args) = self.specialize(
                 &only.type_params,
@@ -539,13 +614,6 @@ impl Checker<'_> {
             self.check_bounds(only, &subst, span)?;
             (only, subst, args)
         } else {
-            let mut sources = vec![ty];
-            if let Some(base) = &owner.base {
-                sources.push(self.module.types[base].ty);
-            }
-            if owner.kind == Kind::Interface {
-                sources.extend(self.module.interfaces(&receiver.ty));
-            }
             let mut variants = Vec::new();
             let mut hidden = None;
             for source in sources {
@@ -568,7 +636,7 @@ impl Checker<'_> {
             }
             self.named_call(name, variants, args, types, hint, span)?
         };
-        self.check_accesses(Some(&receiver), f, &args)?;
+        self.check_mutation(&receiver, f)?;
         Ok(self.invoke_method(receiver, f, &subst, args, span))
     }
 
@@ -605,6 +673,11 @@ impl Checker<'_> {
         span: Span,
         hint: Option<&Ty>,
     ) -> Result<Expr> {
+        if data.ty.numeric() {
+            arity(span, 0, types.len())?;
+            arity(span, 1, args.len())?;
+            return self.convert(data.ty, &args[0], span);
+        }
         if data.kind == Kind::Interface {
             return Err(span.error("cannot construct an interface"));
         }
@@ -625,9 +698,9 @@ impl Checker<'_> {
         let params = if let Some(f) = data.constructor() {
             self.access(data, &f.meta, span)?;
             Parameters::Fixed(f)
-        } else if data.meta.external {
-            return Err(span.error("external type has no declared initializer"));
-        } else if data.kind == Kind::Struct {
+        } else if data.meta.host || data.meta.intrinsic.is_some() {
+            return Err(span.error("bound type has no declared initializer"));
+        } else if data.kind == Kind::Data {
             Parameters::Fields(&data.fields)
         } else {
             Parameters::Fields(&[])
@@ -686,9 +759,6 @@ impl Checker<'_> {
         mut subst: Substitution,
     ) -> Result<(Substitution, Vec<Expr>)> {
         arity(span, params.iter().len(), args.len())?;
-        if let Parameters::Fixed(f) = params {
-            self.check_argument_modes(args, &f.params)?;
-        }
         if !types.is_empty() {
             if types.len() != generics.len() {
                 return Err(span.error("wrong number of type arguments"));
@@ -696,7 +766,7 @@ impl Checker<'_> {
             subst.extend(generics.iter().cloned().zip(types));
         }
         if generics.iter().all(|n| subst.contains_key(n)) {
-            crate::capabilities::check_arguments(self.module, generics, &subst, span)?;
+            crate::bounds::check_arguments(self.module, generics, &subst, span)?;
             let values = params
                 .iter()
                 .zip(args)
@@ -710,20 +780,27 @@ impl Checker<'_> {
         // Cache arguments checked for inference. Rechecking nested generic calls
         // from scratch at each level would cost exponential time.
         let mut cached = vec![None; args.len()];
-        for (index, ((name, ty), arg)) in params.iter().zip(args).enumerate() {
-            self.check_label(arg, name)?;
-            if !matches!(self.tree.exprs[arg.value].kind, E::Null | E::Closure(_))
-                && generics
-                    .iter()
-                    .any(|n| !subst.contains_key(n) && self.module.tcx.contains(ty, *n))
-            {
-                let actual = self.expr(&arg.value, None)?;
-                infer(self.module, &ty, &actual.ty, &mut subst);
-                cached[index] = Some(actual);
+        // A nonliteral use (or a decimal) determines the shared parameter
+        // before an unconstrained integer literal supplies its default.
+        for priority in 0..=2 {
+            for (index, ((name, ty), arg)) in params.iter().zip(args).enumerate() {
+                if self.literal_priority(arg.value) != priority {
+                    continue;
+                }
+                self.check_label(arg, name)?;
+                if !matches!(self.tree.exprs[arg.value].kind, E::Null | E::Closure(_))
+                    && generics
+                        .iter()
+                        .any(|n| !subst.contains_key(n) && self.module.tcx.contains(ty, *n))
+                {
+                    let actual = self.expr(&arg.value, None)?;
+                    infer(self.module, &ty, &actual.ty, &mut subst);
+                    cached[index] = Some(actual);
+                }
             }
-        }
-        if let Parameters::Fixed(f) = params {
-            self.infer_bounds(f, &mut subst);
+            if let Parameters::Fixed(f) = params {
+                self.infer_bounds(f, &mut subst);
+            }
         }
         // Other arguments can constrain closure inputs regardless of their
         // position. Infer a remaining generic result from the closure body.
@@ -774,7 +851,7 @@ impl Checker<'_> {
                 )));
             }
         }
-        crate::capabilities::check_arguments(self.module, generics, &subst, span)?;
+        crate::bounds::check_arguments(self.module, generics, &subst, span)?;
         let values = params
             .iter()
             .zip(args)
@@ -791,17 +868,13 @@ impl Checker<'_> {
         Ok((subst, values))
     }
 
-    fn check_argument_modes(&self, args: &[Argument], params: &[Param]) -> Result<()> {
-        for (index, arg) in args.iter().enumerate() {
-            if arg.inout != params.get(index).is_some_and(|p| p.inout) {
-                return Err(self.tree.exprs[arg.value].span.error(if arg.inout {
-                    "unexpected '&' for a value parameter"
-                } else {
-                    "inout argument requires '&'"
-                }));
-            }
+    pub(crate) fn literal_priority(&self, id: ast::ExprId) -> u8 {
+        match self.tree.exprs[id].kind {
+            E::Float(_) => 1,
+            E::Integer(_) => 2,
+            E::Unary(Unary::Negate, child) => self.literal_priority(child),
+            _ => 0,
         }
-        Ok(())
     }
 
     fn check_label(&self, arg: &Argument, name: &str) -> Result<()> {
@@ -820,134 +893,51 @@ impl Checker<'_> {
         Ok(())
     }
 
-    // Before Float32 and UInt8, Float64 always supplied an Int32 context.
-    // Preserve that inference (including nested arithmetic and generic calls).
-    // Only retry if a contextual expression could infer its own source type.
-    fn float64_input(&self, id: ast::ExprId) -> Result<Expr> {
-        let checkpoint = self.pool.borrow().checkpoint();
-        match self.expr(&id, Some(&Ty::I32)) {
-            Ok(value) => Ok(value),
-            Err(error) if self.numeric_context(id) => {
-                self.pool.borrow_mut().rewind(checkpoint);
-                self.expr(&id, None).map_err(|_| error)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    fn numeric_context(&self, id: ast::ExprId) -> bool {
-        match self.tree.exprs[id].kind {
-            E::Unary(_, child) => self.numeric_context(child),
-            E::Binary(_, a, b) => self.numeric_context(a) || self.numeric_context(b),
-            _ => self.accepts_hint(id),
-        }
-    }
-
-    fn builtin(
-        &self,
-        name: &str,
-        types: Vec<Ty>,
-        args: &[Argument],
-        span: Span,
-        hint: Option<&Ty>,
-    ) -> Result<Expr> {
-        use Builtin::*;
-        if !types.is_empty() {
-            return Err(span.error("unexpected type arguments"));
-        }
-        let (op, ty, args) = match name {
-            "min" | "max" => {
-                arity(span, 2, args.len())?;
-                let x = self.expr(&args[0].value, hint)?;
-                if !x.ty.numeric() {
-                    return Err(span.error("expected numeric arguments"));
-                }
-                let y = self.expr(&args[1].value, Some(&x.ty))?;
-                let x = self.match_numeric_literal(args[0].value, x, y.ty)?;
-                let y = self.coerce(y, &x.ty)?;
-                (if name == "min" { Min } else { Max }, x.ty, vec![x, y])
-            }
-            "Float64" | "Float32" | "UInt8" | "Int32" => {
-                arity(span, 1, args.len())?;
-                let (op, ty) = match name {
-                    "Float64" => (ToFloat64, Ty::F64),
-                    "Float32" => (ToFloat32, Ty::F32),
-                    "UInt8" => (ToUInt8, Ty::U8),
-                    _ => (ToInt32, Ty::I32),
-                };
-                let value = if ty == Ty::F64 {
-                    self.float64_input(args[0].value)?
-                } else {
-                    self.expr(&args[0].value, None)?
-                };
-                if ty.integer() && !value.ty.integer() {
-                    return Err(value.span.error("expected an integer argument"));
-                }
-                if !value.ty.numeric() {
-                    return Err(value.span.error("expected a numeric argument"));
-                }
-                (op, ty, vec![value])
-            }
-            "sameIdentity" => {
-                arity(span, 2, args.len())?;
-                let a = self.expr(&args[0].value, None)?;
-                let b = self.expr(&args[1].value, None)?;
-                if !reference(&a.ty, self.module)
-                    || !(crate::assignable(&a.ty, &b.ty, self.module)
-                        || crate::assignable(&b.ty, &a.ty, self.module))
-                {
-                    return Err(span.error("sameIdentity expects compatible references"));
-                }
-                (SameIdentity, Ty::BOOL, vec![a, b])
-            }
-            _ => return Err(span.error(format!("unknown function or type '{name}'"))),
+    fn convert(&self, dest: Ty, arg: &Argument, span: Span) -> Result<Expr> {
+        use Conversion::*;
+        let intent = match arg.label.map(|label| &self.module.symbols[label.symbol]) {
+            None => Cast,
+            Some("exactly") => Exact,
+            Some("truncating") => Truncating,
+            Some("clamping") => Clamping,
+            _ => return Err(span.error("expected exactly, truncating or clamping")),
         };
-        Ok(self.invoke(span, ty, Target::Builtin(op), None, args, vec![]))
-    }
-
-    pub fn builtin_method(
-        &self,
-        receiver: Expr,
-        name: &str,
-        args: &[Argument],
-        span: Span,
-        property: bool,
-    ) -> Result<Expr> {
-        use Builtin::*;
-        if matches!(self.module.kind(receiver.ty), TyKind::Optional(_)) {
-            return Err(span.error(format!(
-                "unwrap '{}' with if let before using '{name}'",
-                self.module.describe(receiver.ty)
-            )));
-        }
-        let (op, result, params) = match (receiver.ty, name, property) {
-            (Ty::TEXT, "isEmpty", true) => (IsEmpty, Ty::BOOL, vec![]),
-            (Ty::TEXT, "scalarCount", true) => (ScalarCount, Ty::I32, vec![]),
-            (Ty::TEXT, "utf8Count", true) => (Utf8Count, Ty::I32, vec![]),
-            (Ty::TEXT, "startsWith", false) => (StartsWith, Ty::BOOL, vec![Ty::TEXT]),
-            (Ty::TEXT, "endsWith", false) => (EndsWith, Ty::BOOL, vec![Ty::TEXT]),
-            (Ty::TEXT, "contains", false) => (Contains, Ty::BOOL, vec![Ty::TEXT]),
-            (Ty::TEXT, "sliceScalars", false) => (SliceScalars, Ty::TEXT, vec![Ty::I32, Ty::I32]),
-            _ => {
-                return Err(span.error(format!(
-                    "'{}' has no such {} '{name}'",
-                    self.module.describe(receiver.ty),
-                    if property { "property" } else { "method" }
-                )));
+        let value = if intent == Cast && self.literal_fits(arg.value, dest) {
+            self.expr(&arg.value, Some(&dest))?
+        } else {
+            // A checked conversion must see the original integer, including
+            // low bits that a floating destination cannot represent.
+            match self.expr(&arg.value, None) {
+                Err(error) if self.is_literal(arg.value) => {
+                    let source = [Ty::I64, Ty::U64]
+                        .into_iter()
+                        .find(|&ty| self.literal_fits(arg.value, ty))
+                        .ok_or(error)?;
+                    self.expr(&arg.value, Some(&source))?
+                }
+                result => result?,
             }
         };
-        arity(span, params.len(), args.len())?;
-        let args = args
-            .iter()
-            .zip(params)
-            .map(|(a, ty)| self.expected(&a.value, &ty))
-            .collect::<Result<_>>()?;
+        if !value.ty.numeric() {
+            return Err(span.error("expected a numeric argument"));
+        }
+        if (intent == Cast && dest.integer() && !value.ty.integer())
+            || (intent == Truncating && (!dest.integer() || !value.ty.floating()))
+            || (intent == Clamping && !dest.integer())
+        {
+            return Err(span.error("expected an integer argument or a checked numeric conversion"));
+        }
+        let result = if matches!(intent, Exact | Truncating) {
+            self.module.tcx.optional(dest)
+        } else {
+            dest
+        };
         Ok(self.invoke(
             span,
             result,
-            Target::Builtin(op),
-            Some(receiver),
-            args,
+            Target::Convert(intent),
+            None,
+            vec![value],
             vec![],
         ))
     }

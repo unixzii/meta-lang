@@ -1,3 +1,5 @@
+import Core
+
 // Recoverable failures are values. Neither payload requires a host error protocol.
 export enum Result<T, E> {
     case ok(T)

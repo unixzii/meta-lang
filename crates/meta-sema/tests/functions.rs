@@ -88,7 +88,10 @@ fn rejects_duplicate_or_ambiguous_inputs() {
         "func f(a: Bool?, b: Bool) {} func f(a: Bool, b: Bool?) {} func test() { f(true, true) }",
         "ambiguous overload",
     );
-    rejects("func f(v: Int32) {} struct f {}", "duplicate or reserved");
+    rejects(
+        "func f(v: Int32) {} data class f {}",
+        "duplicate or reserved",
+    );
 }
 
 #[test]

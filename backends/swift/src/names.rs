@@ -2,7 +2,7 @@ use super::*;
 
 pub fn validate_name(name: &Ident, meta: &Metadata, site: Site, arity: usize) -> Result<()> {
     if matches!(site, Site::Type | Site::Function)
-        && !meta.external
+        && !meta.host
         && matches!(
             name.text.as_str(),
             "Swift" | "Double" | "Void" | "Int" | "Optional" | "Any" | "Self"

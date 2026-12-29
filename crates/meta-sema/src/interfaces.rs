@@ -14,27 +14,85 @@ pub fn validate_graph(module: &Module) -> Result<()> {
     Ok(())
 }
 
+/// Intrinsic interfaces impose obligations on each concrete conformer,
+/// including those reached through ordinary user refinements. An interface
+/// declaration itself merely forwards the obligation to its conformers.
+fn validate_restricted(module: &Module, ty: &Nominal, views: &[Ty]) -> Result<()> {
+    if ty.kind == Kind::Interface {
+        return Ok(());
+    }
+    let span = ty.name.span;
+    for &view in views {
+        match module.intrinsic(view) {
+            Some(Intrinsic::MapKey)
+                if !ty.ty.numeric() && !matches!(ty.ty, Ty::TEXT | Ty::BOOL) =>
+            {
+                return Err(
+                    span.error("only supported scalar representations can conform to MapKey")
+                );
+            }
+            Some(Intrinsic::Traversable) => {
+                let element = module.args(view)[0];
+                let supplied = match ty.meta.intrinsic {
+                    Some(
+                        Intrinsic::List
+                        | Intrinsic::MutableList
+                        | Intrinsic::Set
+                        | Intrinsic::MutableSet,
+                    ) => ty.type_params[0] == element,
+                    Some(Intrinsic::Map | Intrinsic::MutableMap) => ty.fields.iter().any(|field| {
+                        field.meta.intrinsic == Some(Intrinsic::MapEntries)
+                            && module.args(field.ty).first() == Some(&element)
+                    }),
+                    Some(Intrinsic::Text) => {
+                        module.intrinsic(element) == Some(Intrinsic::UnicodeScalar)
+                    }
+                    _ => views.iter().any(|&p| {
+                        module.intrinsic(p) == Some(Intrinsic::Iterable)
+                            && module.args(p)[0] == element
+                    }),
+                };
+                if !supplied {
+                    return Err(span.error(format!(
+                        "missing traversal implementation for '{}'; conform to Iterable<{}>",
+                        module.describe(view),
+                        module.describe(element)
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 pub fn validate(module: &Module) -> Result<()> {
     for ty in module.types.values().filter(|t| !t.interfaces.is_empty()) {
         let mut associated = BTreeSet::new();
-        let mut seen = BTreeMap::new();
+        let mut seen = BTreeSet::new();
         let mut members = BTreeSet::new();
         let mut signatures = BTreeSet::new();
+        let mut canonical_params = BTreeMap::new();
         let span = ty.name.span;
-        for interface in module.interfaces(&ty.ty) {
+        let views = module.interfaces(&ty.ty);
+        for &view in &views {
+            let name = module.name(view);
+            if !seen.insert(name) {
+                return Err(
+                    span.error(format!("conflicting specializations of interface '{name}'"))
+                );
+            }
+        }
+        validate_restricted(module, ty, &views)?;
+        for interface in views {
             if ty.meta.exported {
                 public_type(module, &interface, &ty.name)?;
             }
             let TyKind::Named(name, _) = module.kind(interface) else {
                 unreachable!()
             };
-            if seen.insert(name, interface).is_some() {
-                return Err(
-                    span.error(format!("conflicting specializations of interface '{name}'"))
-                );
-            }
             let parent = &module.types[name];
-            let subst = module.member_subst(interface, ty.ty);
+            let subst = module.member_subst(interface, module.self_type(ty));
             for (key, requirement) in &parent.associated {
                 if ty.kind == Kind::Interface {
                     if ty.associated.contains_key(key) || !associated.insert(key) {
@@ -49,7 +107,7 @@ pub fn validate(module: &Module) -> Result<()> {
                         "missing associated type '{key}' required by '{name}'"
                     )));
                 };
-                if let Some(bound) = requirement.bound {
+                for &bound in &requirement.bounds {
                     let expected = module.tcx.substitute(bound, &subst);
                     if !crate::satisfies(module, actual.ty, expected) {
                         return Err(actual.name.span.error(format!(
@@ -71,9 +129,19 @@ pub fn validate(module: &Module) -> Result<()> {
                     }
                 } else {
                     let Some(actual) = ty.field(n) else {
+                        if !field.mutable
+                            && ty.methods.get(n).is_some_and(|getter| {
+                                getter.meta.getter
+                                    && getter.meta.access == Access::Public
+                                    && getter.result == module.tcx.substitute(field.ty, &subst)
+                            })
+                        {
+                            continue;
+                        }
                         return Err(span.error(format!("missing field '{n}' required by '{name}'")));
                     };
                     if actual.meta.access != Access::Public
+                        || actual.meta.is_static
                         || (field.mutable && !actual.mutable)
                         || module.tcx.substitute(field.ty, &subst) != actual.ty
                     {
@@ -87,10 +155,23 @@ pub fn validate(module: &Module) -> Result<()> {
             for method in parent.methods.values() {
                 let n = &method.id.name;
                 if ty.kind == Kind::Interface {
+                    // Generic requirements are equivalent under a positional
+                    // renaming of their local type parameters.
+                    let canonical = canonical_params
+                        .entry(method.type_params.len())
+                        .or_insert(&method.type_params);
+                    let mut signature = subst.clone();
+                    signature.extend(
+                        method
+                            .type_params
+                            .iter()
+                            .copied()
+                            .zip(canonical.iter().copied()),
+                    );
                     let params = method
                         .params
                         .iter()
-                        .map(|p| (p.inout, module.tcx.substitute(p.ty, &subst)))
+                        .map(|p| module.tcx.substitute(p.ty, &signature))
                         .collect::<Vec<_>>();
                     if ty.field(n).is_some()
                         || members.contains(n)
@@ -117,21 +198,19 @@ pub fn validate(module: &Module) -> Result<()> {
                             .zip(actual.type_params.iter().copied()),
                     );
                     if actual.meta.access != Access::Public
-                        || (actual.mutating && !method.mutating)
-                        || !method.generics.iter().zip(&actual.generics).all(|(a, b)| {
-                            method
-                                .bounds
-                                .get(a)
-                                .map(|t| module.tcx.substitute(*t, &subst))
-                                == actual.bounds.get(b).copied()
-                        })
+                        || actual.meta.getter != method.meta.getter
                         || method
                             .type_params
                             .iter()
                             .zip(&actual.type_params)
                             .any(|(&a, &b)| {
-                                module.tcx.requires(a, Capability::MapKey)
-                                    != module.tcx.requires(b, Capability::MapKey)
+                                let expected: BTreeSet<_> = module
+                                    .bounds(a)
+                                    .iter()
+                                    .map(|&ty| module.tcx.substitute(ty, &subst))
+                                    .collect();
+                                let supplied: BTreeSet<_> = module.bounds(b).into_iter().collect();
+                                expected != supplied
                             })
                         || actual.inline
                         || actual.overrides

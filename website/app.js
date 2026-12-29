@@ -8,7 +8,7 @@ const BLOCKS = [
   {
     id: "cart",
     num: "01",
-    metaTag: "01 STRUCT",
+    metaTag: "01 DATA CLASS",
     metaDesc: "Immutable value type with Int32 cent fields",
     jsTag: "JS CLASS",
     jsDesc: "Frozen ES class with Int32 boundary checks",
@@ -51,7 +51,7 @@ const BLOCKS = [
 // `group: null` (closing braces / structural wrappers) highlights the whole block cleanly
 // so every line-level highlight is strictly contiguous with zero split-sandwich gaps.
 const META_LINES = [
-  { text: "export struct Cart {", block: "cart", group: "cart-head" },
+  { text: "export data class Cart {", block: "cart", group: "cart-head" },
   { text: "    let subtotalCents: Int32", block: "cart", group: "cart-sub" },
   { text: "    let shippingCents: Int32", block: "cart", group: "cart-ship" },
   { text: "}", block: "cart", group: null },
@@ -105,7 +105,7 @@ const JS_LINES = [
   { text: '  if (__m.tag === "none") { return 0; }', block: "discount", group: "disc-none" },
   { text: '  if (__m.tag === "percentOff") {', block: "discount", group: "disc-pct" },
   { text: "    const rate = __m.value;", block: "discount", group: "disc-pct" },
-  { text: "    return __metaDiv(Math.imul(subtotal, rate), 100);", block: "discount", group: "disc-pct" },
+  { text: "    return ((__metaDiv(Math.imul(subtotal, rate), 100)) | 0);", block: "discount", group: "disc-pct" },
   { text: "  }", block: "discount", group: "disc-pct" },
   { text: '  if (__m.tag === "fixedOff") {', block: "discount", group: "disc-fix" },
   { text: "    const amount = __m.value;", block: "discount", group: "disc-fix" },
@@ -163,7 +163,7 @@ const SWIFT_LINES = [
    ---------------------------------------------------------------------------- */
 
 const KEYWORDS = {
-  meta: new Set(["export", "struct", "enum", "case", "func", "let", "var", "switch", "return", "if"]),
+  meta: new Set(["export", "data", "class", "enum", "case", "func", "let", "var", "switch", "return", "if"]),
   js: new Set(["export", "class", "constructor", "this", "const", "let", "function", "if", "return", "new", "instanceof"]),
   swift: new Set(["public", "struct", "enum", "case", "func", "init", "let", "var", "self", "switch", "return", "if"]),
 };
