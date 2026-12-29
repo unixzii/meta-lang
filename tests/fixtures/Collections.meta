@@ -19,11 +19,52 @@ export func listProbe() -> Int32 {
     return values.size * 10 + before.size
 }
 
+// Forward references propagate the key requirement through both wrappers.
+export func lookup<ID, V>(index: IndexStore<ID, V>, key: ID) -> V? {
+    return index.cache.storage[key]
+}
+
+export struct IndexStore<ID, V> {
+    let cache: Cache<ID, V>
+}
+
+export struct Cache<K, V> {
+    let storage: Map<K, V>
+}
+
+@requires(T, mapKey)
+export func distinctCount<T>(values: List<T>) -> Int32 {
+    var seen = mapOf<T, Bool>()
+    for value in values { seen[value] = true }
+    return seen.size
+}
+
+export interface Keyed {
+    type Key
+    func find<V>(items: Map<Key, V>) -> V?
+}
+
+export struct Search<K>: Keyed {
+    type Key = K
+    let key: K
+
+    func find<V>(items: Map<K, V>) -> V? {
+        return items[this.key]
+    }
+}
+
+export func findValue<S: Keyed, V>(source: S, items: Map<S.Key, V>) -> V? {
+    return source.find(items)
+}
+
 export func mapProbe() -> Int32 {
     var values = mapOf<String, Int32>()
     values["a"] = 1
     values["b"] = 2
     values.put("c", 3)
+    let index = IndexStore(Cache(values))
+    if (lookup(index, "b") ?? 0) != 2 { return -5 }
+    if (findValue(Search("c"), values) ?? 0) != 3 { return -6 }
     let before = values
     values.put("a", 4)
     values.remove("b")

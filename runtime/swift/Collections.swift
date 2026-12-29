@@ -42,41 +42,37 @@ public struct List<T>: Collection {
     public mutating func clear() { items.removeAll() }
 }
 
-public struct Map<K, V>: Collection {
+public struct Map<K: Swift.Hashable, V>: Collection {
     public typealias Cursor = ListIterator<MapEntry<K, V>>
     public typealias Collection_T = MapEntry<K, V>
     public typealias Iterable_T = MapEntry<K, V>
-    // Meta leaves K unconstrained. Keep the typed key for iteration.
-    private var items: [AnyHashable: MapEntry<K, V>] = [:]
-
-    private func indexKey(_ key: K) -> AnyHashable {
-        guard let hashable = key as? AnyHashable else { preconditionFailure("InvalidMapKey") }
-        return hashable
-    }
+    private var items: [K: V] = [:]
 
     public var size: Int32 { Int32(items.count) }
     public var isEmpty: Bool { items.isEmpty }
-    public var entries: List<MapEntry<K, V>> { List(Array(items.values)) }
+    public var entries: List<MapEntry<K, V>> {
+        List(items.map { MapEntry(key: $0.key, value: $0.value) })
+    }
 
-    public func containsKey(_ key: K) -> Bool { items[indexKey(key)] != nil }
+    public func containsKey(_ key: K) -> Bool { items.index(forKey: key) != nil }
 
     public func get(_ key: K) -> V? {
-        guard let entry = items[indexKey(key)] else { return nil }
-        return __metaLift(entry.value)
+        guard let value = items[key] else { return nil }
+        return __metaLift(value)
     }
 
     public func iterator() -> Cursor { entries.iterator() }
 
     public mutating func set(_ key: K, _ value: V) {
-        items[indexKey(key)] = MapEntry(key: key, value: value)
+        items.updateValue(value, forKey: key)
     }
 
     public mutating func put(_ key: K, _ value: V) { set(key, value) }
 
-    public mutating func remove(_ key: K) { items.removeValue(forKey: indexKey(key)) }
+    public mutating func remove(_ key: K) { items.removeValue(forKey: key) }
 
     public mutating func clear() { items.removeAll() }
 }
 
 public func listOf<T>(_ values: T...) -> List<T> { List(values) }
-public func mapOf<K, V>() -> Map<K, V> { Map() }
+public func mapOf<K: Swift.Hashable, V>() -> Map<K, V> { Map() }

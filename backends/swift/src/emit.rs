@@ -10,6 +10,32 @@ struct PatternPlan {
 }
 
 impl<'a> Generator<'a> {
+    fn type_parameter(&mut self, name: &str, param: Ty, bound: Option<Ty>) -> String {
+        let mut result = name.to_owned();
+        if let Some(bound) = bound {
+            result.push_str(&format!(": {}", self.ty(&bound)));
+        }
+        if self.module.tcx.requires(param, Capability::MapKey) {
+            result.push_str(if bound.is_some() {
+                " & Swift.Hashable"
+            } else {
+                ": Swift.Hashable"
+            });
+        }
+        result
+    }
+
+    fn nominal_parameters(&mut self, data: &Nominal) -> String {
+        generic_list(
+            &data
+                .generics
+                .iter()
+                .zip(&data.type_params)
+                .map(|(name, &param)| self.type_parameter(&ident(name), param, None))
+                .collect::<Vec<_>>(),
+        )
+    }
+
     pub fn emit(&mut self) -> String {
         let mut w = Writer::new(4);
         // An associated type may have the same name as a top-level type.
@@ -20,10 +46,10 @@ impl<'a> Generator<'a> {
                 if let Some(global) = self.module.types.get(member)
                     && globals.insert(member)
                 {
-                    let params = if global.kind == Kind::Interface {
-                        String::new()
+                    let (params, args) = if global.kind == Kind::Interface {
+                        (String::new(), String::new())
                     } else {
-                        generics(&global.generics)
+                        (self.nominal_parameters(global), generics(&global.generics))
                     };
                     let access = if global.meta.external || global.meta.exported {
                         "public "
@@ -31,7 +57,7 @@ impl<'a> Generator<'a> {
                         ""
                     };
                     w.line(format!(
-                        "{access}typealias __metaGlobal_{member}{params} = {}{params}",
+                        "{access}typealias __metaGlobal_{member}{params} = {}{args}",
                         self.type_name(member)
                     ));
                 }
@@ -83,15 +109,13 @@ impl<'a> Generator<'a> {
                         "{prefix}protocol {name}{}{parents}{constraints}",
                         generic_list(&primary)
                     ));
-                    for ty in &primary {
+                    for (name, &param) in primary.iter().zip(&data.type_params) {
+                        let ty = self.type_parameter(name, param, None);
                         w.line_fmt(format_args!("associatedtype {ty}"));
                     }
                     for (key, item) in &data.associated {
-                        let bound = item
-                            .bound
-                            .map(|t| format!(": {}", self.ty(&t)))
-                            .unwrap_or_default();
-                        w.line_fmt(format_args!("associatedtype {}{bound}", ident(key)));
+                        let ty = self.type_parameter(&ident(key), item.ty, item.bound);
+                        w.line_fmt(format_args!("associatedtype {ty}"));
                     }
                     for field in &data.fields {
                         let accessors = if field.mutable { "get set" } else { "get" };
@@ -108,7 +132,7 @@ impl<'a> Generator<'a> {
                 Kind::Enum => {
                     w.open_fmt(format_args!(
                         "{prefix}enum {name}{}",
-                        generics(&data.generics)
+                        self.nominal_parameters(data)
                     ));
                     for case in &data.cases {
                         let name = ident(&case.name.text);
@@ -149,7 +173,7 @@ impl<'a> Generator<'a> {
                     };
                     w.open_fmt(format_args!(
                         "{prefix}{keyword} {name}{}{inheritance}",
-                        generics(&data.generics)
+                        self.nominal_parameters(data)
                     ));
                     for (key, item) in &data.associated {
                         w.line_fmt(format_args!(
@@ -422,10 +446,12 @@ impl<'a> Generator<'a> {
             generic_list(
                 &f.generics
                     .iter()
-                    .map(|n| match f.bounds.get(n) {
-                        Some(bound) => format!("{}: {}", ident(n), self.ty(bound)),
-                        None => ident(n),
-                    })
+                    .zip(&f.type_params)
+                    .map(|(n, &param)| self.type_parameter(
+                        &ident(n),
+                        param,
+                        f.bounds.get(n).copied()
+                    ))
                     .collect::<Vec<_>>()
             ),
             params

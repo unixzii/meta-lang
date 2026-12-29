@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use crate::capabilities::Requirements;
 use meta_ir::*;
 use meta_syntax::{Result, ast};
 
@@ -58,13 +59,15 @@ pub fn generic_params(
 
 #[derive(Clone, Copy, Default)]
 pub struct Scope<'a> {
+    pub requirements: Option<&'a Requirements>,
     pub owner: Option<&'a Nominal>,
     pub params: &'a [Ty],
 }
 
 impl<'a> Scope<'a> {
-    pub fn nominal(owner: &'a Nominal) -> Self {
+    pub fn nominal(owner: &'a Nominal, requirements: &'a Requirements) -> Self {
         Self {
+            requirements: Some(requirements),
             owner: Some(owner),
             params: &[],
         }
@@ -145,6 +148,16 @@ fn resolve_type(
             "'{name}' expects {arity} type argument(s), found {}",
             args.len()
         )));
+    }
+    if !args.is_empty() {
+        let params = &module.types[name].type_params;
+        for ((&param, &actual), arg) in params.iter().zip(&args).zip(&syntax.args) {
+            if let Some(requirements) = scope.requirements {
+                requirements.record(param, actual, arg.name.span);
+            } else {
+                crate::capabilities::check(module, param, actual, arg.name.span)?;
+            }
+        }
     }
     let mut ty = match name {
         "Unit" => Ty::UNIT,

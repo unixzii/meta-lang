@@ -145,6 +145,7 @@ impl<'a> Checker<'a> {
             }
         }
         let generics = types::Scope {
+            requirements: None,
             owner,
             params: function.map_or(&[], |f| f.type_params.as_slice()),
         };

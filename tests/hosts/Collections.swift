@@ -47,6 +47,7 @@ map.clear()
 checkEntries(iterator, ["a": 5, "b": 4, "c": 3])
 precondition(map.isEmpty)
 
+precondition(distinctCount(listOf(true, false, true)) == 2)
 precondition(nested())
 precondition(listProbe() == 32)
 precondition(mapProbe() == 9)

@@ -219,6 +219,14 @@ impl Parser<'_> {
                     self.pos += 1;
                     let name = self.ident()?;
                     self.expect(K::LParen)?;
+                    if &self.symbols[name.symbol] == "requires" {
+                        let parameter = self.ident()?;
+                        self.expect(K::Comma)?;
+                        let capability = self.ident()?;
+                        self.expect(K::RParen)?;
+                        result.requirements.push((parameter, capability));
+                        continue;
+                    }
                     self.expect(K::String)?;
                     let value = self.spelling();
                     let mut options = Vec::new();

@@ -13,7 +13,7 @@ export class List<T> implements Collection<T> {
   clear(): void;
 }
 
-export class Map<K, V> implements Collection<MapEntry<K, V>> {
+export class Map<K extends string | number | boolean, V> implements Collection<MapEntry<K, V>> {
   private constructor();
   readonly [__meta_Cursor]: ListIterator<MapEntry<K, V>>;
   readonly size: number;
@@ -29,4 +29,4 @@ export class Map<K, V> implements Collection<MapEntry<K, V>> {
 }
 
 export function listOf<T>(...values: T[]): List<T>;
-export function mapOf<K, V>(): Map<K, V>;
+export function mapOf<K extends string | number | boolean, V>(): Map<K, V>;

@@ -51,6 +51,7 @@ export struct MapEntry<K, V> {
 }
 
 @native("Map")
+@requires(K, mapKey)
 external struct Map<K, V>: Collection<MapEntry<K, V>> {
     type Cursor = ListIterator<MapEntry<K, V>>
     let size: Int32

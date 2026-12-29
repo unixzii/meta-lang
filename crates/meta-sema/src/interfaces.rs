@@ -125,6 +125,14 @@ pub fn validate(module: &Module) -> Result<()> {
                                 .map(|t| module.tcx.substitute(*t, &subst))
                                 == actual.bounds.get(b).copied()
                         })
+                        || method
+                            .type_params
+                            .iter()
+                            .zip(&actual.type_params)
+                            .any(|(&a, &b)| {
+                                module.tcx.requires(a, Capability::MapKey)
+                                    != module.tcx.requires(b, Capability::MapKey)
+                            })
                         || actual.inline
                         || actual.overrides
                         || actual.is_async != method.is_async

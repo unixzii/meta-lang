@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { doubled, firstOr, lookupOr, listProbe, mapProbe, nested, listOf, mapOf } from "./Collections.mjs";
+import { distinctCount, doubled, firstOr, lookupOr, listProbe, mapProbe, nested, listOf, mapOf } from "./Collections.mjs";
 
 const list = listOf(1);
 list.add(2);
@@ -56,6 +56,7 @@ map.clear();
 checkEntries(iterator, { a: 5, b: 4, c: 3 });
 assert.equal(map.isEmpty, true);
 
+assert.equal(distinctCount(listOf(true, false, true)), 2);
 assert.equal(nested(), true);
 assert.equal(listProbe(), 32);
 assert.equal(mapProbe(), 9);

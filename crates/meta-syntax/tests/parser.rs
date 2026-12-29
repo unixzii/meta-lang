@@ -202,6 +202,27 @@ fn await_binds_to_the_call_before_arithmetic() {
 }
 
 #[test]
+fn requires_takes_a_parameter_and_capability() {
+    let module = parse(
+        0,
+        r#"@native("Table") @requires(K, mapKey) external struct Table<K, V>"#,
+        "js",
+    )
+    .unwrap();
+    let modifiers = &module.items[0].modifiers;
+    let [(param, capability)] = modifiers.requirements.as_slice() else {
+        panic!()
+    };
+    assert_eq!(param.symbol, module.items[0].generics[0].name.symbol);
+    assert_eq!(&module.symbols[capability.symbol], "mapKey");
+    assert_eq!(modifiers.attributes.len(), 1);
+    for args in ["K", "K, \"mapKey\"", "\"K\", mapKey", "K, mapKey, V"] {
+        let source = format!("@requires({args}) struct Table<K, V> {{}}");
+        assert!(parse(0, &source, "js").is_err(), "{source}");
+    }
+}
+
+#[test]
 fn associated_types_mutation_and_argument_markers_have_distinct_syntax() {
     let source = "interface P { type E type C: Read<E> mutating func take(x: inout E) }
         struct S: P { type E = Int32 type C = Cursor func f<T>(x: T) {} }

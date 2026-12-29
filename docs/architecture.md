@@ -88,6 +88,23 @@ inherited from a parent. Concrete arguments resolve their associated
 types through the aliases registered on the implementing type. A bound
 like `C: Iterable<T>` can also infer `T` from the conformance of `C`.
 
+Representation capabilities are separate from interface bounds.
+`@requires(K, mapKey)` constrains a type parameter or an interface's own
+associated type. While resolving signatures, the checker records an edge
+from each formal parameter to the type supplied for it. A conformance
+also links each associated requirement to its implementing alias.
+[Capability inference](../crates/meta-sema/src/capabilities.rs) follows
+these edges until no new requirements arise. Parameter identities keep
+unrelated declarations and overloads separate. The checker retains the
+inference path for diagnostics.
+
+A projection such as `S.Key` uses the requirement declared or inferred
+on the interface's `Key`. Using that projection in another declaration
+cannot strengthen the original interface. Function bodies check local
+annotations, inferred calls and explicit specializations against the
+completed signatures. A body that needs an additional capability must
+declare it on the parameter's owner.
+
 Functions, methods, initializers and operators share a conversion ranking
 pass. It filters by arity, labels and visibility, infers substitutions and
 compares applicable signatures one argument at a time. Overload selection
@@ -216,8 +233,9 @@ An explicit `import Prelude` still works.
 `Iterable<T>`, `Collection<T>`, the concrete list iterator and the API of
 `List<T>` and `Map<K, V>`. Both backends use native arrays and maps with
 copy-on-write storage. Map iteration order is unspecified and key equality
-follows the host. Swift stores typed entries in a dictionary keyed by
-`AnyHashable` because Meta does not constrain `K`. Both backends materialize
+follows the host. Swift emits `Swift.Hashable` constraints for `mapKey`
+and stores entries in `[K: V]`. TypeScript uses `string | number | boolean`.
+JavaScript keeps its native map. Both backends materialize
 a list for `entries` and map iteration. An iterator retains the sequence at
 creation, and a copied iterator advances independently.
 [Geometry.meta](../stdlib/Geometry.meta) demonstrates target-specific type

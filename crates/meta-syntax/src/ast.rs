@@ -70,6 +70,7 @@ pub struct Tree {
 #[derive(Debug, Clone, Default)]
 pub struct Modifiers {
     pub attributes: Vec<Attribute>,
+    pub requirements: Vec<(Ident, Ident)>,
     pub export: bool,
     pub external: bool,
     pub inline: bool,

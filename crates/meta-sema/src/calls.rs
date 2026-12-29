@@ -696,6 +696,7 @@ impl Checker<'_> {
             subst.extend(generics.iter().cloned().zip(types));
         }
         if generics.iter().all(|n| subst.contains_key(n)) {
+            crate::capabilities::check_arguments(self.module, generics, &subst, span)?;
             let values = params
                 .iter()
                 .zip(args)
@@ -773,6 +774,7 @@ impl Checker<'_> {
                 )));
             }
         }
+        crate::capabilities::check_arguments(self.module, generics, &subst, span)?;
         let values = params
             .iter()
             .zip(args)

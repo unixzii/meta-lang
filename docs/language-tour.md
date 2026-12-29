@@ -490,13 +490,39 @@ Iteration order is unspecified. Each backend uses its native key equality.
 For example, Swift treats `"é"` and `"e\u{301}"` as the same key, while
 JavaScript treats them as distinct keys.
 If the value type is optional, `containsKey` distinguishes a stored
-`null` from a missing entry. Swift needs hashable keys, and JavaScript
-compares objects by reference.
+`null` from a missing entry.
 
 `private` limits access to the class. The factory creates the map and
 passes it to `init`. Initialize fields in declaration order using defaults,
 parameters or value construction. Do other work such as calling
 `mapOf` before constructing the object.
+
+### Choose a map key
+
+A map key can be a `String`, `Bool`, `Int32`, `UInt8`, `Float32` or
+`Float64`. That's why the board converts a `Cell` to an integer.
+The compiler calls this ability `mapKey`. It follows `K` automatically
+through declarations such as a field of type `Map<K, V>` or the return
+type of `mapOf<K, V>()`.
+
+To count distinct steps, use each step as a key. Here the map only
+appears inside the function body, so declare the requirement explicitly.
+
+```meta
+@requires(T, mapKey)
+export func distinctCount<T>(steps: List<T>) -> Int32 {
+    var seen = mapOf<T, Bool>()
+    for step in steps { seen[step] = true }
+    return seen.size
+}
+```
+
+```js
+console.log(trail.distinctCount(trail.listOf("R", "R", "D"))); // 2
+```
+
+Try removing `@requires(T, mapKey)` and running `--check`. The compiler
+points to the call to `mapOf`. Restore the attribute before continuing.
 
 ### Share a board
 

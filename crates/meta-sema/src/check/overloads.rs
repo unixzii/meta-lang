@@ -217,7 +217,10 @@ impl Checker<'_> {
                     subst = inferred;
                 }
             }
-            if self.check_bounds(method, &subst, span).is_err() {
+            if self.check_bounds(method, &subst, span).is_err()
+                || crate::capabilities::check_arguments(self.module, generics, &subst, span)
+                    .is_err()
+            {
                 continue;
             }
             candidates.push(Candidate {

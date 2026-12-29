@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::capabilities::{self, Requirements};
 use crate::types::*;
 use meta_ir::*;
 use meta_syntax::{
@@ -222,13 +223,18 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
             }
         }
     }
-    collect_member_types(&mut module, items)?;
+    let requirements = Requirements::default();
+    collect_member_types(&mut module, items, &requirements)?;
     for item in items {
         let name = &module.symbols[item.name.symbol];
+        if !matches!(item.kind, ItemKind::Function(_)) {
+            capabilities::declare(&module, item, &module.types[name].type_params)?;
+        }
         match &item.kind {
             ItemKind::Function(decl) => {
                 let f = signature(
                     &module,
+                    &requirements,
                     item,
                     decl,
                     None,
@@ -251,6 +257,12 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         Some(&owner.meta),
                         None,
                     )?;
+                    if !field.modifiers.requirements.is_empty() {
+                        return Err(field
+                            .name
+                            .span
+                            .error("@requires cannot be applied to a field"));
+                    }
                     if field.modifiers.mutating
                         || field.modifiers.is_async
                         || field.modifiers.inline
@@ -279,7 +291,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                             .span
                             .error("@jsName requires a function, method or initializer"));
                     }
-                    let ty = value_type(&module, Scope::nominal(owner), &field.ty)?;
+                    let ty = value_type(&module, Scope::nominal(owner, &requirements), &field.ty)?;
                     fields.push(Field {
                         name: field.name.spelling(&module.symbols),
                         meta,
@@ -294,7 +306,15 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                     if members.contains(&method.name.symbol) {
                         return Err(method.name.span.error("duplicate member"));
                     }
-                    let f = signature(&module, method, decl, Some(owner), index, target)?;
+                    let f = signature(
+                        &module,
+                        &requirements,
+                        method,
+                        decl,
+                        Some(owner),
+                        index,
+                        target,
+                    )?;
                     check_overload(&module, &methods, &f)?;
                     methods.insert(f);
                 }
@@ -321,7 +341,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
                         }
                         case.fields.push(Payload {
                             label: label.map(|l| module.symbols[l.symbol].to_owned()),
-                            ty: value_type(&module, Scope::nominal(owner), ty)?,
+                            ty: value_type(&module, Scope::nominal(owner, &requirements), ty)?,
                         });
                     }
                     let mut keys = BTreeSet::new();
@@ -340,6 +360,7 @@ pub fn collect(items: &[ast::Declaration], symbols: Interner, target: &str) -> R
             }
         }
     }
+    requirements.solve(&module)?;
     Ok(module)
 }
 
@@ -366,7 +387,11 @@ fn resolve_dependencies<T: Copy>(
     Ok(())
 }
 
-fn collect_bases(module: &mut Module, items: &[ast::Declaration]) -> Result<()> {
+fn collect_bases(
+    module: &mut Module,
+    items: &[ast::Declaration],
+    requirements: &Requirements,
+) -> Result<()> {
     for item in items {
         let name = &module.symbols[item.name.symbol];
         if let ItemKind::Nominal(decl) = &item.kind {
@@ -374,7 +399,7 @@ fn collect_bases(module: &mut Module, items: &[ast::Declaration]) -> Result<()> 
             let mut base = None;
             let mut interfaces = Vec::new();
             for syntax in &decl.bases {
-                let ty = constraint(module, Scope::nominal(owner), syntax)?;
+                let ty = constraint(module, Scope::nominal(owner, requirements), syntax)?;
                 let span = syntax.name.span;
                 let TyKind::Named(n, args) = module.kind(ty) else {
                     return Err(span.error("expected a class or interface"));
@@ -412,7 +437,11 @@ fn collect_bases(module: &mut Module, items: &[ast::Declaration]) -> Result<()> 
 /// Names of associated requirements are available before their bounds. Concrete
 /// aliases are published only after their entire right hand side resolves, so
 /// forward references cannot produce self-referential substitutions.
-fn collect_member_types(module: &mut Module, items: &[ast::Declaration]) -> Result<()> {
+fn collect_member_types(
+    module: &mut Module,
+    items: &[ast::Declaration],
+    requirements: &Requirements,
+) -> Result<()> {
     let mut aliases = Vec::new();
     let mut constraints = Vec::new();
     for item in items {
@@ -471,7 +500,7 @@ fn collect_member_types(module: &mut Module, items: &[ast::Declaration]) -> Resu
         }) {
             return Err(name.span.error("cyclic associated type definition"));
         }
-        let ty = value_type(module, Scope::nominal(owner), syntax)?;
+        let ty = value_type(module, Scope::nominal(owner, requirements), syntax)?;
         module
             .tcx
             .define_alias(DefId(symbol), &owner.type_params, item.name.symbol, ty);
@@ -489,10 +518,10 @@ fn collect_member_types(module: &mut Module, items: &[ast::Declaration]) -> Resu
 
     // Conformance arguments may refer to the implementing type's aliases.
     // Bounds can in turn reference inherited requirements.
-    collect_bases(module, items)?;
+    collect_bases(module, items, requirements)?;
     resolve_dependencies(constraints, |(symbol, member, syntax)| {
         let owner = &module.types[&module.symbols[symbol]];
-        let ty = constraint(module, Scope::nominal(owner), syntax)?;
+        let ty = constraint(module, Scope::nominal(owner, requirements), syntax)?;
         if !matches!(module.kind(ty), TyKind::Named(n, _) if module.types[n].kind == Kind::Interface)
         {
             return Err(syntax
@@ -539,6 +568,7 @@ fn check_overload(module: &Module, functions: &Functions, f: &Function) -> Resul
 
 fn signature(
     module: &Module,
+    requirements: &Requirements,
     item: &ast::Item,
     decl: &ast::Function,
     owner: Option<&Nominal>,
@@ -629,7 +659,9 @@ fn signature(
                 .param(DefId(item.name.symbol), index, p.name.symbol),
         })
         .collect();
+    capabilities::declare(module, item, &own_params)?;
     let scope = Scope {
+        requirements: Some(requirements),
         owner,
         params: &own_params,
     };

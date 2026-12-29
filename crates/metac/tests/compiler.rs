@@ -145,6 +145,155 @@ fn javascript_expands_indexed_mutations_into_local_reads_and_writes() {
 }
 
 #[test]
+fn map_keys_are_checked_at_every_specialization() {
+    for key in [
+        "Point",
+        "Box",
+        "State",
+        "String?",
+        "List<Int32>",
+        "() -> Int32",
+        "Unit",
+    ] {
+        let source = format!(
+            "import Collections
+            struct Point {{ let x: Int32 }}
+            class Box {{}}
+            enum State {{ case empty }}
+            func test() {{ let map = mapOf<{key}, Bool>() }}"
+        );
+        reject_on_both(&source, "mapOf.K -> Map.K");
+    }
+    for source in [
+        "struct S { let items: List<Map<Point, Int32>> }",
+        "func f(value: Map<Point, Int32>) {}",
+        "func f() { let value: Map<Point, Int32> = mapOf() }",
+        "func f() { let x = mapOf<String, Map<Point, Bool>>() }",
+        "@requires(K, mapKey) struct Key<K> { let k: K } func f() { let x = Key(Point(1)) }",
+        "@requires(K, mapKey) enum E<K> { case some(K) } func f() { let x = E.some(Point(1)) }",
+        "@requires(K, mapKey) func use<K>(k: K) {} func f() { use(Point(1)) }",
+        "struct S { @requires(K, mapKey) func use<K>(k: K) {} } func f() { S().use(Point(1)) }",
+        "interface Store { type Key func load() -> Map<Key, Int32> } struct S: Store { type Key = Point }",
+    ] {
+        reject_on_both(
+            &format!("import Collections\nstruct Point {{ let x: Int32 }}\n{source}"),
+            "cannot be used as a map key",
+        );
+    }
+}
+
+#[test]
+fn map_key_requirements_follow_declarations_but_do_not_escape_bodies() {
+    reject_on_both(
+        "import Collections
+         func use(x: Repository<List<Int32>>) {}
+         struct Repository<ID> { let cache: Cache<ID> }
+         struct Cache<K> { let values: Map<K, String> }",
+        "Repository.ID -> Cache.K -> Map.K",
+    );
+    for body in [
+        "let x = mapOf<T, Int32>()",
+        "let x: Map<T, Int32> = mapOf()",
+        "let x = store(key)",
+    ] {
+        reject_on_both(
+            &format!(
+                "import Collections
+            @requires(K, mapKey) func store<K>(key: K) -> K {{ return key }}
+            func use<T>(key: T) {{ {body} }}"
+            ),
+            "@requires(T, mapKey)",
+        );
+    }
+    reject_on_both(
+        "import Collections
+         interface Source { type Key }
+         func use<S: Source>(values: Map<S.Key, Bool>) {}",
+        "@requires(Key, mapKey) to interface 'Source'",
+    );
+}
+
+#[test]
+fn map_key_constraints_are_independent_of_native_bindings_and_overloads() {
+    let p = Project::new(
+        "struct Map<K, V> { let key: K let value: V }
+         struct Point { let x: Int32 }
+         @requires(T, mapKey) func choose<T>(item: T) -> Int32 { return 1 }
+         func choose<T>(item: Map<T, Int32>) -> Int32 { return item.value }
+         export func run() -> Int32 { return choose(Map(Point(1), 2)) }",
+    );
+    for target in ["swift", "js"] {
+        p.compile(target).unwrap();
+    }
+    reject_on_both(
+        r#"@native("Storage") @requires(ID, mapKey) external struct Table<V, ID>
+           struct Entry { let id: Int32 }
+           func use(t: Table<String, Entry>) {}"#,
+        "Table.ID",
+    );
+}
+
+#[test]
+fn map_key_inference_preserves_parameter_identity_and_handles_cycles() {
+    let project = Project::new(
+        "import Collections
+         interface Hashable {}
+         class Link<T> { var other: Node<T>? = null }
+         class Node<K> { var next: Link<K>? = null var table: Map<K, Bool>? = null }
+         struct Free<T> { let value: T }
+         @requires(Key, mapKey) interface Source { type Key }
+         struct KeySource<K>: Source { type Key = K let value: K }
+         func make<S: Source>(s: S) -> Map<S.Key, String> { return mapOf() }
+         func use() {
+             let free = Free(listOf(1))
+             let keys = make(KeySource(1))
+             let a = mapOf<Bool, String>()
+             let b = mapOf<UInt8, String>()
+             let c = mapOf<Float32, String>()
+             let d = mapOf<Float64, String>()
+         }",
+    );
+    let swift = project.compile("swift").unwrap();
+    for expected in [
+        "class Link<T: Swift.Hashable>",
+        "class Node<K: Swift.Hashable>",
+        "struct Free<T>",
+        "struct KeySource<K: Swift.Hashable>",
+        "associatedtype Key: Swift.Hashable",
+        "private var items: [K: V]",
+    ] {
+        assert!(swift.contains(expected), "{expected}");
+    }
+    assert!(!swift.contains("AnyHashable"));
+    project.compile("js").unwrap();
+}
+
+#[test]
+fn invalid_capability_declarations_are_diagnosed() {
+    for (source, error) in [
+        ("@requires(K, unknown) struct S<K> {}", "unknown capability"),
+        (
+            "@requires(X, mapKey) struct S<K> {}",
+            "unknown type parameter",
+        ),
+        (
+            "@requires(K, mapKey) @requires(K, mapKey) struct S<K> {}",
+            "duplicate mapKey",
+        ),
+        (
+            "struct S<K> { @requires(K, mapKey) let k: K }",
+            "cannot be applied to a field",
+        ),
+        (
+            "interface I { func f<T>(x: T) } struct S: I { @requires(T, mapKey) func f<T>(x: T) {} }",
+            "method does not satisfy",
+        ),
+    ] {
+        reject_on_both(source, error);
+    }
+}
+
+#[test]
 fn value_parameters_do_not_grant_mutable_access() {
     for body in [
         "func change(x: List<Int32>) { x.add(5) }",

@@ -47,16 +47,46 @@ impl Generator<'_> {
         }
     }
 
+    fn ts_bound(&self, param: Ty, bound: Option<String>) -> Option<String> {
+        if !self.module.tcx.requires(param, Capability::MapKey) {
+            return bound;
+        }
+        let keys = "string | number | boolean";
+        Some(match bound {
+            Some(interface) => format!("{interface} & ({keys})"),
+            None => keys.to_owned(),
+        })
+    }
+
+    fn ts_parameter(&self, name: &str, param: Ty, bound: Option<String>) -> String {
+        match self.ts_bound(param, bound) {
+            Some(bound) => format!("{name} extends {bound}"),
+            None => name.to_owned(),
+        }
+    }
+
+    fn ts_nominal_parameters(&self, data: &Nominal) -> String {
+        generic_list(
+            &data
+                .generics
+                .iter()
+                .zip(&data.type_params)
+                .map(|(name, &param)| self.ts_parameter(name, param, None))
+                .collect::<Vec<_>>(),
+        )
+    }
+
     fn ts_generics(&mut self, f: &Function, subst: &Substitution) -> String {
         generic_list(
             &f.generics
                 .iter()
-                .map(|n| match f.bounds.get(n) {
-                    Some(bound) => format!(
-                        "{n} extends {}",
-                        self.ts(&self.module.tcx.substitute(*bound, subst))
-                    ),
-                    None => n.clone(),
+                .zip(&f.type_params)
+                .map(|(n, &param)| {
+                    let bound = f
+                        .bounds
+                        .get(n)
+                        .map(|b| self.ts(&self.module.tcx.substitute(*b, subst)));
+                    self.ts_parameter(n, param, bound)
                 })
                 .collect::<Vec<_>>(),
         )
@@ -101,9 +131,13 @@ impl Generator<'_> {
             } else {
                 Some(item.ty)
             };
-            let value = ty
-                .map(|t| self.ts(&self.module.tcx.substitute(t, subst)))
-                .unwrap_or_else(|| "unknown".into());
+            let value = ty.map(|t| self.ts(&self.module.tcx.substitute(t, subst)));
+            let value = if data.kind == Kind::Interface {
+                self.ts_bound(item.ty, value)
+            } else {
+                value
+            }
+            .unwrap_or_else(|| "unknown".into());
             w.line(format!("readonly [__meta_{key}]: {value};"));
         }
         for field in data.fields.iter().filter(|f| f.meta.exported) {
@@ -157,7 +191,7 @@ impl Generator<'_> {
 
     fn enum_declaration(&mut self, data: &Nominal, w: &mut Writer) {
         let name = &data.name.text;
-        let generic = generic_list(&data.generics);
+        let generic = self.ts_nominal_parameters(data);
         let tagged = data.has_payload();
         let mut variants = Vec::new();
         w.open(format!("export const {name}:"));
@@ -224,7 +258,10 @@ impl Generator<'_> {
                 .as_ref()
                 .map(|b| format!(" extends {}", self.type_name(b)))
                 .unwrap_or_default();
-            let mut header = format!("export {kind} {name}{}{base}", generic_list(&data.generics));
+            let mut header = format!(
+                "export {kind} {name}{}{base}",
+                self.ts_nominal_parameters(data)
+            );
             let expand = interface && data.interfaces.iter().any(|&t| self.projected(t));
             if !expand && !data.interfaces.is_empty() {
                 header.push_str(if interface {
@@ -252,10 +289,9 @@ impl Generator<'_> {
                 {
                     let params = self.ts_params(init, &empty);
                     if let Some(entry) = &init.meta.js_name {
-                        let generic = generic_list(&data.generics);
-                        w.line(format!(
-                            "static {entry}{generic}({params}): {name}{generic};"
-                        ));
+                        let generic = self.ts_nominal_parameters(data);
+                        let args = generic_list(&data.generics);
+                        w.line(format!("static {entry}{generic}({params}): {name}{args};"));
                     } else {
                         constructor = true;
                         w.line(format!("{}constructor({params});", access(&init.meta)));

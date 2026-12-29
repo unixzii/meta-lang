@@ -126,11 +126,19 @@ pub enum TyKind<'a> {
     Function(Signature),
 }
 
+/// Representation requirements are independent of interface conformance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Capability {
+    MapKey,
+}
+
 #[derive(Debug, Default)]
 struct Table {
     ids: HashMap<Key, Ty>,
     keys: Vec<Key>,
     bounds: HashMap<Ty, Ty>,
+    // Inferred requirements remember their source parameter for diagnostics.
+    requirements: HashMap<(Ty, Capability), Option<Ty>>,
     aliases: HashMap<(DefId, Symbol), (TypeArgs, Ty)>,
 }
 
@@ -174,6 +182,25 @@ impl TypeContext {
             overload,
             name,
         }))
+    }
+
+    pub fn require(&self, param: Ty, capability: Capability, source: Option<Ty>) -> bool {
+        let mut table = self.0.borrow_mut();
+        if let std::collections::hash_map::Entry::Vacant(slot) =
+            table.requirements.entry((param, capability))
+        {
+            slot.insert(source);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn requires(&self, param: Ty, capability: Capability) -> bool {
+        self.0
+            .borrow()
+            .requirements
+            .contains_key(&(param, capability))
     }
 
     pub fn set_bound(&self, param: Ty, bound: Ty) {
@@ -275,6 +302,40 @@ impl TypeContext {
 }
 
 impl Module {
+    pub fn supports(&self, ty: Ty, capability: Capability) -> bool {
+        match self.kind(ty) {
+            TyKind::Param(_) => self.tcx.requires(ty, capability),
+            TyKind::Projection(base, name) => self
+                .associated(base, name)
+                .is_some_and(|(_, item)| self.tcx.requires(item.ty, capability)),
+            _ => match capability {
+                Capability::MapKey => ty.numeric() || matches!(ty, Ty::BOOL | Ty::TEXT),
+            },
+        }
+    }
+
+    pub fn requirement_path(&self, mut ty: Ty, capability: Capability) -> String {
+        let mut path = Vec::new();
+        loop {
+            path.push(match self.tcx.key(ty) {
+                Key::Param(id) => {
+                    let owner = &self.symbols[id.owner.0];
+                    let method = id
+                        .method
+                        .map(|n| format!(".{}", &self.symbols[n]))
+                        .unwrap_or_default();
+                    format!("{owner}{method}.{}", &self.symbols[id.name])
+                }
+                _ => self.describe(ty),
+            });
+            let Some(source) = self.tcx.0.borrow().requirements[&(ty, capability)] else {
+                break;
+            };
+            ty = source;
+        }
+        path.join(" -> ")
+    }
+
     pub fn kind(&self, ty: Ty) -> TyKind<'_> {
         match ty {
             Ty::UNIT => TyKind::Unit,

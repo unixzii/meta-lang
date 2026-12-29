@@ -1,5 +1,6 @@
 //! Resolve signatures before bodies, allowing forward references across files.
 mod calls;
+mod capabilities;
 mod check;
 mod declarations;
 mod interfaces;
