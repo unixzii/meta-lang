@@ -16,10 +16,13 @@ use crate::{assignable, reference, types};
 
 pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
     // Release each syntax tree as soon as its typed body is complete.
-    for item in items.into_iter().filter(|i| !i.modifiers.external) {
+    for item in items {
         let name = &module.symbols[item.name.symbol];
         match &item.kind {
             ItemKind::Function(decl) => {
+                if decl.body.is_none() {
+                    continue;
+                }
                 let sig = module.functions.declaration(name, item.name.span);
                 let id = sig.id.clone();
                 let mut ctx = Checker::new(module, &item.tree, None, Some(sig));
@@ -35,7 +38,11 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
                     continue;
                 }
                 let mut initializers = Vec::new();
-                if data.kind == Kind::Class && !data.methods.contains_key(INIT) {
+                if data.kind == Kind::Class
+                    && !data.meta.host
+                    && data.meta.intrinsic.is_none()
+                    && !data.methods.contains_key(INIT)
+                {
                     let ctx = Checker::new(module, &item.tree, Some(data), None);
                     initializers.push(ctx.initialization(data, decl, None)?.0);
                 }
@@ -44,6 +51,9 @@ pub fn bodies(module: &mut Module, items: Vec<ast::Declaration>) -> Result<()> {
                     let ItemKind::Function(f) = &method.kind else {
                         unreachable!()
                     };
+                    if f.body.is_none() {
+                        continue;
+                    }
                     let key = if f.initializer {
                         INIT
                     } else {
@@ -123,6 +133,7 @@ pub(crate) struct Checker<'a> {
     pub initializing: bool,
     pub(crate) function: Option<&'a Function>,
     loop_depth: usize,
+    traversing: Vec<LocalId>,
     switch_depth: usize,
 }
 
@@ -137,10 +148,7 @@ impl<'a> Checker<'a> {
         if let Some(f) = function {
             for p in &f.params {
                 let symbol = module.symbols.lookup(&p.name.text).unwrap();
-                let mut binding = Binding::local(symbol, p.ty, false);
-                if p.inout {
-                    binding.id = LocalId::Inout(symbol);
-                }
+                let binding = Binding::local(symbol, p.ty, false);
                 locals.insert(symbol, binding);
             }
         }
@@ -164,6 +172,7 @@ impl<'a> Checker<'a> {
             bindings: Vec::new(),
             initializing: false,
             loop_depth: 0,
+            traversing: Vec::new(),
             switch_depth: 0,
         }
     }
@@ -252,7 +261,7 @@ impl<'a> Checker<'a> {
         self.module
             .types
             .get(&self.module.symbols[*name])
-            .is_some_and(|ty| ty.kind == Kind::Struct && !ty.meta.external)
+            .is_some_and(|ty| ty.kind == Kind::Data && !ty.meta.host)
     }
 
     /// Parameter reads, constants and pure record construction can be reordered
@@ -403,42 +412,22 @@ impl<'a> Checker<'a> {
                 }
                 S::For(name, collection, body) => {
                     let collection = self.expr(collection, None)?;
-                    // Iteration is a structural convention available to any type.
-                    let iterator = self.implicit_method(collection, "iterator", &[], span)?;
-                    let temp = LocalId::Iterator(span.start);
-                    let local = Expr {
-                        span,
-                        ty: iterator.ty,
-                        node: Node::Local(temp),
-                    };
-                    let condition = self.implicit_method(local.clone(), "hasNext", &[], span)?;
-                    if condition.ty != Ty::BOOL {
-                        return Err(span.error("hasNext must return Bool"));
+                    let (element, plan) = self.module.traversal(collection.ty, span)?;
+                    let saved = self.traversing.len();
+                    if let Node::Local(id) = collection.node {
+                        self.traversing.push(id);
                     }
-                    let next = self.implicit_method(local, "next", &[], span)?;
-                    if next.ty == Ty::UNIT {
-                        return Err(span.error("next must return a value"));
-                    }
-                    result.push(Stmt::Local {
-                        name: temp,
-                        mutable: self.mutating_call(&next) || self.mutating_call(&condition),
-                        ty: iterator.ty,
-                        value: self.alloc(iterator),
-                    });
                     self.loop_depth += 1;
-                    let mut body =
-                        self.scoped(&self.tree.statements[*body], Some((name, next.ty)))?;
+                    let body = self.scoped(&self.tree.statements[*body], Some((name, element)))?;
                     self.loop_depth -= 1;
-                    body.insert(
-                        0,
-                        Stmt::Local {
-                            name: LocalId::User(name.symbol),
-                            mutable: false,
-                            ty: next.ty,
-                            value: self.alloc(next),
-                        },
-                    );
-                    Stmt::While(self.alloc(condition), body)
+                    self.traversing.truncate(saved);
+                    Stmt::ForEach {
+                        source: self.alloc(collection),
+                        name: LocalId::User(name.symbol),
+                        element,
+                        plan,
+                        body,
+                    }
                 }
                 S::Switch(value, arms) => self.switch(value, arms, false)?,
                 S::IfCase(value, arms) => self.switch(value, arms, true)?,
@@ -499,8 +488,14 @@ impl<'a> Checker<'a> {
         let target = self.expr(target, None)?;
         self.check_assignment(&target)?;
         let value = self.expected(value, &target.ty)?;
-        if let Some(op) = op {
-            self.binary_type(op, &target, &value, target.span)?;
+        if let Some(op) = op
+            && self
+                .scalar_operation(op, target.ty, value.ty)
+                .is_none_or(|f| f.result != target.ty)
+        {
+            return Err(target
+                .span
+                .error("invalid operands for compound assignment"));
         }
         Ok(Stmt::Assign {
             target: self.alloc(target),
@@ -554,9 +549,6 @@ impl<'a> Checker<'a> {
             }
             E::Name(name) => {
                 if let Some(local) = self.locals.get(name) {
-                    if self.in_closure && matches!(local.id, LocalId::Inout(_)) {
-                        return Err(span.error("a closure cannot capture an inout parameter; use an explicit value capture"));
-                    }
                     local.read()
                 } else {
                     let text = &self.module.symbols[*name];
@@ -573,7 +565,6 @@ impl<'a> Checker<'a> {
                                 .iter()
                                 .find(|f| {
                                     f.generics.is_empty()
-                                        && !f.params.iter().any(|p| p.inout)
                                         && f.is_async == sig.is_async
                                         && f.result == sig.result()
                                         && f.params
@@ -588,11 +579,6 @@ impl<'a> Checker<'a> {
                                 })?
                         }
                     };
-                    if f.params.iter().any(|p| p.inout) {
-                        return Err(
-                            span.error("a function with inout parameters requires a direct call")
-                        );
-                    }
                     if !f.generics.is_empty() || f.variadic || (f.inline && !f.meta.exported) {
                         return Err(
                             span.error("function reference requires a concrete emitted signature")
@@ -613,9 +599,6 @@ impl<'a> Checker<'a> {
                     self.locals[&symbol].read()
                 } else {
                     let data = self.owner.ok_or_else(|| span.error("missing receiver"))?;
-                    if self.in_closure && self.function.is_some_and(|f| f.mutating) {
-                        return Err(span.error("a closure cannot capture a mutating receiver; use an explicit value capture"));
-                    }
                     (data.ty, Node::This)
                 }
             }
@@ -628,53 +611,23 @@ impl<'a> Checker<'a> {
                 };
                 (*ty, Node::Null)
             }
-            E::Integer(n) | E::Float(n) => {
-                let expected = hint.map(|t| self.module.tcx.required(*t));
-                match expected {
-                    Some(Ty::F32) => {
-                        let value = *n as f32;
-                        if !value.is_finite() {
-                            return Err(span.error("floating-point literal outside Float32 range"));
-                        }
-                        (Ty::F32, Node::Float(f64::from(value)))
-                    }
-                    _ if expected == Some(Ty::F64) || matches!(expr.kind, E::Float(_)) => {
-                        if !n.is_finite() {
-                            return Err(span.error("floating-point literal must be finite"));
-                        }
-                        (Ty::F64, Node::Float(*n))
-                    }
-                    Some(Ty::U8) => {
-                        if *n > u8::MAX as f64 {
-                            return Err(span.error("integer literal outside UInt8 range"));
-                        }
-                        (Ty::U8, Node::Int(*n as i32))
-                    }
-                    _ => {
-                        if *n > i32::MAX as f64 {
-                            return Err(span.error("integer literal outside Int32 range"));
-                        }
-                        (Ty::I32, Node::Int(*n as i32))
-                    }
-                }
-            }
-            E::String(s) => (Ty::TEXT, Node::Text(self.tree.strings[*s].clone())),
-            E::Bool(b) => (Ty::BOOL, Node::Bool(*b)),
+            E::Integer(_) | E::Float(_) => self.number(&expr.kind, false, hint, span)?,
+            E::String(s) => (
+                self.module.literal_defaults["string"],
+                Node::Text(self.tree.strings[*s].clone()),
+            ),
+            E::Bool(b) => (self.module.literal_defaults["boolean"], Node::Bool(*b)),
             E::Unary(Unary::Negate, rhs)
-                if matches!(self.tree.exprs[*rhs].kind, E::Integer(2147483648.0))
-                    && !hint.is_some_and(|t| self.module.tcx.required(*t).floating()) =>
+                if matches!(self.tree.exprs[*rhs].kind, E::Integer(_) | E::Float(_)) =>
             {
-                (Ty::I32, Node::Int(i32::MIN))
+                self.number(&self.tree.exprs[*rhs].kind, true, hint, span)?
             }
             E::Unary(op, inner) => {
                 let inner = self.expr(inner, hint)?;
                 if *op == Unary::Negate && self.has_operator(inner.ty, Operator::Negate) {
                     return self.operator_call(inner, Operator::Negate, &[], span);
                 }
-                if !matches!(
-                    (op, inner.ty),
-                    (Unary::Negate, Ty::F64 | Ty::F32 | Ty::I32) | (Unary::Not, Ty::BOOL)
-                ) {
+                if *op != Unary::Not || inner.ty != Ty::BOOL {
                     return Err(span.error("invalid unary operand"));
                 }
                 (inner.ty, Node::Unary(*op, self.alloc(inner)))
@@ -699,17 +652,35 @@ impl<'a> Checker<'a> {
                 {
                     let b = self.expr(rhs, None)?;
                     (self.expr(lhs, Some(&b.ty))?, b)
-                } else if matches!(self.tree.exprs[*lhs].kind, E::Integer(_))
+                } else if self.is_literal(*lhs)
                     && !matches!(self.tree.exprs[*rhs].kind, E::Null)
+                    && (!self.is_literal(*rhs) || matches!(self.tree.exprs[*rhs].kind, E::Float(_)))
                 {
-                    let b = self.expr(rhs, numeric_hint)?;
+                    let checkpoint = self.pool.borrow().checkpoint();
+                    let b = match self.expr(rhs, numeric_hint) {
+                        Err(_) if numeric_hint.is_none() && self.accepts_hint(*rhs) => {
+                            self.pool.borrow_mut().rewind(checkpoint);
+                            let default = self.expr(lhs, None)?.ty;
+                            self.expr(rhs, Some(&default))?
+                        }
+                        result => result?,
+                    };
                     (self.expr(lhs, Some(&b.ty))?, b)
                 } else {
                     let a = self.expr(lhs, numeric_hint)?;
-                    if let Some(operator) = Operator::arithmetic(*op)
+                    if let Some(operator) = Operator::binary(*op)
+                        && self.module.intrinsic(a.ty).is_none()
                         && self.has_operator(a.ty, operator)
                     {
-                        return self.operator_call(a, operator, &[*rhs], span);
+                        let call = self.operator_call(a, operator, &[*rhs], span)?;
+                        if *op == Binary::Ne {
+                            return Ok(Expr {
+                                span,
+                                ty: Ty::BOOL,
+                                node: Node::Unary(Unary::Not, self.alloc(call)),
+                            });
+                        }
+                        return Ok(call);
                     }
                     let b = self.expr(
                         rhs,
@@ -744,6 +715,61 @@ impl<'a> Checker<'a> {
         Ok(Expr { span, ty, node })
     }
 
+    pub(crate) fn is_literal(&self, id: ast::ExprId) -> bool {
+        match self.tree.exprs[id].kind {
+            E::Integer(_) | E::Float(_) => true,
+            E::Unary(Unary::Negate, inner) => {
+                matches!(self.tree.exprs[inner].kind, E::Integer(_) | E::Float(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn number(
+        &self,
+        kind: &E,
+        negative: bool,
+        hint: Option<&Ty>,
+        span: Span,
+    ) -> Result<(Ty, Node)> {
+        let (digits, family) = match kind {
+            E::Float(n) => (&self.tree.strings[*n], "decimal"),
+            E::Integer(n) => (&self.tree.strings[*n], "integer"),
+            _ => unreachable!(),
+        };
+        let ty = hint
+            .map(|t| self.module.tcx.required(*t))
+            .filter(|&t| {
+                self.module
+                    .nominal(t)
+                    .is_some_and(|d| d.meta.literals.iter().any(|a| a.value.text == family))
+            })
+            .unwrap_or(self.module.literal_defaults[family]);
+        let error = || {
+            span.error(format!(
+                "{family} literal outside {} range",
+                self.module.name(ty)
+            ))
+        };
+        if ty.integer() {
+            let n: i128 = digits.parse().map_err(|_| error())?;
+            let value = if negative { -n } else { n };
+            if !ty.fits(value) {
+                return Err(error());
+            }
+            return Ok((ty, Node::Int(value)));
+        }
+        let n = if ty == Ty::F32 {
+            f64::from(digits.parse::<f32>().map_err(|_| error())?)
+        } else {
+            digits.parse::<f64>().map_err(|_| error())?
+        };
+        if !n.is_finite() {
+            return Err(error());
+        }
+        Ok((ty, Node::Float(if negative { -n } else { n })))
+    }
+
     // A decimal literal on the left of a Float32 operand must round before
     // the operation, even if there is no result context (e.g. 0.1 < x).
     pub(crate) fn match_numeric_literal(
@@ -752,7 +778,7 @@ impl<'a> Checker<'a> {
         value: Expr,
         ty: Ty,
     ) -> Result<Expr> {
-        if value.ty != ty && matches!(ty, Ty::F32 | Ty::U8) && self.literal_fits(id, ty) {
+        if value.ty != ty && ty.numeric() && self.literal_fits(id, ty) {
             self.expr(&id, Some(&ty))
         } else {
             Ok(value)
@@ -760,10 +786,14 @@ impl<'a> Checker<'a> {
     }
 
     fn comparable(&self, ty: &Ty) -> bool {
+        if self.has_operator(*ty, Operator::Equal) {
+            return true;
+        }
         match self.module.kind(*ty) {
             TyKind::Bool | TyKind::Text => true,
+            TyKind::Optional(inner) => self.comparable(&inner),
             _ if ty.numeric() => true,
-            TyKind::Named(n, args) => {
+            TyKind::Named(n, _) => {
                 let data = &self.module.types[n];
                 match data.kind {
                     Kind::Enum => (0..data.cases.len()).all(|i| {
@@ -772,10 +802,14 @@ impl<'a> Checker<'a> {
                             .iter()
                             .all(|field| self.comparable(field))
                     }),
-                    Kind::Struct => {
-                        args.is_empty()
-                            && (!data.meta.external || !data.fields.is_empty())
-                            && data.fields.iter().all(|f| self.comparable(&f.ty))
+                    Kind::Data => {
+                        let subst = self.module.member_subst(*ty, *ty);
+                        data.meta.intrinsic.is_none()
+                            && (!data.meta.host || !data.fields.is_empty())
+                            && data
+                                .fields
+                                .iter()
+                                .all(|f| self.comparable(&self.module.tcx.substitute(f.ty, &subst)))
                     }
                     _ => false,
                 }
@@ -785,12 +819,36 @@ impl<'a> Checker<'a> {
     }
 
     fn binary(&self, op: Binary, a: Expr, b: Expr, span: Span) -> Result<Expr> {
+        if let Some(method) = self.scalar_operation(op, a.ty, b.ty) {
+            let call = self.invoke_method(a, method, &Substitution::new(), vec![b], span);
+            if op == Binary::Ne {
+                return Ok(Expr {
+                    span,
+                    ty: Ty::BOOL,
+                    node: Node::Unary(Unary::Not, self.alloc(call)),
+                });
+            }
+            return Ok(call);
+        }
         let ty = self.binary_type(op, &a, &b, span)?;
         Ok(Expr {
             span,
             ty,
             node: Node::Binary(op, self.alloc(a), self.alloc(b)),
         })
+    }
+
+    // Both operands have already contributed their literal constraints. An
+    // exact declaration match is the highest rank and needs no further trials.
+    fn scalar_operation(&self, op: Binary, lhs: Ty, rhs: Ty) -> Option<&Function> {
+        let op = Operator::binary(op)?;
+        let data = self.module.nominal(lhs)?;
+        data.meta.intrinsic?;
+        data.operators
+            .get(&op)?
+            .iter()
+            .map(|b| self.module.function(&b.method))
+            .find(|f| f.params[0].ty == rhs)
     }
 
     fn binary_type(&self, op: Binary, a: &Expr, b: &Expr, span: Span) -> Result<Ty> {
@@ -811,10 +869,6 @@ impl<'a> Checker<'a> {
                 Ty::BOOL
             }
             And | Or if a.ty == Ty::BOOL && b.ty == Ty::BOOL => Ty::BOOL,
-            Lt | Le | Gt | Ge if a.ty == b.ty && (a.ty.numeric() || a.ty == Ty::TEXT) => Ty::BOOL,
-            Add if a.ty == Ty::TEXT && b.ty == Ty::TEXT => Ty::TEXT,
-            Add | Sub | Mul | Div if a.ty.numeric() && a.ty == b.ty => a.ty,
-            Rem if a.ty.integer() && b.ty == a.ty => a.ty,
             _ => {
                 let tip = if reference(&a.ty, self.module) {
                     ", use sameIdentity for references"

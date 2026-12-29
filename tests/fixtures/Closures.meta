@@ -3,7 +3,7 @@
 #elseif js
 @native("NativeButton", module: "./Host.mjs")
 #endif
-external class NativeButton {
+class NativeButton {
     func setOnClick(handler: () -> Unit)
 }
 
@@ -67,7 +67,7 @@ func increment(value: Int32) -> Int32 {
     return value + 1
 }
 
-export struct Handler {
+export data class Handler {
     let run: (Int32) -> Int32
 }
 

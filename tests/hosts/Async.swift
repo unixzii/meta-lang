@@ -33,9 +33,9 @@ private func checkCalls(isolation: isolated any Actor) async {
 
     let handle = shared()
     var first = await handle.value()
-    first.add(9)
+    first.append(9)
     let second = await handle.value()
-    precondition(first.get(1) == 9 && second.size == 1)
+    precondition(first == [1, 9] && second == [1])
     let score = await updateScore()
     precondition(score == 42)
 

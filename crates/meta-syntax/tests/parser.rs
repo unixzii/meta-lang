@@ -202,52 +202,100 @@ fn await_binds_to_the_call_before_arithmetic() {
 }
 
 #[test]
-fn requires_takes_a_parameter_and_capability() {
-    let module = parse(
-        0,
-        r#"@native("Table") @requires(K, mapKey) external struct Table<K, V>"#,
-        "js",
-    )
-    .unwrap();
-    let modifiers = &module.items[0].modifiers;
-    let [(param, capability)] = modifiers.requirements.as_slice() else {
-        panic!()
-    };
-    assert_eq!(param.symbol, module.items[0].generics[0].name.symbol);
-    assert_eq!(&module.symbols[capability.symbol], "mapKey");
-    assert_eq!(modifiers.attributes.len(), 1);
-    for args in ["K", "K, \"mapKey\"", "\"K\", mapKey", "K, mapKey, V"] {
-        let source = format!("@requires({args}) struct Table<K, V> {{}}");
-        assert!(parse(0, &source, "js").is_err(), "{source}");
-    }
-}
-
-#[test]
-fn associated_types_mutation_and_argument_markers_have_distinct_syntax() {
-    let source = "interface P { type E type C: Read<E> mutating func take(x: inout E) }
-        struct S: P { type E = Int32 type C = Cursor func f<T>(x: T) {} }
-        func send() { f(label: &object.items[0]) }";
+fn intersections_and_projection_syntax_preserve_all_requirements() {
+    let source = "interface P<T: MapKey & Comparable> {
+            type E
+            type C: Read<E> & Show
+            func take<U: P<T> & Writable>(x: U.E)
+        }
+        data class S: P<Int32> {
+            type E = Int32
+            type C = Cursor
+            let pair: E { return 2 }
+        }";
     let module = parse(0, source, "test").unwrap();
     let ItemKind::Nominal(p) = &module.items[0].kind else {
         panic!()
     };
-    assert!(p.associated[0].ty.is_none());
-    assert!(p.associated[1].ty.is_some());
-    assert!(p.methods[0].modifiers.mutating);
-    let ItemKind::Function(take) = &p.methods[0].kind else {
+    assert_eq!(module.items[0].generics[0].bounds.len(), 2);
+    assert!(p.associated[0].bounds.is_empty());
+    let c = &p.associated[1];
+    assert!(c.ty.is_none());
+    assert_eq!(c.bounds.len(), 2);
+    assert_eq!(c.bounds[0].args[0].name.symbol, p.associated[0].name.symbol);
+    assert_eq!(p.methods[0].generics[0].bounds.len(), 2);
+    let ItemKind::Nominal(s) = &module.items[1].kind else {
         panic!()
     };
-    assert!(take.params[0].inout);
-    assert!(module.items[2].tree.arguments.as_slice()[0].inout);
+    assert_eq!(s.kind, meta_syntax::ast::Kind::Data);
+    assert!(s.associated[1].ty.is_some());
+    assert!(s.methods[0].modifiers.getter);
+    assert!(s.fields.is_empty());
+}
+
+#[test]
+fn rejects_invalid_intersections_and_removed_syntax() {
     for source in [
         "interface P { type X: }",
-        "struct S { type X = }",
-        "func f(a: inout ) {}",
-        "func f() { g(&) }",
+        "interface P { type X: A & }",
+        "data class S<T: A && B> {}",
+        "data class S { type X = }",
         "func f(x: T.) {}",
+        "func f<T: & A>() {}",
+        "struct S {}",
+        "mutating func f() {}",
+        "func f(x: inout Int32) {}",
+        "func f() { g(&x) }",
+        "external class C",
+        "class C { var n: Int32 { return 1 } }",
     ] {
         let error = parse(4, source, "test").unwrap_err();
-        assert_eq!(error.span.file, 4);
-        assert!(error.span.start > 0);
+        assert_eq!(error.span.file, 4, "{source}");
     }
+    let error = parse(0, "@requires(K, mapKey) class C<K> {}", "test").unwrap_err();
+    assert!(error.message.contains("K: MapKey"));
+}
+
+#[test]
+fn numeric_tokens_survive_parsing_without_rounding() {
+    let source = "func f() { g(18446744073709551615, 1.0000000596046448) }";
+    let module = parse(0, source, "test").unwrap();
+    let tree = &module.items[0].tree;
+    let args = tree.arguments.as_slice();
+    let ExprKind::Integer(integer) = tree.exprs[args[0].value].kind else {
+        panic!()
+    };
+    let ExprKind::Float(decimal) = tree.exprs[args[1].value].kind else {
+        panic!()
+    };
+    assert_eq!(tree.strings[integer], "18446744073709551615");
+    assert_eq!(tree.strings[decimal], "1.0000000596046448");
+}
+
+#[test]
+fn inactive_bindings_only_affect_surviving_declarations() {
+    let source = "#if swift\n@native(\"A\")\n#endif\nclass A {}\n#if swift\n@native(\"B\")\nclass B {}\n#endif\nclass C {}";
+    let js = parse(0, source, "js").unwrap();
+    assert_eq!(js.items.len(), 2);
+    assert!(js.items[0].modifiers.inactive_native);
+    assert!(!js.items[1].modifiers.inactive_native);
+    let swift = parse(0, source, "swift").unwrap();
+    assert_eq!(swift.items.len(), 3);
+    assert!(swift.items.iter().all(|i| !i.modifiers.inactive_native));
+
+    let mixed = r#"
+#if swift
+@native("OnlySwift") class OnlySwift {}
+#endif
+class A {}
+#if swift
+@native (
+    "HostB"
+) /* platform name */
+#endif
+class B {}
+"#;
+    let js = parse(0, mixed, "js").unwrap();
+    assert!(!js.items[0].modifiers.inactive_native);
+    assert!(js.items[1].modifiers.inactive_native);
 }

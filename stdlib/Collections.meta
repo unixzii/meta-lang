@@ -1,77 +1,213 @@
-export interface Iterator<T> {
-    func hasNext() -> Bool
-    mutating func next() -> T
-}
+import Core
 
-export interface Iterable<T> {
-    type Cursor: Iterator<T>
-    func iterator() -> Cursor
-}
-
-export interface Collection<T>: Iterable<T> {
+@intrinsic("collection")
+export interface Collection<T>: Traversable<T> {
     let size: Int32
     let isEmpty: Bool
 }
 
-export struct ListIterator<T>: Iterator<T> {
-    let source: List<T>
-    var index: Int32
-
-    func hasNext() -> Bool { return this.index < this.source.size }
-
-    mutating func next() -> T {
-        let value = this.source[this.index]
-        this.index += 1
-        return value
-    }
+@intrinsic("listLike")
+export interface ListLike<T>: Collection<T> {
+    @operator("[]") func get(index: Int32) -> T
 }
 
-@native("List")
-external struct List<T>: Collection<T> {
-    type Cursor = ListIterator<T>
-    let size: Int32
-    let isEmpty: Bool
-
-    @operator("[]")
-    func get(index: Int32) -> T
-    func getOrNull(index: Int32) -> T?
-    func iterator() -> Cursor
-
-    @operator("[]=")
-    mutating func set(index: Int32, value: T)
-    mutating func add(value: T)
-    mutating func insert(index: Int32, value: T)
-    mutating func removeAt(index: Int32) -> T
-    mutating func clear()
-}
-
-export struct MapEntry<K, V> {
+export data class MapEntry<K, V> {
     let key: K
     let value: V
 }
 
-@native("Map")
-@requires(K, mapKey)
-external struct Map<K, V>: Collection<MapEntry<K, V>> {
-    type Cursor = ListIterator<MapEntry<K, V>>
-    let size: Int32
-    let isEmpty: Bool
-    let entries: List<MapEntry<K, V>>
-
+@intrinsic("mapLike")
+export interface MapLike<K: MapKey, V>: Collection<MapEntry<K, V>> {
     func containsKey(key: K) -> Bool
-    @operator("[]")
-    func get(key: K) -> V?
-    func iterator() -> Cursor
-
-    @operator("[]=")
-    mutating func set(key: K, value: V)
-    mutating func put(key: K, value: V)
-    mutating func remove(key: K)
-    mutating func clear()
+    @operator("[]") func get(key: K) -> V?
 }
 
-@native("listOf")
-external func listOf<T>(values: T...) -> List<T>
+@intrinsic("setLike")
+export interface SetLike<T: MapKey>: Collection<T> {
+    func contains(value: T) -> Bool
+}
 
-@native("mapOf")
-external func mapOf<K, V>() -> Map<K, V>
+@intrinsic("list")
+export data class List<T>: ListLike<T> {
+    @intrinsic("list.size") let size: Int32
+    @intrinsic("list.isEmpty") let isEmpty: Bool
+    @intrinsic("list.get") func get(index: Int32) -> T
+    @intrinsic("list.getOrNull") func getOrNull(index: Int32) -> T?
+    @intrinsic("list.mutable") func toMutableList() -> MutableList<T>
+
+    func first() -> T? { return this.getOrNull(0) }
+    func last() -> T? { return this.getOrNull(this.size - 1) }
+
+    func map<U>(transform: (T) -> U) -> List<U> {
+        let result = mutableListOf<U>()
+        for item in this { result.add(transform(item)) }
+        return result.toList()
+    }
+
+    func filter(include: (T) -> Bool) -> List<T> {
+        let result = mutableListOf<T>()
+        for item in this {
+            if include(item) { result.add(item) }
+        }
+        return result.toList()
+    }
+
+    func reduce<U>(initial: U, combine: (U, T) -> U) -> U {
+        var result = initial
+        for item in this { result = combine(result, item) }
+        return result
+    }
+}
+
+@intrinsic("list.new")
+export func listOf<T>(values: T...) -> List<T>
+
+@intrinsic("mutableList")
+export class MutableList<T>: ListLike<T> {
+    @intrinsic("list.size") let size: Int32
+    @intrinsic("list.isEmpty") let isEmpty: Bool
+    @intrinsic("list.get") func get(index: Int32) -> T
+    @intrinsic("list.getOrNull") func getOrNull(index: Int32) -> T?
+    @intrinsic("list.set") @operator("[]=") func set(index: Int32, value: T)
+    @intrinsic("list.append") func add(value: T)
+    @intrinsic("list.insert") func insert(index: Int32, value: T)
+    @intrinsic("list.removeAt") func removeAt(index: Int32) -> T
+    @intrinsic("list.clear") func clear()
+    @intrinsic("list.snapshot") func toList() -> List<T>
+
+    func first() -> T? { return this.getOrNull(0) }
+    func last() -> T? { return this.getOrNull(this.size - 1) }
+
+    func map<U>(transform: (T) -> U) -> List<U> {
+        let result = mutableListOf<U>()
+        for item in this { result.add(transform(item)) }
+        return result.toList()
+    }
+
+    func filter(include: (T) -> Bool) -> List<T> {
+        let result = mutableListOf<T>()
+        for item in this {
+            if include(item) { result.add(item) }
+        }
+        return result.toList()
+    }
+
+    func reduce<U>(initial: U, combine: (U, T) -> U) -> U {
+        var result = initial
+        for item in this { result = combine(result, item) }
+        return result
+    }
+}
+
+@intrinsic("mutableList.new")
+export func mutableListOf<T>(values: T...) -> MutableList<T>
+
+@intrinsic("map")
+export data class Map<K: MapKey, V>: MapLike<K, V> {
+    @intrinsic("map.size") let size: Int32
+    @intrinsic("map.isEmpty") let isEmpty: Bool
+    @intrinsic("map.get") func get(key: K) -> V?
+    @intrinsic("map.containsKey") func containsKey(key: K) -> Bool
+    @intrinsic("map.entries") let entries: List<MapEntry<K, V>>
+    @intrinsic("map.mutable") func toMutableMap() -> MutableMap<K, V>
+
+    func merge(other: Map<K, V>) -> Map<K, V> {
+        let result = this.toMutableMap()
+        for entry in other { result[entry.key] = entry.value }
+        return result.toMap()
+    }
+}
+
+@intrinsic("map.new")
+export func mapOf<K: MapKey, V>() -> Map<K, V>
+
+@intrinsic("mutableMap")
+export class MutableMap<K: MapKey, V>: MapLike<K, V> {
+    @intrinsic("map.size") let size: Int32
+    @intrinsic("map.isEmpty") let isEmpty: Bool
+    @intrinsic("map.get") func get(key: K) -> V?
+    @intrinsic("map.containsKey") func containsKey(key: K) -> Bool
+    @intrinsic("map.entries") let entries: List<MapEntry<K, V>>
+    @intrinsic("map.set") @operator("[]=") func set(key: K, value: V)
+    @intrinsic("map.remove") func remove(key: K)
+    @intrinsic("map.clear") func clear()
+    @intrinsic("map.snapshot") func toMap() -> Map<K, V>
+}
+
+@intrinsic("mutableMap.new")
+export func mutableMapOf<K: MapKey, V>() -> MutableMap<K, V>
+
+@intrinsic("set")
+export data class Set<T: MapKey>: SetLike<T> {
+    @intrinsic("set.size") let size: Int32
+    @intrinsic("set.isEmpty") let isEmpty: Bool
+    @intrinsic("set.contains") func contains(value: T) -> Bool
+    @intrinsic("set.mutable") func toMutableSet() -> MutableSet<T>
+
+    func union(other: Set<T>) -> Set<T> {
+        let result = this.toMutableSet()
+        for item in other { result.add(item) }
+        return result.toSet()
+    }
+
+    func intersection(other: Set<T>) -> Set<T> {
+        let result = mutableSetOf<T>()
+        for item in this {
+            if other.contains(item) { result.add(item) }
+        }
+        return result.toSet()
+    }
+
+    func subtracting(other: Set<T>) -> Set<T> {
+        let result = this.toMutableSet()
+        for item in other { result.remove(item) }
+        return result.toSet()
+    }
+}
+
+@intrinsic("set.new")
+export func setOf<T: MapKey>(values: T...) -> Set<T>
+
+@intrinsic("mutableSet")
+export class MutableSet<T: MapKey>: SetLike<T> {
+    @intrinsic("set.size") let size: Int32
+    @intrinsic("set.isEmpty") let isEmpty: Bool
+    @intrinsic("set.contains") func contains(value: T) -> Bool
+    @intrinsic("set.add") func add(value: T)
+    @intrinsic("set.remove") func remove(value: T)
+    @intrinsic("set.clear") func clear()
+    @intrinsic("set.snapshot") func toSet() -> Set<T>
+}
+
+@intrinsic("mutableSet.new")
+export func mutableSetOf<T: MapKey>(values: T...) -> MutableSet<T>
+
+func split(text: String, separator: String) -> List<String> {
+    if separator.isEmpty { return listOf(text) }
+    let parts = mutableListOf<String>()
+    var start = text.startIndex
+    var i = start
+    while i != text.endIndex {
+        let end = text.matchEnd(i, separator)
+        if end == i {
+            i = text.indexAfter(i)
+        } else {
+            parts.add(text.slice(start, i))
+            start = end
+            i = end
+        }
+    }
+    parts.add(text.slice(start, i))
+    return parts.toList()
+}
+
+func join(parts: List<String>, separator: String) -> String {
+    var result = ""
+    var first = true
+    for part in parts {
+        if !first { result = result + separator }
+        result = result + part
+        first = false
+    }
+    return result
+}

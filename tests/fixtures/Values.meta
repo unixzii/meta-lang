@@ -1,235 +1,80 @@
-export interface Cursor<T> {
-    func hasNext() -> Bool
-    mutating func next() -> T
-}
+import Collections
 
-export interface Access<T> {
-    func at(index: Int32) -> T
-}
+export class Counter {
+    var value: Int32 = 0
 
-export interface Series: Access<Item> {
-    type Item
-    type Cursor: Cursor<Item>
-    func iterator() -> Cursor
-}
-
-export struct Count: Cursor<Item> {
-    type Item = Int32
-    var current: Int32
-    let end: Int32
-
-    func hasNext() -> Bool { return this.current < this.end }
-
-    func reader() -> () -> Int32 { return { this.current } }
-
-    func readAfter(change: () -> Unit) -> Int32 {
-        change()
-        return this.current
-    }
-
-    mutating func save() -> () -> Int32 { return { [this] in this.current } }
-
-    inline func currentIgnoring(other: Int32) -> Int32 { return this.current }
-
-    mutating func takeCurrent() -> Int32 {
-        return this.currentIgnoring(this.next())
-    }
-
-    mutating func next() -> Int32 {
-        let item = this.current
-        this.current += 1
-        return item
+    func next() -> Int32 {
+        this.value += 1
+        return this.value
     }
 }
 
-export interface Indexable: Series {
-    func fold<B>(initial: B, combine: (B, Item) -> B) -> B
+export data class Item {
+    let id: Int32
+    let done: Bool
+    let counter: Counter
+    let events: MutableList<Int32>
+
+    let score: Int32 { return this.counter.value + this.events.size }
 }
 
-export struct Span: Indexable {
-    type Item = Int32
-    type Cursor = Count
+export enum State {
+    case active(Item)
+    case idle
+}
 
-    let start: Int32
-    let end: Int32
+export func finish(state: List<Item>, index: Int32) -> List<Item> {
+    let items = state.toMutableList()
+    items[index] = items[index].copy(done: true)
+    return items.toList()
+}
 
-    func iterator() -> Cursor { return Count(this.start, this.end) }
-    func at(index: Int32) -> Item { return this.start + index }
+data class Token {
+    let text: String
+    let index: Int32
 
-    func fold<R>(initial: R, combine: (R, Int32) -> R) -> R {
-        var result = initial
-        for item in this { result = combine(result, item) }
-        return result
+    @operator("==")
+    func equal(other: Token) -> Bool { return this.text == other.text }
+}
+
+data class Wrapper<T> {
+    let token: T
+}
+
+data class Pair {
+    let x: Int32
+    let y: Int32
+
+    init(value: Int32) {
+        this.x = value
+        this.y = value
     }
 }
 
-func reduce<S: Indexable>(source: S, combine: (S.Item, S.Item) -> S.Item) -> S.Item {
-    return source.fold<S.Item>(source.at(0), combine)
-}
+class Trace {
+    let counter: Counter
+    init(counter: Counter) { this.counter = counter }
 
-export func first<S: Series>(source: S) -> S.Item? {
-    var it: S.Cursor = source.iterator()
-    if it.hasNext() { return it.next() }
-    return null
-}
-
-export func countWhere<S: Series>(source: S, accept: (S.Item) -> Bool) -> Int32 {
-    var count = 0
-    for item in source {
-        if accept(item) { count += 1 }
-    }
-    return count
-}
-
-export struct Pair<A> {
-    var first: A
-    var second: A
-
-    mutating func swap() {
-        let tmp = this.first
-        this.first = this.second
-        this.second = tmp
-    }
-
-    func choose<B>(fallback: B, f: (A) -> B?) -> B {
-        return f(this.first) ?? fallback
-    }
-}
-
-export class Picker {
-    func pick<S: Series>(source: S) -> S.Item? {
-        return first(source)
-    }
-}
-
-export interface MaybeSource {
-    type Item
-    var current: Item?
-    func peek() -> Item?
-    mutating func replace(value: inout Item?)
-}
-
-export struct MaybeBox<T>: MaybeSource {
-    type Item = T?
-    var current: T?
-
-    func peek() -> T? { return this.current }
-
-    mutating func replace(value: inout T?) {
-        exchange(&this.current, &value)
-    }
-}
-
-export func roundTrip<B: MaybeSource>(box: inout B) -> B.Item? {
-    var previous = box.peek()
-    box.current = null
-    box.replace(&previous)
-    return box.current
-}
-
-func nextOrFirst<A: Cursor<S.Item>, S: Series>(cursor: inout A, source: S) -> S.Item? {
-    if cursor.hasNext() { return cursor.next() }
-    return first(source)
-}
-
-export func observe<T>(value: T, change: () -> Unit) -> T {
-    change()
-    return value
-}
-
-export interface Transform {
-    func apply<T>(value: inout T, transform: (T) -> T)
-}
-
-export interface Formatter: Transform {
-    func apply(text: String) -> String
-}
-
-export struct Editor: Formatter {
-    func apply<T>(value: inout T, transform: (T) -> T) { value = transform(value) }
-    func apply(text: String) -> String { return text + "." }
-}
-
-func format<F: Formatter>(editor: F) -> String {
-    var word = "yes"
-    editor.apply(&word) { text in editor.apply(text) }
-    return word
-}
-
-export func increment(x: inout Int32) {
-    x += 1
-}
-
-export func exchange<T>(left: inout T, right: inout T) {
-    let temp = left
-    left = right
-    right = temp
-}
-
-interface Reading<T> {
-    @operator("[]") func read(index: Int32) -> T
-}
-
-interface Editing<T>: Reading<T> {
-    @operator("[]=") mutating func write(index: Int32, value: T)
-}
-
-struct Slot<T>: Editing<T> {
-    var item: T
-    func read(index: Int32) -> T { return this.item }
-    mutating func write(index: Int32, value: T) { this.item = value }
-}
-
-func edit<W: Editing<Int32>>(slot: inout W) {
-    increment(&slot[0])
-    slot[0] += 4
-}
-
-func saved(value: inout Count) -> () -> Int32 {
-    return { [value] in value.current }
-}
-
-func bump(counter: inout Count) -> Int32 {
-    increment(&counter.current)
-    return counter.next()
+    func pair() -> Pair { return Pair(this.counter.next()) }
 }
 
 export func checkValues() -> Bool {
-    if format(Editor()) != "yes." { return false }
-    var n = 3
-    Editor().apply(&n) { value in value * 2 }
-    if n != 6 { return false }
-    var present = MaybeBox<Int32>(42)
-    var empty = MaybeBox<Int32>(null)
-    if (roundTrip(&present) ?? 0) != 42 || (roundTrip(&empty) ?? 9) != 9 { return false }
-    var nested = MaybeBox<Int32?>(null)
-    var previous: Int32? = 13
-    exchange(&nested.current, &previous)
-    if (nested.current ?? 0) != 13 || previous != null { return false }
-    exchange(&nested.current, &previous)
-    if nested.current != null || (previous ?? 0) != 13 { return false }
-    var slot = Slot(3)
-    edit(&slot)
-    if slot.item != 8 { return false }
-    var counter = Count(2, 10)
-    let read = counter.reader()
-    let captured = saved(&counter)
-    let before = counter.save()
-    if counter.takeCurrent() != 2 { return false }
-    if read() != 2 || captured() != 2 || before() != 2 { return false }
-    let seen = counter.readAfter { counter.current = 8 }
-    if seen != 3 || counter.current != 8 { return false }
-    let original = Pair(Count(1, 10), Count(5, 10))
-    var copy = original
-    if bump(counter: &copy.first) != 2 { return false }
-    copy.swap()
-    exchange(&copy.first, &copy.second)
-    let value = copy.choose<Int32>(0) { c in c.current }
-    let span = Span(7, 12)
-    if (nextOrFirst(&counter, span) ?? 0) != 8 { return false }
-    let sum = reduce(span) { a, b in a + b }
-    if sum != 52 { return false }
-    let item: Span.Item = Picker().pick(span) ?? -1
-    return value == 3 && original.first.current == 1
-        && copy.second.current == 5 && countWhere(span, { x in x >= 7 }) == 5 && item == 7
+    let counter = Counter()
+    let trace = Trace(counter)
+    let pair = trace.pair().copy(y: counter.next(), x: counter.next())
+    if pair.x != 3 || pair.y != 2 || counter.value != 3 { return false }
+    let old = Item(1, false, counter, mutableListOf<Int32>())
+    let state = State.active(old)
+    let current = finish(listOf(old), 0)[0]
+    current.events.add(8)
+    current.counter.next()
+    if case .active(saved) = state {
+        if saved.done || !current.done || saved.score != 5 { return false }
+        if !sameIdentity(saved.counter, current.counter) { return false }
+        if !sameIdentity(saved.events, current.events) { return false }
+    } else { return false }
+    let a = Wrapper(Token("é", 1))
+    let b = Wrapper(Token("é", 2))
+    let c = Wrapper(Token("e\u{301}", 2))
+    return a == b && a != c && pair.copy() == pair
 }

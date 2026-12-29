@@ -13,21 +13,27 @@ export interface Resettable {
     func reset()
 }
 
-struct Cursor<T> {
+class Once<T>: Iterator<T> {
     let item: T
     var pending: Bool
+
+    init(item: T) {
+        this.item = item
+        this.pending = true
+    }
 
     func hasNext() -> Bool {
         return this.pending
     }
 
-    mutating func next() -> T {
+    func next() -> T {
         this.pending = false
         return this.item
     }
 }
 
-class Single<T>: Slot<T, String>, Resettable {
+class Single<T>: Slot<T, String>, Resettable, Iterable<T> {
+    type Cursor = Once<T>
     private let initial: T
     private var current: T
 
@@ -39,7 +45,7 @@ class Single<T>: Slot<T, String>, Resettable {
     func get(key: String) -> T { return this.current }
     func set(key: String, value: T) { this.current = value }
     func reset() { this.current = this.initial }
-    func iterator() -> Cursor<T> { return Cursor<T>(this.current, true) }
+    func iterator() -> Cursor { return Once<T>(this.current) }
 }
 
 func fetch<K, V, S: Access<K, V>>(source: S, key: K) -> V {

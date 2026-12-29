@@ -1,4 +1,4 @@
-use meta_ir::{Module, Ty};
+use meta_ir::{Conversion, Module, Node, Stmt, Target, Ty};
 use meta_syntax::Result;
 
 fn check(source: &str) -> Result<Module> {
@@ -6,157 +6,190 @@ fn check(source: &str) -> Result<Module> {
 }
 
 #[test]
-fn projected_types_are_relative_to_the_actual_receiver() {
-    let module = check(include_str!("../../../tests/fixtures/Values.meta")).unwrap();
-    let first = &module.functions["first"];
-    assert_eq!(module.describe(first.result), "S.Item?");
-    let subst = [(first.type_params[0], module.types["Span"].ty)]
+fn copy_keeps_field_indices_in_argument_evaluation_order() {
+    let module = check(
+        "class Box { var count: Int32 = 0 }
+         data class Item { let id: Int32 let owner: Box let done: Bool }
+         func finish(x: Item) -> Item {
+             x.owner.count += 1
+             return x.copy(done: true, id: x.owner.count)
+         }",
+    )
+    .unwrap();
+    let f = &module.functions["finish"];
+    let Stmt::Return(Some(id)) = f.body[1] else {
+        panic!()
+    };
+    let Node::Call {
+        target: Target::Copy(fields),
+        receiver: Some(receiver),
+        args,
+        ..
+    } = &f.pool.nodes[id].node
+    else {
+        panic!()
+    };
+    assert_eq!(fields, &[2, 0]);
+    assert_eq!(f.pool.nodes[*receiver].ty, module.types["Item"].ty);
+    let args = &f.pool.nodes[*args];
+    assert_eq!(args.len(), 2);
+    assert_eq!((args[0].ty, args[1].ty), (Ty::BOOL, Ty::I32));
+}
+
+#[test]
+fn data_fields_are_bound_once_and_reference_fields_preserve_identity() {
+    let declarations = "
+        class Box { var count: Int32 = 0 }
+        data class Item {
+            let id: Int32
+            let owner: Box
+            init(i: Int32, box: Box) {
+                this.id = i
+                this.owner = box
+            }
+            let next: Int32 { return this.id + 1 }
+            func increment() { this.owner.count += 1 }
+        }";
+    check(&format!(
+        "{declarations}
+        func f() -> Bool {{
+            let x = Item(1, Box())
+            var y = x
+            y = y.copy(id: y.next)
+            y.increment()
+            return sameIdentity(x.owner, y.owner)
+        }}"
+    ))
+    .unwrap();
+    for body in [
+        "x = Item(2, Box())",
+        "x.id = 0",
+        "var y = x; y.owner = Box()",
+        "x.next = 1",
+        "x.copy(42)",
+        "x.copy(id: 1, id: 2)",
+        "x.copy(next: 5)",
+        "x.copy(id: false)",
+        "sameIdentity(x, x)",
+    ] {
+        let source = format!("{declarations} func f(x: Item) {{ {body} }}");
+        assert!(check(&source).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn data_equality_checks_the_specialized_fields() {
+    let declarations = "data class Pair<T> { let key: T let name: String? }";
+    check(&format!(
+        "{declarations} func f(a: Pair<Int32>, b: Pair<Int32>) -> Bool {{ return a == b }}"
+    ))
+    .unwrap();
+    assert!(
+        check(&format!(
+            "{declarations} class Box {{}} func f(a: Pair<Box>) -> Bool {{ return a == a }}"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn numeric_literals_round_only_after_resolving_their_type() {
+    let module = check(
+        "func f(x: Float64) {
+            let a: Int64 = 9007199254740993
+            let b: Int64 = -9223372036854775808
+            let c: UInt64 = 18446744073709551615
+            let d: Float32 = 1.0000000596046448
+            let e = -1 + x
+            let g = x + -1
+            let h = min(1, x)
+            let i = min(x, 1)
+            let j = Float64(2147483648)
+            let k = Float64(5 / 2)
+        }",
+    )
+    .unwrap();
+    let f = &module.functions["f"];
+    let value = |index: usize| {
+        let Stmt::Local { value, .. } = f.body[index] else {
+            panic!()
+        };
+        &f.pool.nodes[value]
+    };
+    for (i, expected) in [9007199254740993, i64::MIN as i128, u64::MAX as i128]
         .into_iter()
-        .collect();
+        .enumerate()
+    {
+        assert!(matches!(value(i).node, Node::Int(n) if n == expected));
+    }
+    let Node::Float(d) = value(3).node else {
+        panic!()
+    };
+    assert_eq!((d as f32).to_bits(), 0x3f800001);
+    for i in 4..10 {
+        assert_eq!(value(i).ty, Ty::F64);
+    }
+    let Node::Call {
+        target: Target::Convert(Conversion::Cast),
+        args,
+        ..
+    } = value(9).node
+    else {
+        panic!()
+    };
+    assert_eq!(f.pool.nodes[args][0].ty, Ty::I32);
+}
+
+#[test]
+fn projected_types_follow_concrete_aliases_and_generic_substitutions() {
+    let module = check(
+        "data class Element {}
+         interface I { type Value func read() -> Value }
+         class C<T>: I {
+             type Value = Element
+             type Element = T
+             let x: Value
+             init(x: T) { this.x = x }
+             func read() -> T { return this.x }
+         }
+         func read<S: I>(x: S) -> S.Value? { return x.read() }
+         func run() -> C<Int32>.Value? { return read(C(42)) }",
+    )
+    .unwrap();
+    let f = &module.functions["read"];
+    assert_eq!(module.describe(f.result), "S.Value?");
+    let concrete = module.tcx.substitute(
+        module.types["C"].ty,
+        &[(module.types["C"].type_params[0], Ty::I32)]
+            .into_iter()
+            .collect(),
+    );
+    let subst = [(f.type_params[0], concrete)].into_iter().collect();
     assert_eq!(
-        module.tcx.substitute(first.result, &subst),
+        module.tcx.substitute(f.result, &subst),
         module.tcx.optional(Ty::I32)
     );
 }
 
 #[test]
-fn aliases_can_refer_to_other_members_and_specialized_witnesses() {
+fn computed_properties_can_witness_reads_but_require_a_unique_value_member() {
     check(
-        "
-        struct Element {}
-        interface I { type Value func read() -> Value }
-        class C<T>: I {
-            type Value = Element
-            type Element = T
-            let x: Value
-            init(x: T) { this.x = x }
-            func read() -> T { return this.x }
-        }
-        func read<T: I>(x: T) -> T.Value { return x.read() }
-        func run() -> C<Int32>.Value { return read(C(42)) }
-    ",
+        "interface Counted { let count: Int32 }
+         data class Bits: Counted { let count: Int32 { return 8 } }
+         func read<T: Counted>(x: T) -> Int32 { return x.count }
+         func run() -> Int32 { return Bits().count + read(Bits()) }",
     )
     .unwrap();
-}
-
-#[test]
-fn bounds_and_mutation_are_checked_on_witnesses() {
-    for (src, message) in [
+    for (member, reason) in [
         (
-            "interface I { type X } struct S: I {}",
-            "missing associated type",
+            "let n: Int32 { return 1 } func n(x: Bool) {}",
+            "cannot be overloaded",
         ),
-        (
-            "interface I { type X } struct S: I { type X = Missing }",
-            "unknown type",
-        ),
-        ("interface I { type X type X }", "duplicate"),
-        ("struct S { type A = B type B = A }", "cyclic"),
-        ("interface I { type X: Int32 }", "must be an interface"),
-        (
-            "interface I { type X: P } interface P {} class C: I { type X = Int32 }",
-            "does not satisfy",
-        ),
-        (
-            "interface I {} func f<T: I>(x: T) -> T.Missing { return x }",
-            "unknown associated type",
-        ),
-        (
-            "interface I { func go() } struct S: I { mutating func go() {} }",
-            "does not satisfy",
-        ),
-        (
-            "interface I { func go(x: inout Int32) } struct S: I { func go(x: Int32) {} }",
-            "does not satisfy",
-        ),
-        ("class C { mutating func f() {} }", "mutating"),
-        ("mutating func f() {}", "mutating"),
-        ("struct S<T> { func f<T>(x: T) {} }", "shadows"),
+        ("async let n: Int32 { return 1 }", "invalid modifier"),
+        ("let n: Unit {}", "must return a value"),
     ] {
-        assert!(check(src).unwrap_err().message.contains(message), "{src}");
+        let source = format!("class Box {{ {member} }}");
+        let err = check(&source).unwrap_err();
+        assert!(err.message.contains(reason), "{source}: {err}");
     }
-    check(
-        "
-        interface I { mutating func go() }
-        class C: I { func go() {} }
-        struct V: I { func go() {} }
-    ",
-    )
-    .unwrap();
-}
-
-#[test]
-fn disjoint_writes_need_independent_stored_fields() {
-    let declarations = "
-        func exchange(x: inout Int32, y: inout Int32) {}
-        interface Two { var a: Int32 var b: Int32 }
-        struct Pair: Two { var a: Int32 var b: Int32 }
-        class Box { var pair: Pair = Pair(1, 2) }
-    ";
-    for source in [
-        "func f<P: Two>(p: inout P) { exchange(&p.a, &p.b) }",
-        "func f(box: Box) { exchange(&box.pair.a, &box.pair.b) }",
-    ] {
-        let error = check(&format!("{declarations} {source}")).unwrap_err();
-        assert!(error.message.contains("overlapping"), "{error}");
-    }
-    check(&format!(
-        "{declarations} func f(p: inout Pair) {{ exchange(&p.a, &p.b) }}"
-    ))
-    .unwrap();
-}
-
-#[test]
-fn writes_require_mutable_storage_and_exclusive_access() {
-    let types = "
-        struct S { var x: Int32 mutating func bump() { this.x += 1 } }
-        struct Outer { var s: S }
-        func bump(x: inout Int32) { x += 1 }
-        func both(x: inout Int32, y: inout Int32) {}
-        func read(x: Int32) {}";
-    for (body, message) in [
-        ("let a = S(1); a.bump()", "immutable"),
-        ("s.x = 1", "immutable"),
-        ("let a = Outer(S(1)); a.s.bump()", "immutable"),
-        ("let a = 1; bump(&a)", "immutable"),
-        ("var a = 1; bump(a)", "requires '&'"),
-        ("var a = 1; read(&a)", "unexpected '&'"),
-        ("bump(&1)", "writable storage"),
-        ("bump(1)", "requires '&'"),
-        ("both(&n, &n)", "overlapping"),
-        ("let f = bump", "direct call"),
-        ("let f: () -> Int32 = { return n }", "capture an inout"),
-    ] {
-        let src = format!("{types} func test(s: S, n: inout Int32) {{ {body} }}");
-        let err = check(&src).unwrap_err();
-        assert!(err.message.contains(message), "{body}: {err}");
-    }
-    for (source, message) in [
-        (
-            "struct S { mutating func f() { replace(&this) } } func replace(x: inout S) {}",
-            "receiver itself",
-        ),
-        (
-            "struct S { var i: Int32 mutating func f() -> () -> Int32 { return { this.i } } }",
-            "capture a mutating receiver",
-        ),
-        (
-            "func f(v: inout Int32?) {} func run() { var n = 1; f(&n) }",
-            "exactly",
-        ),
-    ] {
-        assert!(
-            check(source).unwrap_err().message.contains(message),
-            "{source}"
-        );
-    }
-    check(&format!(
-        "{types} func test(n: inout Int32) {{
-        var a = Outer(S(0))
-        a.s.bump()
-        bump(&a.s.x)
-        bump(&n)
-    }}"
-    ))
-    .unwrap();
 }

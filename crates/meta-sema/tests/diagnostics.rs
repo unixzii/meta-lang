@@ -9,15 +9,19 @@ fn rejects(source: &str, message: &str) {
 #[test]
 fn checks_exported_surfaces() {
     rejects(
-        "struct Hidden {} export func leak() -> Hidden { return Hidden() }",
+        "data class Hidden {} export func leak() -> Hidden { return Hidden() }",
         "non-exported type",
     );
-    rejects("export struct S { private var x: Int32 }", "visible");
+    rejects("export data class S { var x: Int32 }", "let fields");
+    rejects(
+        "export data class S { private let x: Int32 }",
+        "explicit data class initializer",
+    );
     rejects("func f(x: Missing) {}", "unknown type");
     rejects("func f() {} func f() {}", "duplicate");
     rejects(
-        "struct A { let b: B } struct B { let a: A? }",
-        "recursive struct",
+        "data class A { let b: B } data class B { let a: A? }",
+        "recursive data class",
     );
 }
 
@@ -52,22 +56,19 @@ fn checks_values_and_assignments() {
 
 #[test]
 fn checks_bindings_and_inheritance() {
-    rejects("external class Missing", "missing @native");
+    rejects("func missing()", "bodyless function");
     rejects(
-        "@native(\"A\") @native(\"B\") external class Base",
+        "@native(\"A\") @native(\"B\") class Base",
         "duplicate @native",
     );
-    rejects(
-        "@native(\"B\") external class Base {} class C: Base {}",
-        "open base",
-    );
+    rejects("@native(\"B\") class Base {} class C: Base {}", "open base");
     rejects("class C { override func f() {} }", "no inherited method");
     rejects("class C { let x: Int32 }", "needs an initializer");
     rejects(
         "class C { init() { this.f() } func f() {} }",
         "during initialization",
     );
-    let base = "@native(\"B\") external open class Base { init() open func f() -> Int32 }";
+    let base = "@native(\"B\") open class Base { init() open func f() -> Int32 }";
     rejects(
         &format!(
             "{base} class C: Base {{ init(): super() {{}} func f() -> Int32 {{ return 1 }} }}"
@@ -83,12 +84,12 @@ fn checks_bindings_and_inheritance() {
 #[test]
 fn checks_generic_arity_and_invariance() {
     rejects(
-        "struct Pair<A, B> {} func f(x: Pair<Bool>) {}",
+        "data class Pair<A, B> {} func f(x: Pair<Bool>) {}",
         "2 type argument",
     );
     rejects("func empty<T>() {}", "unused function type");
     rejects(
-        "struct Box<T> { let item: T } func f(b: Box<Int32>) -> Box<Bool> { return b }",
+        "data class Box<T> { let item: T } func f(b: Box<Int32>) -> Box<Bool> { return b }",
         "expected Box<Bool>",
     );
 }
@@ -117,11 +118,11 @@ fn validates_associated_value_declarations() {
     rejects("enum A { case x(tag: Bool) }", "associated value label");
     rejects("enum A { case x(Missing) }", "unknown type");
     rejects(
-        "struct S {} export enum A { case x(S) }",
+        "data class S {} export enum A { case x(S) }",
         "non-exported type",
     );
     rejects(
-        "enum A { case x(B<A>) } struct B<T> { let x: T }",
+        "enum A { case x(B<A>) } data class B<T> { let x: T }",
         "recursive",
     );
 }

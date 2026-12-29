@@ -7,12 +7,12 @@ enum Curve {
     case cubic(Int32, Int32)
 }
 
-struct Segment {
+data class Segment {
     let start: Int32
     let end: Int32
     let curve: Curve
 
-    func sample(points: List<Float64x2>, t: Float64) -> Float64x2 {
+    func sample<P: ListLike<Float64x2>>(points: P, t: Float64) -> Float64x2 {
         let a = points[this.start]
         let b = points[this.end]
         let u = 1.0 - t
@@ -25,23 +25,23 @@ struct Segment {
     }
 }
 
-struct Edge {
+data class Edge {
     let a: Float64x2
     let b: Float64x2
 }
 
 // The editor and scan converter share one normalized, y-down coordinate space.
 class Outline {
-    var points: List<Float64x2>
-    var segments: List<Segment>
-    var edges: List<Edge>
+    let points: MutableList<Float64x2>
+    let segments: MutableList<Segment>
+    let edges: MutableList<Edge>
     private let center: Float64x2
     private let scale: Float64x2
     private var first: Int32 = 0
     private var last: Int32 = 0
 
-    init(center: Float64x2, scale: Float64x2, points: List<Float64x2>,
-         segments: List<Segment>, edges: List<Edge>) {
+    init(center: Float64x2, scale: Float64x2, points: MutableList<Float64x2>,
+         segments: MutableList<Segment>, edges: MutableList<Edge>) {
         this.points = points
         this.segments = segments
         this.edges = edges
@@ -123,5 +123,5 @@ class Outline {
 
 func outline(x: Float64, y: Float64, extent: Float64) -> Outline {
     return Outline(Float64x2(x, y), Float64x2(0.81, -0.81) / extent,
-        listOf<Float64x2>(), listOf<Segment>(), listOf<Edge>())
+        mutableListOf<Float64x2>(), mutableListOf<Segment>(), mutableListOf<Edge>())
 }

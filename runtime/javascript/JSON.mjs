@@ -66,7 +66,6 @@ export class JSONIterator {
     this.#index = index;
   }
 
-  __metaCopy() { return new JSONIterator(this.#length, this.#read, this.#index); }
   hasNext() { return this.#index < this.#length; }
   next() {
     if (!this.hasNext()) throw new RangeError("IndexOutOfBounds");

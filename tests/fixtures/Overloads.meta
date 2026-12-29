@@ -49,11 +49,6 @@ export func exercise() -> Int32 {
         + numberKind(value: 42) + table.score(42.0) + offset("text") + offset(0)
 }
 
-export func advance(value: inout Int32) -> Int32 {
-    value += 1
-    return value
-}
-
 export func advance(value: Int32) -> Int32 { return value + 1 }
 
 // Reverse the declaration order in the witness. Both scalar inputs become JS numbers.
@@ -63,7 +58,7 @@ interface Numeric {
     func tag<T>(value: T) -> Int32
 }
 
-struct NumericTags: Numeric {
+data class NumericTags: Numeric {
     func tag<T>(value: T) -> Int32 { return 7 }
     func tag(value: Float64) -> Int32 { return 2 }
     func tag(value: Int32) -> Int32 { return 1 }
@@ -79,8 +74,8 @@ func tags<N: Numeric>(numbers: N) -> Int32 {
 }
 
 export func dispatch() -> Int32 {
-    var n = 0
+    let n = advance(0)
     let next: (Int32) -> Int32 = advance
-    if advance(&n) != 1 || next(n) != 2 || n != 1 { return -1 }
+    if next(n) != 2 || n != 1 { return -1 }
     return tags(NumericTags()) + tag<Int32>(1) + tag(1)
 }

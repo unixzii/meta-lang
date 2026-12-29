@@ -18,7 +18,7 @@ func letter(i: Int32) -> String {
     return switch i { case 0: "M" case 1: "e" case 2: "t" default: "a" }
 }
 
-struct Panel {
+data class Panel {
     let x: Float64
     let y: Float64
     let width: Float64
@@ -196,7 +196,7 @@ func drawPixels<S: Surface>(c: S, view: Panel, runs: List<Run>, n: Int32) {
     }
 }
 
-func scan<S: Surface>(c: S, view: Panel, hits: List<Crossing>, y: Float64, row: Int32) {
+func scan<S: Surface, H: Traversable<Crossing>>(c: S, view: Panel, hits: H, y: Float64, row: Int32) {
     let o = view.origin()
     let side = view.side()
     let py = o.y + y * side
@@ -231,7 +231,7 @@ func scan<S: Surface>(c: S, view: Panel, hits: List<Crossing>, y: Float64, row: 
     var label = digits(row)
     if row < 10 { label = "0" + label }
     if row < 100 { label = "0" + label }
-    if view.output { label = digits(truncate(coverage * 100.0 + 0.5)) + "%" }
+    if view.output { label = digits(Int32(clamping: coverage * 100.0 + 0.5)) + "%" }
     c.rect(badge, py - 10, 40, 20, ink)
     c.text(label, badge + 20, py, 11, true, 0.5, bg)
 }

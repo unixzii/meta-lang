@@ -21,7 +21,6 @@ struct Expander {
     templates: BTreeMap<Rc<FunctionId>, Rc<Template>>,
     dest: ExprPool,
     active: Vec<Rc<FunctionId>>,
-    mutating_receiver: bool,
     next_temp: usize,
     expansions: usize,
 }
@@ -79,7 +78,6 @@ pub fn expand_inline(module: &mut Module) -> Result<()> {
         return Ok(());
     }
     for function in module.functions_mut().filter(|f| f.pool.needs_inline) {
-        pass.mutating_receiver = function.mutating;
         pass.block(&function.pool, &mut function.body)?;
         function.pool = std::mem::take(&mut pass.dest);
     }
@@ -106,7 +104,10 @@ impl Expander {
                     self.block(src, yes)?;
                     self.block(src, no)?;
                 }
-                Stmt::While(expr, body) => {
+                Stmt::While(expr, body)
+                | Stmt::ForEach {
+                    source: expr, body, ..
+                } => {
                     self.root(src, expr, None)?;
                     self.block(src, body)?;
                 }
@@ -184,7 +185,7 @@ impl Expander {
                     closure.pool = std::mem::replace(&mut self.dest, outer);
                 }
             }
-            Node::FunctionRef(_) | Node::WeakRead(_) => {}
+            Node::FunctionRef(_) | Node::WeakRead(_) | Node::StaticField { .. } => {}
             Node::Local(name) => {
                 if let Some(actual) = ctx.values.get(&Some(*name)) {
                     return Ok(actual.clone());
@@ -243,13 +244,11 @@ impl Expander {
                         .chain(template.params.iter().copied().map(Some).zip(values))
                     {
                         let actual = match actual.node {
-                            // Later arguments may mutate the original receiver.
-                            Node::This if !self.mutating_receiver => actual,
+                            Node::This => actual,
                             Node::Local(
                                 LocalId::User(_)
                                 | LocalId::Temp(_)
                                 | LocalId::Capture(_)
-                                | LocalId::Iterator(_)
                                 | LocalId::Pattern(..),
                             )
                             | Node::Int(_)
@@ -265,7 +264,7 @@ impl Expander {
                                     ty: actual.ty,
                                     node: Node::Local(temp),
                                 };
-                                bindings.push((temp, actual));
+                                bindings.push((temp, self.dest.nodes.alloc(actual)));
                                 reference
                             }
                         };
@@ -307,16 +306,20 @@ fn promote(pool: &mut ExprPool, value: &mut Expr, block: &mut Block) {
             unreachable!()
         };
         for (name, mut argument) in bindings {
-            promote(pool, &mut argument, block);
+            if matches!(pool.nodes[argument].node, Node::Scope(..)) {
+                let mut nested = pool.nodes[argument].clone();
+                promote(pool, &mut nested, block);
+                argument = pool.nodes.alloc(nested);
+            }
             if reads(pool, &pool.nodes[body], &name) {
                 block.push(Stmt::Local {
                     name,
                     mutable: false,
-                    ty: argument.ty,
-                    value: pool.nodes.alloc(argument),
+                    ty: pool.nodes[argument].ty,
+                    value: argument,
                 });
             } else {
-                block.push(Stmt::Expr(pool.nodes.alloc(argument)));
+                block.push(Stmt::Expr(argument));
             }
         }
         *value = pool.nodes[body].clone();
@@ -336,7 +339,7 @@ fn reads(pool: &ExprPool, expr: &Expr, name: &LocalId) -> bool {
             .captures
             .iter()
             .any(|item| reads(pool, &pool.nodes[item.value], name)),
-        Node::FunctionRef(_) | Node::WeakRead(_) => false,
+        Node::FunctionRef(_) | Node::WeakRead(_) | Node::StaticField { .. } => false,
         Node::Local(n) => n == name,
         Node::Unary(_, inner)
         | Node::Coerce(inner)
@@ -353,7 +356,9 @@ fn reads(pool: &ExprPool, expr: &Expr, name: &LocalId) -> bool {
             reads(pool, &pool.nodes[*lhs], name) || reads(pool, &pool.nodes[*rhs], name)
         }
         Node::Scope(bindings, result) => {
-            bindings.iter().any(|(_, e)| reads(pool, e, name))
+            bindings
+                .iter()
+                .any(|(_, e)| reads(pool, &pool.nodes[*e], name))
                 || reads(pool, &pool.nodes[*result], name)
         }
         Node::Int(_)

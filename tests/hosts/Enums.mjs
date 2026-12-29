@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { Probe, Problem, Result, Slot, State, describe, equal, make, pick, readSlot, stop } from "./Enums.mjs";
+import { Probe, Problem, Result, Slot, State, describe, equal, equalSlots, make, nestedEquality, pick, readSlot, stop } from "./Enums.mjs";
 
 const pair = State.pair(40, 2);
 const expected = Result.ok(pair);
@@ -31,6 +31,11 @@ assert.deepEqual([p.subjects, p.guards, p.effects], [3, 2, 2]);
 p.state = State.loaded(1);
 assert.equal(readSlot(Slot.entry(null)), 0);
 assert.equal(readSlot(Slot.entry(42)), 42);
+assert.equal(equalSlots(Slot.entry(null), Slot.entry(null)), true);
+assert.equal(equalSlots(Slot.entry(null), Slot.entry("")), false);
+assert.equal(equalSlots(Slot.entry("é"), Slot.entry("e\u0301")), false);
+assert.equal(equalSlots(Slot.entry("e\u0301"), Slot.entry("e\u0301")), true);
+assert.equal(nestedEquality(), true);
 assert.equal(stop(State.loaded(2)), 2);
 assert.equal(stop(State.idle), 5);
 

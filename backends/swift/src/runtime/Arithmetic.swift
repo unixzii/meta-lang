@@ -1,9 +1,9 @@
-private func __metaDiv(_ a: Int32, _ b: Int32) -> Int32 {
+private func __metaDiv<T: Swift.FixedWidthInteger>(_ a: T, _ b: T) -> T {
     precondition(b != 0, "DivisionByZero")
-    return b == -1 ? 0 &- a : a / b
+    return a.dividedReportingOverflow(by: b).partialValue
 }
 
-private func __metaRem(_ a: Int32, _ b: Int32) -> Int32 {
+private func __metaRem<T: Swift.FixedWidthInteger>(_ a: T, _ b: T) -> T {
     precondition(b != 0, "DivisionByZero")
-    return b == -1 ? 0 : a % b
+    return a.remainderReportingOverflow(dividingBy: b).partialValue
 }

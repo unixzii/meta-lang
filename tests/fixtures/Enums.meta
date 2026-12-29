@@ -89,6 +89,35 @@ export class Probe {
 
 export enum Slot<T> { case entry(T?) }
 
+export func equalSlots(a: Slot<String?>, b: Slot<String?>) -> Bool {
+    return a == b
+}
+
+data class Token {
+    let id: Int32
+    let revision: Int32
+
+    @operator("==")
+    inline func same(other: Token) -> Bool { return this.id == other.id }
+}
+
+data class Annotation<T> {
+    private let label: T?
+    let token: Token
+
+    init(label: T?, token: Token) {
+        this.label = label
+        this.token = token
+    }
+}
+
+export func nestedEquality() -> Bool {
+    let a = Annotation<String?>("é", Token(1, 2))
+    let b = Annotation<String?>("é", Token(1, 3))
+    let c = Annotation<String?>("e\u{301}", Token(1, 3))
+    return a == b && a != c && Slot.entry(a) == Slot.entry(b)
+}
+
 export func readSlot(value: Slot<Int32?>) -> Int32 {
     return switch value {
         case .entry(null): 0

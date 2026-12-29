@@ -1,9 +1,11 @@
 //! ECMAScript modules with matching TypeScript declarations.
+mod boundary;
 mod declarations;
 mod emit;
 mod expressions;
+mod operations;
 mod overloads;
-mod writeback;
+mod support;
 
 use std::collections::BTreeSet;
 
@@ -26,38 +28,15 @@ impl Backend for JavaScript {
         let mut generator = Generator {
             module,
             dispatch: overloads::Dispatch::new(module)?,
-            features: Features::default(),
             next: 0,
-            temps: Vec::new(),
+            returning: None,
+            usage: support::Usage::collect(module),
+            entries: Vec::new(),
+            projections: Default::default(),
         };
         let code = generator.emit();
         let mut js = header(module, false);
-        if generator.features.values
-            || module.functions().any(|f| {
-                f.meta.external
-                    && matches!(
-                        module.kind(f.result),
-                        TyKind::Param(_) | TyKind::Projection(..)
-                    )
-            })
-        {
-            js.push_str(include_str!("runtime/values.mjs"));
-        }
-        if generator.features.arithmetic {
-            js.push_str(include_str!("runtime/arithmetic.mjs"));
-        }
-        if generator.features.float32 {
-            js.push_str(include_str!("runtime/float32.mjs"));
-        }
-        if generator.features.uint8 {
-            js.push_str(include_str!("runtime/uint8.mjs"));
-        }
-        if generator.features.text {
-            js.push_str(include_str!("runtime/text.mjs"));
-        }
-        if generator.features.callbacks {
-            js.push_str(include_str!("runtime/callback.mjs"));
-        }
+        support::emit(&mut js, &code, module);
         js.push_str(&code);
         let declarations = generator.declarations();
         let mut ts = header(module, true);
@@ -91,7 +70,7 @@ fn header(module: &Module, declarations: bool) -> String {
     let functions = module
         .functions
         .values()
-        .filter(|f| !declarations && f.meta.external)
+        .filter(|f| !declarations && f.meta.host)
         .map(|f| {
             let name = if overloads::overloaded(module, f) {
                 std::borrow::Cow::Owned(overloads::internal(f))
@@ -120,7 +99,11 @@ fn header(module: &Module, declarations: bool) -> String {
 }
 
 fn validate_name(name: &Ident, meta: &Metadata, site: Site, _: usize) -> Result<()> {
-    if matches!(site, Site::Type | Site::Function) && !meta.external && reserved(&name.text) {
+    if matches!(site, Site::Type | Site::Function)
+        && !meta.host
+        && meta.intrinsic.is_none()
+        && reserved(&name.text)
+    {
         return Err(name
             .span
             .error(format!("'{}' is reserved in JavaScript", name.text)));
@@ -198,6 +181,7 @@ fn reserved(name: &str) -> bool {
             | "Error"
             | "Math"
             | "Number"
+            | "BigInt"
             | "Symbol"
             | "TextEncoder"
             | "RangeError"
@@ -234,7 +218,7 @@ fn symbol(meta: &Metadata, name: &str) -> String {
 }
 
 fn member(meta: &Metadata, name: &str) -> String {
-    if meta.access == Access::Private && !meta.external {
+    if meta.access == Access::Private && !meta.host {
         format!("#{name}")
     } else {
         native_name(meta, name).to_owned()
@@ -245,23 +229,14 @@ fn export(meta: &Metadata) -> &'static str {
     if meta.exported { "export " } else { "" }
 }
 
-#[derive(Default)]
-struct Features {
-    values: bool,
-    callbacks: bool,
-    arithmetic: bool,
-    float32: bool,
-    uint8: bool,
-    text: bool,
-}
-
 struct Generator<'a> {
     module: &'a Module,
     dispatch: overloads::Dispatch,
-    features: Features,
     next: usize,
-    // Declarations for expressions that must stay inside a lazy operand.
-    temps: Vec<String>,
+    returning: Option<Ty>,
+    usage: support::Usage,
+    entries: Vec<(LocalId, Ty, String, String)>,
+    projections: std::cell::RefCell<Vec<(Ty, bool)>>,
 }
 
 impl Generator<'_> {
@@ -272,7 +247,7 @@ impl Generator<'_> {
     fn method(&self, f: &Function) -> String {
         let original = original(self.module, f);
         let owner = &self.module.types[f.id.owner.as_ref().unwrap()];
-        if original.meta.external && (!f.overrides || !overloads::overloaded(self.module, f)) {
+        if original.meta.host && (!f.overrides || !overloads::overloaded(self.module, f)) {
             return member(&original.meta, &original.id.name);
         }
         if owner.kind != Kind::Interface && overloads::overloaded(self.module, f) {

@@ -21,85 +21,29 @@ impl<'a> Generator<'a> {
         }
     }
 
-    pub fn arguments(&mut self, pool: &ExprPool, args: &[Expr], labels: &[String]) -> String {
+    pub fn arguments(
+        &mut self,
+        pool: &ExprPool,
+        args: &[Expr],
+        labels: &[String],
+        callee: Option<&Function>,
+    ) -> String {
         args.iter()
             .enumerate()
             .map(|(i, expr)| {
-                labeled(
-                    labels.get(i).map_or("_", String::as_str),
-                    self.expr(pool, expr),
-                )
+                let mut value = self.expr(pool, expr);
+                if let Some(mode) = callee.and_then(|f| self.borrows.get(&f.id)?.get(&i)) {
+                    if !self.array(expr) {
+                        value.push_str(".items");
+                    }
+                    if *mode == storage::Mode::Write {
+                        value.insert(0, '&');
+                    }
+                }
+                labeled(labels.get(i).map_or("_", String::as_str), value)
             })
             .collect::<Vec<_>>()
             .join(", ")
-    }
-
-    fn flat_place(&mut self, place: String, ty: Ty) -> String {
-        self.features.optional_place = true;
-        let value = self.ty(&self.module.tcx.required(ty));
-        format!("{place}[__metaFlat: ({value}).self]")
-    }
-
-    pub(super) fn place(&mut self, pool: &ExprPool, expr: &Expr) -> String {
-        match &expr.node {
-            Node::Field {
-                receiver,
-                owner,
-                name,
-            } => {
-                let data = &self.module.types[&self.module.symbols[*owner]];
-                let field = data.field(&self.module.symbols[*name]).unwrap();
-                let base = if data.kind == Kind::Class {
-                    self.expr(pool, &pool.nodes[*receiver])
-                } else {
-                    self.place(pool, &pool.nodes[*receiver])
-                };
-                let value = self.field(field, &base);
-                if needs_flatten(
-                    self.module,
-                    &field.ty,
-                    &data.generics,
-                    &self.module.args(pool.nodes[*receiver].ty),
-                ) {
-                    self.flat_place(value, expr.ty)
-                } else {
-                    value
-                }
-            }
-            Node::Call {
-                receiver: Some(r),
-                target: Target::Index(pair),
-                args,
-                types,
-                ..
-            } => {
-                let base = &pool.nodes[*r];
-                self.features.subscripts.insert(pair.clone());
-                let WritableIndex { owner, get, set } = pair.as_ref();
-                let receiver = if self.module.function(set).mutating {
-                    self.place(pool, base)
-                } else {
-                    self.expr(pool, base)
-                };
-                let key = self.expr(pool, &pool.nodes[*args][0]);
-                let place = format!(
-                    "{receiver}[__meta_{owner}_{}_{}: {key}]",
-                    get.name, get.index
-                );
-                let source = &self.module.types[get.owner.as_ref().unwrap()];
-                if needs_flatten(
-                    self.module,
-                    &self.module.function(get).result,
-                    &source.generics,
-                    &pool.types[*types],
-                ) {
-                    self.flat_place(place, expr.ty)
-                } else {
-                    place
-                }
-            }
-            _ => self.expr(pool, expr),
-        }
     }
 
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
@@ -127,6 +71,7 @@ impl<'a> Generator<'a> {
             Node::Closure(c) => self.closure(pool, c, expr.ty),
             Node::FunctionRef(id) => {
                 let f = self.module.function(id);
+                self.reference(f);
                 let name = self.function_name(f);
                 if !self.callers.contains(id) {
                     return if self.module.functions.overloads(&id.name).len() > 1 {
@@ -145,9 +90,13 @@ impl<'a> Generator<'a> {
                 format!("({{ {name}({args}) }} as {})", self.ty(&expr.ty))
             }
             Node::WeakRead(id) => id.name(self.module).into_owned(),
-            Node::Int(n) if expr.ty == Ty::U8 => format!("UInt8({n})"),
-            Node::Int(n) => format!("Int32({n})"),
-            Node::Float(n) if expr.ty == Ty::F32 => format!("Swift.Float(Double({n:?}))"),
+            Node::Int(n) => format!("{}({n})", self.ty(&expr.ty)),
+            Node::Float(n) if expr.ty == Ty::F32 => {
+                format!("Swift.Float(bitPattern: 0x{:08x})", (*n as f32).to_bits())
+            }
+            Node::Float(n) if !n.is_finite() => {
+                format!("Double(bitPattern: 0x{:016x})", n.to_bits())
+            }
             Node::Float(n) => format!("Double({n:?})"),
             Node::Bool(value) => value.to_string(),
             Node::Text(value) => quote(value),
@@ -168,6 +117,16 @@ impl<'a> Generator<'a> {
                 format!("__metaLift({})", self.expr(pool, &pool.nodes[*inner]))
             }
             Node::Coerce(inner) => self.coerce(pool, &pool.nodes[*inner], &expr.ty),
+            Node::StaticField { owner, name } => {
+                let data = &self.module.types[&self.module.symbols[*owner]];
+                let f = data.field(&self.module.symbols[*name]).unwrap();
+                let ty = self.ty(&data.ty);
+                if let Some(op) = f.meta.intrinsic {
+                    self.operation(op, data.ty, &ty, &[], expr.ty, false)
+                } else {
+                    self.field(f, &ty)
+                }
+            }
             Node::Field {
                 receiver,
                 owner,
@@ -177,6 +136,16 @@ impl<'a> Generator<'a> {
                     .field(&self.module.symbols[*name])
                     .unwrap();
                 let r = self.operand(pool, &pool.nodes[*receiver]);
+                if let Some(op) = f.meta.intrinsic {
+                    return self.operation(
+                        op,
+                        pool.nodes[*receiver].ty,
+                        &r,
+                        &[],
+                        expr.ty,
+                        self.array(&pool.nodes[*receiver]),
+                    );
+                }
                 let field = self.field(f, &r);
                 let parameters = &self.module.types[&self.module.symbols[*owner]].generics;
                 if needs_flatten(
@@ -200,7 +169,7 @@ impl<'a> Generator<'a> {
             } => match target {
                 Target::Indirect => {
                     let callee = self.expr(pool, &pool.nodes[receiver.unwrap()]);
-                    let values = self.arguments(pool, &pool.nodes[*args], &[]);
+                    let values = self.arguments(pool, &pool.nodes[*args], &[], None);
                     suspend(format!("({callee})({values})"), *awaited)
                 }
                 Target::Case(index) => {
@@ -229,32 +198,32 @@ impl<'a> Generator<'a> {
                 Target::Function(_) | Target::Index(_) => {
                     let id = target.function().unwrap();
                     let f = self.module.function(id);
-                    let prefix = receiver
-                        .as_ref()
-                        .map(|r| {
-                            let base = &pool.nodes[*r];
-                            let value = if f.mutating {
-                                self.place(pool, base)
-                            } else {
-                                self.expr(pool, base)
-                            };
-                            format!("{value}.")
-                        })
-                        .unwrap_or_default();
-                    let labels = self.labels(f);
-                    let params = pool.nodes[*args]
-                        .iter()
-                        .enumerate()
-                        .map(|(index, arg)| {
-                            let value = if f.params.get(index).is_some_and(|p| p.inout) {
-                                format!("&{}", self.place(pool, arg))
-                            } else {
-                                self.expr(pool, arg)
-                            };
-                            labeled(labels.get(index).map_or("_", String::as_str), value)
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
+                    self.reference(f);
+                    let base = receiver.map(|r| &pool.nodes[r]);
+                    let r = base.map(|base| self.expr(pool, base)).unwrap_or_default();
+                    if let Some(op) = f.meta.intrinsic {
+                        let values = pool.nodes[*args]
+                            .iter()
+                            .map(|arg| self.expr(pool, arg))
+                            .collect::<Vec<_>>();
+                        return self.operation(
+                            op,
+                            base.map_or(Ty::UNIT, |b| b.ty),
+                            &r,
+                            &values,
+                            expr.ty,
+                            base.is_some_and(|b| self.array(b)),
+                        );
+                    }
+                    let prefix = if r.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{r}.")
+                    };
+                    if f.meta.getter {
+                        return format!("{prefix}{}", self.function_name(f));
+                    }
+                    let params = self.arguments(pool, &pool.nodes[*args], &self.labels(f), Some(f));
                     let params = self.isolated_arguments(f, params);
                     let call = suspend(
                         format!("{prefix}{}({params})", self.function_name(f)),
@@ -300,19 +269,34 @@ impl<'a> Generator<'a> {
                         call
                     }
                 }
-                Target::Builtin(op) => {
-                    let r = receiver
-                        .as_ref()
-                        .map(|r| self.expr(pool, &pool.nodes[*r]))
-                        .unwrap_or_default();
-                    self.builtin(pool, *op, r, &pool.nodes[*args])
+                Target::SameIdentity => {
+                    let values = &pool.nodes[*args];
+                    format!(
+                        "({} === {})",
+                        self.expr(pool, &values[0]),
+                        self.expr(pool, &values[1])
+                    )
+                }
+                Target::Convert(how) => {
+                    let value = &pool.nodes[*args][0];
+                    let arg = self.expr(pool, value);
+                    self.convert(*how, value.ty, expr.ty, &arg)
+                }
+                Target::Copy(slots) => {
+                    let base = self.expr(pool, &pool.nodes[receiver.unwrap()]);
+                    let args = self.arguments(pool, &pool.nodes[*args], &[], None);
+                    self.features
+                        .copies
+                        .entry(self.module.name(expr.ty).to_owned())
+                        .or_default()
+                        .insert(slots.clone());
+                    format!("{base}.{}({args})", support::copy_name(slots))
                 }
             },
             Node::Unary(op, inner) => {
                 let inner = self.expr(pool, &pool.nodes[*inner]);
                 match op {
-                    Unary::Negate if expr.ty == Ty::I32 => format!("(Int32(0) &- {inner})"),
-                    Unary::Negate => format!("(-{inner})"),
+                    Unary::Negate => self.negate(expr.ty, &inner),
                     Unary::Not => format!("(!{inner})"),
                 }
             }
@@ -361,14 +345,14 @@ impl<'a> Generator<'a> {
                         format!(
                             "{}: {}",
                             name.name(self.module),
-                            self.parameter_type(&arg.ty)
+                            self.parameter_type(&pool.nodes[*arg].ty)
                         )
                     })
                     .collect::<Vec<_>>()
                     .join(", ");
                 let args = bindings
                     .iter()
-                    .map(|(_, arg)| self.expr(pool, arg))
+                    .map(|(_, arg)| self.expr(pool, &pool.nodes[*arg]))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
@@ -390,7 +374,7 @@ impl<'a> Generator<'a> {
             "#isolation"
         };
         let separator = if args.is_empty() { "" } else { ", " };
-        if f.meta.external {
+        if f.meta.host {
             format!("isolation: {actor}{separator}{args}")
         } else {
             format!("{args}{separator}__metaIsolation: {actor}")
@@ -448,7 +432,7 @@ impl<'a> Generator<'a> {
         format!("({value} as {})", self.ty(to))
     }
 
-    fn field(&mut self, field: &Field, receiver: &str) -> String {
+    pub(super) fn field(&mut self, field: &Field, receiver: &str) -> String {
         let path = native_name(&field.meta, &field.name.text);
         let read = format!("{receiver}.{}", escaped(path));
         if let Some(attr) = &field.meta.native
@@ -502,15 +486,11 @@ impl<'a> Generator<'a> {
             Div | Rem if ty.integer() => {
                 self.features.arithmetic = true;
                 let name = if op == Div { "Div" } else { "Rem" };
-                if *ty == Ty::U8 {
-                    // Reuse the zero-divisor check even for a literal zero.
-                    // Both quotient and remainder of bytes fit in a byte.
-                    format!("UInt8(__meta{name}(Int32({l}), Int32({r})))")
-                } else {
-                    format!("__meta{name}({l}, {r})")
-                }
+                format!("__meta{name}({l}, {r})")
             }
-            Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct || self.module.types[n].has_payload()) =>
+            Eq | Ne
+                if matches!(self.module.kind(*ty), TyKind::Named(n, _) if (self.module.types[n].kind == Kind::Data && self.module.types[n].meta.intrinsic.is_none()) || self.module.types[n].has_payload())
+                    || matches!(self.module.kind(*ty), TyKind::Optional(_)) =>
             {
                 let t = self.ty(ty);
                 let eq = self.equality(ty, "a", "b");
@@ -536,6 +516,27 @@ impl<'a> Generator<'a> {
     }
 
     fn equality(&mut self, ty: &Ty, lhs: &str, rhs: &str) -> String {
+        if let Some(data) = self.module.nominal(*ty)
+            && let Some(bindings) = data.operators.get(&Operator::Equal)
+            && let Some(f) = bindings
+                .iter()
+                .map(|entry| self.module.function(&entry.method))
+                .find(|f| f.meta.intrinsic.is_none() && f.params[0].ty == data.ty)
+        {
+            // Structural comparisons are synthesized after inline expansion.
+            // A nested custom operator still needs a callable implementation.
+            if f.inline && !f.emitted() {
+                self.features.helpers.insert(f.id.clone());
+            }
+            let arg = labeled(&self.labels(f)[0], rhs.to_owned());
+            return format!("{lhs}.{}({arg})", self.function_name(f));
+        }
+        if let TyKind::Optional(inner) = self.module.kind(*ty) {
+            let test = self.equality(&inner, "a", "b");
+            return format!(
+                "({{ () -> Bool in switch ({lhs}, {rhs}) {{ case let (.some(a), .some(b)): return {test}; case (.none, .none): return true; default: return false }} }})()"
+            );
+        }
         if let TyKind::Named(n, _) = self.module.kind(*ty)
             && self.module.types[n].has_payload()
         {
@@ -565,7 +566,13 @@ impl<'a> Generator<'a> {
                 };
                 let mut checks = Vec::new();
                 for (i, field) in self.module.payload_types(*ty, index).iter().enumerate() {
-                    checks.push(self.equality(field, &format!("l{i}"), &format!("r{i}")));
+                    checks.push(self.stored_equality(
+                        *ty,
+                        case.fields[i].ty,
+                        *field,
+                        format!("l{i}"),
+                        format!("r{i}"),
+                    ));
                 }
                 let check = if checks.is_empty() {
                     "true".into()
@@ -585,8 +592,10 @@ impl<'a> Generator<'a> {
             return format!("({{ () -> Bool in\n{}}})()", out.finish());
         }
         if let TyKind::Named(n, _) = self.module.kind(*ty)
-            && self.module.types[n].kind == Kind::Struct
+            && self.module.types[n].kind == Kind::Data
+            && self.module.types[n].meta.intrinsic.is_none()
         {
+            let subst = self.module.member_subst(*ty, *ty);
             let fields = &self.module.types[n].fields;
             if fields.is_empty() {
                 return "true".into();
@@ -596,7 +605,7 @@ impl<'a> Generator<'a> {
                 .map(|f| {
                     let l = self.field(f, lhs);
                     let r = self.field(f, rhs);
-                    self.equality(&f.ty, &l, &r)
+                    self.stored_equality(*ty, f.ty, self.module.tcx.substitute(f.ty, &subst), l, r)
                 })
                 .collect::<Vec<_>>()
                 .join(" && ");
@@ -608,31 +617,26 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn builtin(&mut self, pool: &ExprPool, op: Builtin, r: String, args: &[Expr]) -> String {
-        use Builtin::*;
-        let values = self.arguments(pool, args, &[]);
-        match op {
-            Min => format!("Swift.min({values})"),
-            Max => format!("Swift.max({values})"),
-            ToFloat64 => format!("Double({values})"),
-            ToFloat32 => format!("Swift.Float({values})"),
-            ToInt32 => format!("Int32({values})"),
-            ToUInt8 => format!("UInt8(truncatingIfNeeded: {values})"),
-            SameIdentity => format!(
-                "({} === {})",
-                self.expr(pool, &args[0]),
-                self.expr(pool, &args[1])
-            ),
-            IsEmpty => format!("{r}.isEmpty"),
-            ScalarCount => format!("Int32({r}.unicodeScalars.count)"),
-            Utf8Count => format!("Int32({r}.utf8.count)"),
-            StartsWith => format!("{r}.utf8.starts(with: {values}.utf8)"),
-            EndsWith => format!("{r}.utf8.reversed().starts(with: {values}.utf8.reversed())"),
-            Contains | SliceScalars => {
-                self.features.text = true;
-                let name = if op == Contains { "Contains" } else { "Slice" };
-                format!("__meta{name}({r}, {values})")
-            }
+    // An Optional<T> field specialized with T = String? has two Swift
+    // layers. Compare its single Meta projection just as a field read would.
+    fn stored_equality(
+        &mut self,
+        owner: Ty,
+        declared: Ty,
+        actual: Ty,
+        l: String,
+        r: String,
+    ) -> String {
+        let data = &self.module.types[self.module.name(owner)];
+        if needs_flatten(
+            self.module,
+            &declared,
+            &data.generics,
+            &self.module.args(owner),
+        ) {
+            self.equality(&actual, &format!("({l} ?? nil)"), &format!("({r} ?? nil)"))
+        } else {
+            self.equality(&actual, &l, &r)
         }
     }
 }

@@ -1,6 +1,6 @@
 #if swift
 @native("CoreGraphics.CGPoint")
-external struct Point {
+data class Point {
     init(x: Float64, y: Float64)
 
     @native("x", as: "CGFloat")
@@ -10,7 +10,7 @@ external struct Point {
 }
 
 @native("CoreGraphics.CGSize")
-external struct Size {
+data class Size {
     init(width: Float64, height: Float64)
 
     @native("width", as: "CGFloat")
@@ -22,7 +22,7 @@ external struct Size {
 // Rect preserves the sign of each dimension. Swift's standardized width
 // property would lose that information, so bind the stored dimensions.
 @native("CoreGraphics.CGRect")
-external struct Rect {
+data class Rect {
     init(x: Float64, y: Float64, width: Float64, height: Float64)
 
     @native("origin.x", as: "CGFloat")
@@ -35,17 +35,17 @@ external struct Rect {
     let height: Float64
 }
 #else
-export struct Point {
+export data class Point {
     let x: Float64
     let y: Float64
 }
 
-export struct Size {
+export data class Size {
     let width: Float64
     let height: Float64
 }
 
-export struct Rect {
+export data class Rect {
     let x: Float64
     let y: Float64
     let width: Float64

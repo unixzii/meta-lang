@@ -1,0 +1,390 @@
+// Literal bindings and scalar witnesses are bootstrapped together.
+@intrinsic("mapKey")
+export interface MapKey {}
+
+@intrinsic("traversable")
+export interface Traversable<T> {}
+
+@intrinsic("iterator")
+export interface Iterator<T> {
+    func hasNext() -> Bool
+    func next() -> T
+}
+
+@intrinsic("traversable.iterator")
+export interface Iterable<T>: Traversable<T> {
+    type Cursor: Iterator<T>
+    func iterator() -> Cursor
+}
+
+@intrinsic("equatable")
+export interface Equatable {
+    @operator("==") func equals(other: Self) -> Bool
+}
+
+@intrinsic("comparable")
+export interface Comparable: Equatable {
+    @operator("<") func lessThan(other: Self) -> Bool
+}
+
+@intrinsic("numeric")
+export interface Numeric: Equatable {
+    @operator("+") func adding(other: Self) -> Self
+    @operator("-") func subtracting(other: Self) -> Self
+    @operator("*") func multiplied(other: Self) -> Self
+}
+
+@intrinsic("signedNumeric")
+export interface SignedNumeric: Numeric {
+    @operator("-") func negated() -> Self
+    func abs() -> Self
+}
+
+@intrinsic("integer")
+export interface Integer: Numeric, Comparable {
+    @operator("/") func divided(other: Self) -> Self
+    @operator("%") func remainder(other: Self) -> Self
+}
+
+@intrinsic("signedInteger")
+export interface SignedInteger: Integer, SignedNumeric {}
+
+@intrinsic("unsignedInteger")
+export interface UnsignedInteger: Integer {}
+
+@intrinsic("floatingPoint")
+export interface FloatingPoint: SignedNumeric, Comparable {
+    @operator("/") func divided(other: Self) -> Self
+    let isNaN: Bool
+    let isFinite: Bool
+    func rounded() -> Self
+    func floor() -> Self
+    func ceil() -> Self
+}
+
+// Ties and unordered comparisons retain the first argument.
+func min<T: Comparable>(a: T, b: T) -> T {
+    if b < a { return b }
+    return a
+}
+
+func max<T: Comparable>(a: T, b: T) -> T {
+    if a < b { return b }
+    return a
+}
+
+@intrinsic("bool")
+@literal("boolean", inferred: yes)
+export data class Bool: Equatable, MapKey {
+    @intrinsic("scalar.equals") func equals(other: Bool) -> Bool
+}
+
+@intrinsic("unicodeScalar")
+export data class UnicodeScalar: Comparable {
+    @intrinsic("unicodeScalar.value") let value: Int32
+    @intrinsic("unicodeScalar.string") let string: String
+    @intrinsic("scalar.equals") func equals(other: UnicodeScalar) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: UnicodeScalar) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: UnicodeScalar) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: UnicodeScalar) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: UnicodeScalar) -> Bool
+
+    let isWhitespace: Bool {
+        let n = this.value
+        return (n >= 9 && n <= 13) || n == 32 || n == 133 || n == 160 || n == 5760 ||
+            (n >= 8192 && n <= 8202) || n == 8232 || n == 8233 || n == 8239 ||
+            n == 8287 || n == 12288
+    }
+}
+
+@intrinsic("stringIndex")
+export data class StringIndex: Comparable {
+    @intrinsic("scalar.equals") func equals(other: StringIndex) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: StringIndex) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: StringIndex) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: StringIndex) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: StringIndex) -> Bool
+}
+
+@intrinsic("string")
+@literal("string", inferred: yes)
+export data class String: Comparable, MapKey, Traversable<UnicodeScalar> {
+    @intrinsic("scalar.equals") func equals(other: String) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: String) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: String) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: String) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: String) -> Bool
+    @intrinsic("string.add") @operator("+") func adding(other: String) -> String
+    @intrinsic("string.isEmpty") let isEmpty: Bool
+    @intrinsic("string.scalarCount")
+    let scalarCount: Int32 {
+        var count = 0
+        for scalar in this { count += 1 }
+        return count
+    }
+
+    @intrinsic("string.utf8Count")
+    let utf8Count: Int32 {
+        var count = 0
+        for scalar in this {
+            if scalar.value < 128 { count += 1 }
+            else if scalar.value < 2048 { count += 2 }
+            else if scalar.value < 65536 { count += 3 }
+            else { count += 4 }
+        }
+        return count
+    }
+
+    @intrinsic("string.startsWith") func startsWith(prefix: String) -> Bool
+    @intrinsic("string.endsWith") func endsWith(suffix: String) -> Bool
+    @intrinsic("string.contains") func contains(part: String) -> Bool
+    @intrinsic("string.sliceScalars") func sliceScalars(start: Int32, end: Int32) -> String
+    @intrinsic("string.startIndex") let startIndex: StringIndex
+    @intrinsic("string.endIndex") let endIndex: StringIndex
+    @intrinsic("string.indexAfter") func indexAfter(index: StringIndex) -> StringIndex
+    @intrinsic("string.indexBefore") func indexBefore(index: StringIndex) -> StringIndex
+    @intrinsic("string.scalarAt") @operator("[]") func scalarAt(index: StringIndex) -> UnicodeScalar
+    @intrinsic("string.slice") func slice(start: StringIndex, end: StringIndex) -> String
+
+    func trim() -> String {
+        var start = this.startIndex
+        var end = this.endIndex
+        while start != end && this[start].isWhitespace {
+            start = this.indexAfter(start)
+        }
+        while start != end {
+            let previous = this.indexBefore(end)
+            if !this[previous].isWhitespace { break }
+            end = previous
+        }
+        return this.slice(start, end)
+    }
+
+    // On mismatch leave the cursor at the start of the candidate.
+    func matchEnd(start: StringIndex, part: String) -> StringIndex {
+        var i = start
+        for scalar in part {
+            if i == this.endIndex || this[i] != scalar { return start }
+            i = this.indexAfter(i)
+        }
+        return i
+    }
+
+    func replace(part: String, replacement: String) -> String {
+        if part.isEmpty { return this }
+        var result = ""
+        var start = this.startIndex
+        var i = start
+        while i != this.endIndex {
+            let end = this.matchEnd(i, part)
+            if end == i {
+                i = this.indexAfter(i)
+            } else {
+                result = result + this.slice(start, i) + replacement
+                start = end
+                i = end
+            }
+        }
+        return result + this.slice(start, i)
+    }
+}
+
+@intrinsic("i8")
+@literal("integer")
+export data class Int8: SignedInteger, MapKey {
+    @intrinsic("number.minValue") static let min: Int8
+    @intrinsic("number.maxValue") static let max: Int8
+    @intrinsic("scalar.equals") func equals(other: Int8) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: Int8) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: Int8) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: Int8) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: Int8) -> Bool
+    @intrinsic("number.add") func adding(other: Int8) -> Int8
+    @intrinsic("number.subtract") func subtracting(other: Int8) -> Int8
+    @intrinsic("number.multiply") func multiplied(other: Int8) -> Int8
+    @intrinsic("number.divide") func divided(other: Int8) -> Int8
+    @intrinsic("number.negate") func negated() -> Int8
+    @intrinsic("number.abs") func abs() -> Int8
+    @intrinsic("integer.remainder") func remainder(other: Int8) -> Int8
+    inline func isEven() -> Bool { return this % 2 == 0 }
+}
+
+@intrinsic("i16")
+@literal("integer")
+export data class Int16: SignedInteger, MapKey {
+    @intrinsic("number.minValue") static let min: Int16
+    @intrinsic("number.maxValue") static let max: Int16
+    @intrinsic("scalar.equals") func equals(other: Int16) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: Int16) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: Int16) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: Int16) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: Int16) -> Bool
+    @intrinsic("number.add") func adding(other: Int16) -> Int16
+    @intrinsic("number.subtract") func subtracting(other: Int16) -> Int16
+    @intrinsic("number.multiply") func multiplied(other: Int16) -> Int16
+    @intrinsic("number.divide") func divided(other: Int16) -> Int16
+    @intrinsic("number.negate") func negated() -> Int16
+    @intrinsic("number.abs") func abs() -> Int16
+    @intrinsic("integer.remainder") func remainder(other: Int16) -> Int16
+    inline func isEven() -> Bool { return this % 2 == 0 }
+}
+
+@intrinsic("i32")
+@literal("integer", inferred: yes)
+export data class Int32: SignedInteger, MapKey {
+    @intrinsic("number.minValue") static let min: Int32
+    @intrinsic("number.maxValue") static let max: Int32
+    @intrinsic("scalar.equals") func equals(other: Int32) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: Int32) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: Int32) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: Int32) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: Int32) -> Bool
+    @intrinsic("number.add") func adding(other: Int32) -> Int32
+    @intrinsic("number.subtract") func subtracting(other: Int32) -> Int32
+    @intrinsic("number.multiply") func multiplied(other: Int32) -> Int32
+    @intrinsic("number.divide") func divided(other: Int32) -> Int32
+    @intrinsic("number.negate") func negated() -> Int32
+    @intrinsic("number.abs") func abs() -> Int32
+    @intrinsic("integer.remainder") func remainder(other: Int32) -> Int32
+    inline func isEven() -> Bool { return this % 2 == 0 }
+}
+
+@intrinsic("i64")
+@literal("integer")
+export data class Int64: SignedInteger, MapKey {
+    @intrinsic("number.minValue") static let min: Int64
+    @intrinsic("number.maxValue") static let max: Int64
+    @intrinsic("scalar.equals") func equals(other: Int64) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: Int64) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: Int64) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: Int64) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: Int64) -> Bool
+    @intrinsic("number.add") func adding(other: Int64) -> Int64
+    @intrinsic("number.subtract") func subtracting(other: Int64) -> Int64
+    @intrinsic("number.multiply") func multiplied(other: Int64) -> Int64
+    @intrinsic("number.divide") func divided(other: Int64) -> Int64
+    @intrinsic("number.negate") func negated() -> Int64
+    @intrinsic("number.abs") func abs() -> Int64
+    @intrinsic("integer.remainder") func remainder(other: Int64) -> Int64
+    inline func isEven() -> Bool { return this % 2 == 0 }
+}
+
+@intrinsic("u8")
+@literal("integer")
+export data class UInt8: UnsignedInteger, MapKey {
+    @intrinsic("number.minValue") static let min: UInt8
+    @intrinsic("number.maxValue") static let max: UInt8
+    @intrinsic("scalar.equals") func equals(other: UInt8) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: UInt8) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: UInt8) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: UInt8) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: UInt8) -> Bool
+    @intrinsic("number.add") func adding(other: UInt8) -> UInt8
+    @intrinsic("number.subtract") func subtracting(other: UInt8) -> UInt8
+    @intrinsic("number.multiply") func multiplied(other: UInt8) -> UInt8
+    @intrinsic("number.divide") func divided(other: UInt8) -> UInt8
+    @intrinsic("integer.remainder") func remainder(other: UInt8) -> UInt8
+    inline func isEven() -> Bool { return this % 2 == 0 }
+}
+
+@intrinsic("u16")
+@literal("integer")
+export data class UInt16: UnsignedInteger, MapKey {
+    @intrinsic("number.minValue") static let min: UInt16
+    @intrinsic("number.maxValue") static let max: UInt16
+    @intrinsic("scalar.equals") func equals(other: UInt16) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: UInt16) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: UInt16) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: UInt16) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: UInt16) -> Bool
+    @intrinsic("number.add") func adding(other: UInt16) -> UInt16
+    @intrinsic("number.subtract") func subtracting(other: UInt16) -> UInt16
+    @intrinsic("number.multiply") func multiplied(other: UInt16) -> UInt16
+    @intrinsic("number.divide") func divided(other: UInt16) -> UInt16
+    @intrinsic("integer.remainder") func remainder(other: UInt16) -> UInt16
+    inline func isEven() -> Bool { return this % 2 == 0 }
+}
+
+@intrinsic("u32")
+@literal("integer")
+export data class UInt32: UnsignedInteger, MapKey {
+    @intrinsic("number.minValue") static let min: UInt32
+    @intrinsic("number.maxValue") static let max: UInt32
+    @intrinsic("scalar.equals") func equals(other: UInt32) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: UInt32) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: UInt32) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: UInt32) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: UInt32) -> Bool
+    @intrinsic("number.add") func adding(other: UInt32) -> UInt32
+    @intrinsic("number.subtract") func subtracting(other: UInt32) -> UInt32
+    @intrinsic("number.multiply") func multiplied(other: UInt32) -> UInt32
+    @intrinsic("number.divide") func divided(other: UInt32) -> UInt32
+    @intrinsic("integer.remainder") func remainder(other: UInt32) -> UInt32
+    inline func isEven() -> Bool { return this % 2 == 0 }
+}
+
+@intrinsic("u64")
+@literal("integer")
+export data class UInt64: UnsignedInteger, MapKey {
+    @intrinsic("number.minValue") static let min: UInt64
+    @intrinsic("number.maxValue") static let max: UInt64
+    @intrinsic("scalar.equals") func equals(other: UInt64) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: UInt64) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: UInt64) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: UInt64) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: UInt64) -> Bool
+    @intrinsic("number.add") func adding(other: UInt64) -> UInt64
+    @intrinsic("number.subtract") func subtracting(other: UInt64) -> UInt64
+    @intrinsic("number.multiply") func multiplied(other: UInt64) -> UInt64
+    @intrinsic("number.divide") func divided(other: UInt64) -> UInt64
+    @intrinsic("integer.remainder") func remainder(other: UInt64) -> UInt64
+    inline func isEven() -> Bool { return this % 2 == 0 }
+}
+
+@intrinsic("f32")
+@literal("integer")
+@literal("decimal")
+export data class Float32: FloatingPoint, MapKey {
+    @intrinsic("number.minValue") static let min: Float32
+    @intrinsic("number.maxValue") static let max: Float32
+    @intrinsic("scalar.equals") func equals(other: Float32) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: Float32) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: Float32) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: Float32) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: Float32) -> Bool
+    @intrinsic("number.add") func adding(other: Float32) -> Float32
+    @intrinsic("number.subtract") func subtracting(other: Float32) -> Float32
+    @intrinsic("number.multiply") func multiplied(other: Float32) -> Float32
+    @intrinsic("number.divide") func divided(other: Float32) -> Float32
+    @intrinsic("number.negate") func negated() -> Float32
+    @intrinsic("number.abs") func abs() -> Float32
+    @intrinsic("float.isNaN") let isNaN: Bool
+    @intrinsic("float.isFinite") let isFinite: Bool
+    @intrinsic("float.rounded") func rounded() -> Float32
+    @intrinsic("float.floor") func floor() -> Float32
+    @intrinsic("float.ceil") func ceil() -> Float32
+}
+
+@intrinsic("f64")
+@literal("integer")
+@literal("decimal", inferred: yes)
+export data class Float64: FloatingPoint, MapKey {
+    @intrinsic("number.minValue") static let min: Float64
+    @intrinsic("number.maxValue") static let max: Float64
+    @intrinsic("scalar.equals") func equals(other: Float64) -> Bool
+    @intrinsic("scalar.lessThan") func lessThan(other: Float64) -> Bool
+    @intrinsic("scalar.lessEqual") @operator("<=") func lessEqual(other: Float64) -> Bool
+    @intrinsic("scalar.greaterThan") @operator(">") func greaterThan(other: Float64) -> Bool
+    @intrinsic("scalar.greaterEqual") @operator(">=") func greaterEqual(other: Float64) -> Bool
+    @intrinsic("number.add") func adding(other: Float64) -> Float64
+    @intrinsic("number.subtract") func subtracting(other: Float64) -> Float64
+    @intrinsic("number.multiply") func multiplied(other: Float64) -> Float64
+    @intrinsic("number.divide") func divided(other: Float64) -> Float64
+    @intrinsic("number.negate") func negated() -> Float64
+    @intrinsic("number.abs") func abs() -> Float64
+    @intrinsic("float.isNaN") let isNaN: Bool
+    @intrinsic("float.isFinite") let isFinite: Bool
+    @intrinsic("float.rounded") func rounded() -> Float64
+    @intrinsic("float.floor") func floor() -> Float64
+    @intrinsic("float.ceil") func ceil() -> Float64
+}

@@ -3,7 +3,7 @@ import SIMD
 import "Glyphs.meta"
 import "Stage.meta"
 
-struct ResetMotion {
+data class ResetMotion {
     let start: List<Float64x2>
     let target: Outline
 }
@@ -68,7 +68,7 @@ export class Rasterizer {
     func reset() {
         this.demo = false
         this.grabbed = -1
-        this.home = ResetMotion(this.path().points, glyph(this.selected))
+        this.home = ResetMotion(this.path().points.toList(), glyph(this.selected))
         this.remaining = 1.0
         this.velocity = 0.0
     }
@@ -188,10 +188,10 @@ export class Rasterizer {
         drawOutline(c, left, path, hover)
         if let runs = this.pixels { drawPixels(c, right, runs, n) }
         right.grid(c, n)
-        let row = truncate(this.scanY * Float64(n))
+        let row = Int32(clamping: this.scanY * Float64(n))
         let y = (Float64(row) + 0.5) / Float64(n)
-        var hits = listOf<Crossing>()
-        intersect(path.edges, y, &hits)
+        let hits = mutableListOf<Crossing>()
+        intersect(path.edges, y, hits)
         scan(c, left, hits, y, row)
         scan(c, right, hits, y, row)
     }

@@ -10,23 +10,25 @@ export enum JSONError {
 }
 
 @native("JSONIterator")
-external struct JSONIterator<T> {
+class JSONIterator<T>: Iterator<T> {
     func hasNext() -> Bool
-    mutating func next() -> T
+    func next() -> T
 }
 
-export struct JSONMember {
+export data class JSONMember {
     let key: String
     let value: JSONValue
 }
 
 @native("JSONMembers")
-external struct JSONMembers {
+data class JSONMembers: Iterable<JSONMember> {
+    type Cursor = JSONIterator<JSONMember>
     func iterator() -> JSONIterator<JSONMember>
 }
 
 @native("JSONValue")
-external class JSONValue {
+class JSONValue: Iterable<JSONValue> {
+    type Cursor = JSONIterator<JSONValue>
     let kind: JSONKind
     let size: Int32?
 
@@ -46,7 +48,7 @@ external class JSONValue {
 
 // The Result overloads propagate the first failed child to the outer build.
 @native("JSONObjectBuilder")
-external class JSONObjectBuilder {
+class JSONObjectBuilder {
     @operator("[]=")
     func put(key: String, value: String)
     @operator("[]=")
@@ -59,18 +61,22 @@ external class JSONObjectBuilder {
     @operator("[]=")
     #if js
     @native("putValue")
+    #else
+    @native("put")
     #endif
     func put(key: String, value: JSONValue)
 
     @operator("[]=")
     #if js
     @native("putResult")
+    #else
+    @native("put")
     #endif
     func put(key: String, value: Result<JSONValue, JSONError>)
 }
 
 @native("JSONArrayBuilder")
-external class JSONArrayBuilder {
+class JSONArrayBuilder {
     func add(value: String)
     func add(value: Bool)
     func add(value: Int32)
@@ -78,37 +84,41 @@ external class JSONArrayBuilder {
 
     #if js
     @native("addValue")
+    #else
+    @native("add")
     #endif
     func add(value: JSONValue)
 
     #if js
     @native("addResult")
+    #else
+    @native("add")
     #endif
     func add(value: Result<JSONValue, JSONError>)
 }
 
 @native("parseJSON")
-external func parseJSON(text: String) -> Result<JSONValue, JSONError>
+func parseJSON(text: String) -> Result<JSONValue, JSONError>
 
 @native("stringifyJSON")
-external func stringifyJSON(value: JSONValue) -> Result<String, JSONError>
+func stringifyJSON(value: JSONValue) -> Result<String, JSONError>
 
 @native("jsonNull")
-external func jsonNull() -> JSONValue
+func jsonNull() -> JSONValue
 @native("jsonString")
-external func jsonString(value: String) -> JSONValue
+func jsonString(value: String) -> JSONValue
 @native("jsonBool")
-external func jsonBool(value: Bool) -> JSONValue
+func jsonBool(value: Bool) -> JSONValue
 @native("jsonInt32")
-external func jsonInt32(value: Int32) -> JSONValue
+func jsonInt32(value: Int32) -> JSONValue
 @native("jsonFloat64")
-external func jsonFloat64(value: Float64) -> Result<JSONValue, JSONError>
+func jsonFloat64(value: Float64) -> Result<JSONValue, JSONError>
 
 @native("jsonObject")
-external func jsonObject(build: (JSONObjectBuilder) -> Unit) -> Result<JSONValue, JSONError>
+func jsonObject(build: (JSONObjectBuilder) -> Unit) -> Result<JSONValue, JSONError>
 
 @native("jsonArray")
-external func jsonArray(build: (JSONArrayBuilder) -> Unit) -> Result<JSONValue, JSONError>
+func jsonArray(build: (JSONArrayBuilder) -> Unit) -> Result<JSONValue, JSONError>
 
 func stringifyJSONResult(result: Result<JSONValue, JSONError>) -> Result<String, JSONError> {
     return switch result {

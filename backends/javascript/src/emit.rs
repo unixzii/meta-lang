@@ -15,7 +15,7 @@ impl<'a> Generator<'a> {
             .module
             .types
             .values()
-            .filter(|d| !d.meta.external && d.kind != Kind::Interface)
+            .filter(|d| !d.meta.host && d.meta.intrinsic.is_none() && d.kind != Kind::Interface)
         {
             let prefix = export(&data.meta);
             let name = &data.name.text;
@@ -33,8 +33,11 @@ impl<'a> Generator<'a> {
                         let mut fields = vec![format!("tag: {key}")];
                         for (i, field) in case.fields.iter().enumerate() {
                             let arg = format!("arg{i}");
-                            let value = self.checked(&field.ty, arg.clone(), data.meta.exported);
-                            let value = self.copy(field.ty, value);
+                            let value = if data.meta.exported {
+                                self.boundary(field.ty, &arg, true)
+                            } else {
+                                arg.clone()
+                            };
                             params.push(arg);
                             fields.push(format!("[{}]: {value}", quote(&case.key(i))));
                         }
@@ -62,8 +65,45 @@ impl<'a> Generator<'a> {
             if inits.len() > 1 {
                 w.line(format!("const __metaInit_{name} = Symbol();"));
             }
+            if data.kind == Kind::Data
+                && (self.usage.copies.contains(name) || !data.type_params.is_empty())
+            {
+                w.line(format!("const __metaReplace_{name} = Symbol();"));
+            }
+            let private_fields = || {
+                data.fields
+                    .iter()
+                    .filter(|f| data.kind == Kind::Data && f.meta.access == Access::Private)
+            };
+            for field in private_fields() {
+                w.line(format!("let __metaField${name}${};", field.name.text));
+            }
             w.open_fmt(format_args!("{prefix}class {name}{base}"));
-            if data.kind == Kind::Struct {
+            // Synthesized equality outside the class must still read private fields.
+            for field in private_fields() {
+                let key = &field.name.text;
+                w.line(format!(
+                    "static {{ __metaField${name}${key} = value => value.#{key}; }}"
+                ));
+            }
+            for field in &data.fields {
+                let key = member(&field.meta, &field.name.text);
+                if self.protect(field) {
+                    let slot = format!("#__metaField_{key}");
+                    let read = self.boundary(field.ty, &format!("this.{slot}"), false);
+                    w.line(format!("{slot};"));
+                    w.line(format!("get {key}() {{ return {read}; }}"));
+                    if field.mutable {
+                        let value = self.boundary(field.ty, "value", true);
+                        w.line(format!("set {key}(value) {{ this.{slot} = {value}; }}"));
+                    }
+                } else {
+                    w.line(format!("{key};"));
+                }
+            }
+            if inits.len() > 1 {
+                self.constructors(data, inits, &mut w);
+            } else if data.kind == Kind::Data && inits.is_empty() {
                 let params = data
                     .fields
                     .iter()
@@ -71,60 +111,45 @@ impl<'a> Generator<'a> {
                     .collect::<Vec<_>>()
                     .join(", ");
                 w.open_fmt(format_args!("constructor({params})"));
+                self.replacement(data, &mut w);
                 for field in &data.fields {
-                    let n = &field.name.text;
-                    let value = self.checked(&field.ty, local(n), data.meta.exported);
-                    let value = self.copy(field.ty, value);
-                    if !field.mutable && data.fields.iter().any(|f| f.mutable) {
-                        w.line_fmt(format_args!("Object.defineProperty(this, {}, {{ value: {value}, enumerable: true }});", quote(n)));
+                    let value = local(&field.name.text);
+                    let value = if data.meta.exported {
+                        self.boundary(field.ty, &value, true)
                     } else {
-                        w.line_fmt(format_args!("this.{n} = {value};"));
-                    }
+                        value
+                    };
+                    w.line(format!("this.{} = {value};", self.storage(field)));
                 }
-                if data.fields.iter().all(|f| !f.mutable) {
-                    w.line("Object.freeze(this);");
-                }
+                w.line("Object.freeze(this);");
                 w.close();
-                if data.fields.iter().any(|f| f.mutable) {
-                    let args = data
-                        .fields
-                        .iter()
-                        .map(|f| format!("this.{}", f.name.text))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    w.line(format!("__metaCopy() {{ return new {name}({args}); }}"));
-                }
             } else {
-                for field in &data.fields {
-                    w.line_fmt(format_args!("{};", member(&field.meta, &field.name.text)));
-                }
-                if inits.len() > 1 {
-                    self.constructors(data, inits, &mut w);
-                } else {
-                    let init = data.constructor();
-                    w.open(format!(
-                        "constructor({})",
-                        init.map(params).unwrap_or_default()
-                    ));
-                    self.initialize(data, init, &mut w);
-                    w.close();
-                }
-                self.factories(data, inits, &mut w);
+                let init = data.constructor();
+                w.open(format!(
+                    "constructor({})",
+                    init.map(params).unwrap_or_default()
+                ));
+                self.replacement(data, &mut w);
+                self.initialize(data, init, &mut w);
+                w.close();
             }
-            for f in data
-                .methods
-                .values()
-                .filter(|f| f.emitted() && !f.is_init())
-            {
+            self.factories(data, inits, &mut w);
+            for f in data.methods.values().filter(|f| {
+                !f.is_init()
+                    && (f.emitted() || (f.inline && f.meta.operator == Some(Operator::Equal)))
+            }) {
                 w.blank();
                 w.open_fmt(format_args!(
                     "{}{}({})",
-                    async_prefix(f.is_async),
+                    if f.meta.getter {
+                        "get "
+                    } else {
+                        async_prefix(f.is_async)
+                    },
                     self.method(f),
                     params(f)
                 ));
-                self.check_params(f, &mut w);
-                self.block(&f.pool, &f.body, &mut w);
+                self.function_body(f, &mut w);
                 w.close();
                 for slot in self.dispatch.bridges(f) {
                     let method = self.method(f);
@@ -137,7 +162,31 @@ impl<'a> Generator<'a> {
             w.close();
             w.blank();
         }
+        for data in self
+            .module
+            .types
+            .values()
+            .filter(|d| d.meta.host || d.meta.intrinsic.is_some())
+        {
+            for f in data.methods.values() {
+                if !self.usage.helper(f) || f.is_init() {
+                    continue;
+                }
+                w.open(format!(
+                    "{}function {}({})",
+                    async_prefix(f.is_async),
+                    operations::helper_name(f),
+                    params(f)
+                ));
+                // Private helpers are called exclusively with typed Meta values.
+                self.block(&f.pool, &f.body, &mut w);
+                w.close();
+            }
+        }
         for f in self.module.functions.values().filter(|f| f.emitted()) {
+            if f.meta.trusted && !f.meta.exported && !self.usage.helper(f) {
+                continue;
+            }
             w.open_fmt(format_args!(
                 "{}{}function {}({})",
                 if overloads::overloaded(self.module, f) {
@@ -153,13 +202,54 @@ impl<'a> Generator<'a> {
                 },
                 params(f)
             ));
-            self.check_params(f, &mut w);
-            self.block(&f.pool, &f.body, &mut w);
+            self.function_body(f, &mut w);
             w.close();
             w.blank();
         }
         self.wrappers(&self.module.functions, &mut w);
+        self.projectors(&mut w);
         w.finish()
+    }
+
+    fn protect(&self, field: &Field) -> bool {
+        field.meta.exported
+            && field.meta.access != Access::Private
+            && self.boundary(field.ty, "v", false) != "v"
+    }
+
+    pub(super) fn storage(&self, field: &Field) -> String {
+        if self.protect(field) {
+            format!("#__metaField_{}", field.name.text)
+        } else {
+            member(&field.meta, &field.name.text)
+        }
+    }
+
+    fn function_body(&mut self, f: &Function, w: &mut Writer) {
+        self.check_params(f, w);
+        self.returning = f.meta.exported.then_some(f.result);
+        self.block(&f.pool, &f.body, w);
+        self.returning = None;
+    }
+
+    // A replacement is already typed. Bypass user initializers, including
+    // their side effects, and share every field omitted at the call site.
+    fn replacement(&self, data: &Nominal, w: &mut Writer) {
+        if data.kind != Kind::Data
+            || (!self.usage.copies.contains(&data.name.text) && data.type_params.is_empty())
+        {
+            return;
+        }
+        w.open(format!(
+            "if (arguments[0] === __metaReplace_{})",
+            data.name.text
+        ));
+        for (i, field) in data.fields.iter().enumerate() {
+            let key = self.storage(field);
+            w.line(format!("this.{key} = Object.hasOwn(arguments[2], {i}) ? arguments[2][{i}] : arguments[1].{key};"));
+        }
+        w.line("return Object.freeze(this);");
+        w.close();
     }
 
     fn initialize(&mut self, data: &Nominal, init: Option<&Function>, w: &mut Writer) {
@@ -168,18 +258,18 @@ impl<'a> Generator<'a> {
             self.check_params(f, w);
         }
         if let Some((_, args)) = &plan.super_call {
-            let args = self.scoped(w, |js| js.args(&plan.pool, args));
+            let args = self.args(&plan.pool, args);
             w.line(format!("super({args});"));
         }
         for (field, expr) in data.fields.iter().zip(&plan.fields) {
-            let value = self.statement_value(&plan.pool, expr, w);
-            w.line(format!(
-                "this.{} = {value};",
-                member(&field.meta, &field.name.text)
-            ));
+            let value = self.expr(&plan.pool, expr);
+            w.line(format!("this.{} = {value};", self.storage(field)));
         }
         if let Some(f) = init {
             self.block(&f.pool, &f.body, w);
+        }
+        if data.kind == Kind::Data {
+            w.line("Object.freeze(this);");
         }
     }
 
@@ -188,9 +278,10 @@ impl<'a> Generator<'a> {
     fn constructors(&mut self, data: &Nominal, inits: &[Function], w: &mut Writer) {
         let name = &data.name.text;
         w.open("constructor(...__metaArgs)");
-        w.line("let __metaIndex = -1;");
+        self.replacement(data, w);
+        w.line("let __metaInitializer = -1;");
         w.open(format!("if (__metaArgs[0] === __metaInit_{name})"));
-        w.line("__metaIndex = __metaArgs[1];");
+        w.line("__metaInitializer = __metaArgs[1];");
         w.line("__metaArgs = __metaArgs[2];");
         w.close();
         for f in inits
@@ -198,13 +289,13 @@ impl<'a> Generator<'a> {
             .filter(|f| f.meta.exported && f.meta.js_name.is_none())
         {
             w.line(format!(
-                "else if ({}) __metaIndex = {};",
+                "else if ({}) __metaInitializer = {};",
                 overloads::guard(self.module, f),
                 f.id.index
             ));
         }
         for f in inits {
-            w.open(format!("if (__metaIndex === {})", f.id.index));
+            w.open(format!("if (__metaInitializer === {})", f.id.index));
             if !f.params.is_empty() {
                 w.line(format!("let [{}] = __metaArgs;", params(f)));
             }
@@ -243,75 +334,6 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn check_params(&mut self, f: &Function, w: &mut Writer) {
-        if !f.meta.exported {
-            return;
-        }
-        for p in &f.params {
-            let name = local(&p.name.text);
-            let n = if p.inout {
-                format!("{name}.value")
-            } else {
-                name
-            };
-            let checked = self.checked(&p.ty, n.clone(), true);
-            // A native caller can retain and mutate the original in a callback.
-            let checked = if p.inout {
-                checked
-            } else {
-                self.copy(p.ty, checked)
-            };
-            if n != checked {
-                w.line_fmt(format_args!("{n} = {checked};"));
-            }
-        }
-    }
-
-    pub(super) fn checked(&mut self, ty: &Ty, name: String, enabled: bool) -> String {
-        if !enabled {
-            return name;
-        }
-        match self.module.kind(*ty) {
-            TyKind::Function(_) => {
-                self.features.callbacks = true;
-                format!("__metaCallback({name})")
-            }
-            TyKind::Text => {
-                self.features.text = true;
-                format!("__metaText({name})")
-            }
-            TyKind::F32 => {
-                self.features.float32 = true;
-                format!("__metaFloat32({name})")
-            }
-            TyKind::U8 => {
-                self.features.uint8 = true;
-                format!("__metaUInt8({name})")
-            }
-            TyKind::I32 | TyKind::Bool | TyKind::F64 => {
-                self.features.arithmetic = true;
-                format!("__meta{}({name})", self.module.name(*ty))
-            }
-            TyKind::Optional(inner) => {
-                let checked = self.checked(&inner, name.clone(), true);
-                format!("({name} === null ? null : {checked})")
-            }
-            TyKind::Named(n, _)
-                if !self.module.types[n].meta.external
-                    && self.module.types[n].kind == Kind::Struct =>
-            {
-                let args = self.module.types[n]
-                    .fields
-                    .iter()
-                    .map(|f| format!("{name}.{}", f.name.text))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                format!("({name} instanceof {n} ? {name} : new {n}({args}))")
-            }
-            _ => name,
-        }
-    }
-
     fn pattern(
         &self,
         pool: &ExprPool,
@@ -331,7 +353,10 @@ impl<'a> Generator<'a> {
             }
             PatternKind::Test(Test::Null, _) => tests.push(format!("{value} === null")),
             PatternKind::Test(Test::Bool(b), _) => tests.push(format!("{value} === {b}")),
-            PatternKind::Test(Test::Int(n), _) => tests.push(format!("{value} === {n}")),
+            PatternKind::Test(Test::Int(n), _) => tests.push(format!(
+                "{value} === {}",
+                operations::int_literal(pattern.ty, *n)
+            )),
             PatternKind::Test(Test::Text(s), _) => tests.push(format!("{value} === {}", quote(s))),
             PatternKind::Test(Test::Case(index), children) => {
                 let data = &self.module.types[self.module.name(pattern.ty)];
@@ -363,7 +388,7 @@ impl<'a> Generator<'a> {
         let tmp = self.temp();
         let done = self.temp();
         w.open(format!("{done}:"));
-        let subject = self.statement_value(pool, &pool.nodes[value], w);
+        let subject = self.expr(pool, &pool.nodes[value]);
         w.line_fmt(format_args!("const {tmp} = {subject};"));
         for arm in arms {
             let mut tests = Vec::new();
@@ -385,7 +410,7 @@ impl<'a> Generator<'a> {
                 w.line(binding);
             }
             if let Some(guard) = arm.guard {
-                let test = self.statement_value(pool, &pool.nodes[guard], w);
+                let test = self.expr(pool, &pool.nodes[guard]);
                 w.open_fmt(format_args!("if ({test})"));
             }
             if emit(self, &arm.body, w) {
@@ -409,7 +434,7 @@ impl<'a> Generator<'a> {
                     ..
                 } => {
                     let keyword = if *mutable { "let" } else { "const" };
-                    let value = self.statement_value(pool, &pool.nodes[*value], w);
+                    let value = self.expr(pool, &pool.nodes[*value]);
                     w.line_fmt(format_args!(
                         "{keyword} {} = {value};",
                         escaped(&name.name(self.module))
@@ -419,11 +444,19 @@ impl<'a> Generator<'a> {
                     self.assignment(pool, &pool.nodes[*target], *op, &pool.nodes[*value], w);
                 }
                 Stmt::Expr(expr) => {
-                    self.expression_statement(pool, &pool.nodes[*expr], w);
+                    w.line(format!("{};", self.expr(pool, &pool.nodes[*expr])));
                 }
                 Stmt::Return(None) => w.line("return;"),
                 Stmt::Return(Some(value)) => {
-                    let value = self.statement_value(pool, &pool.nodes[*value], w);
+                    let result = &pool.nodes[*value];
+                    let value = self.expr(pool, result);
+                    let value = if let Some(ty) = self.returning
+                        && !self.fresh_snapshot(result)
+                    {
+                        self.boundary(ty, &value, false)
+                    } else {
+                        value
+                    };
                     w.line_fmt(format_args!("return {value};"));
                 }
                 Stmt::If {
@@ -432,7 +465,7 @@ impl<'a> Generator<'a> {
                     yes,
                     no,
                 } => {
-                    let expr = self.statement_value(pool, &pool.nodes[*condition], w);
+                    let expr = self.expr(pool, &pool.nodes[*condition]);
                     if let Some(n) = binding {
                         let tmp = self.temp();
                         w.line_fmt(format_args!("const {tmp} = {expr};"));
@@ -449,9 +482,90 @@ impl<'a> Generator<'a> {
                     w.close();
                 }
                 Stmt::While(expr, body) => {
-                    let test = self.scoped(w, |js| js.operand(pool, &pool.nodes[*expr]));
+                    let test = self.operand(pool, &pool.nodes[*expr]);
                     w.open_fmt(format_args!("while ({test})"));
                     self.block(pool, body, w);
+                    w.close();
+                }
+                Stmt::ForEach {
+                    source,
+                    plan,
+                    name,
+                    body,
+                    element,
+                } => {
+                    let source_value = self.expr(pool, &pool.nodes[*source]);
+                    let src = self.temp();
+                    w.line(format!("const {src} = {source_value};"));
+                    let binding = local(&name.name(self.module));
+                    let depth = self.entries.len();
+                    match plan {
+                        Iteration::Intrinsic(Intrinsic::Text) => {
+                            let text = self.temp();
+                            w.open(format!("for (const {text} of {src})"));
+                            w.line(format!("const {binding} = {text}.codePointAt(0);"));
+                        }
+                        Iteration::Intrinsic(Intrinsic::Map | Intrinsic::MutableMap) => {
+                            let key = self.temp();
+                            let value = self.temp();
+                            w.open(format!("for (const [{key}, {value}] of {src})"));
+                            let mut value = value;
+                            let ty = self.module.args(*element)[1];
+                            if matches!(plan, Iteration::Intrinsic(Intrinsic::MutableMap))
+                                && (self.snapshot(ty) || ty == Ty::F32)
+                            {
+                                let item = self.boundary(ty, &value, true);
+                                value = self.temp();
+                                w.line(format!("const {value} = {item};"));
+                            }
+                            if fields_only(pool, *name, *element) {
+                                self.entries.push((*name, *element, key, value));
+                            } else {
+                                w.line(format!("const {binding} = new MapEntry({key}, {value});"));
+                            }
+                        }
+                        Iteration::Intrinsic(Intrinsic::MutableList | Intrinsic::MutableSet)
+                            if self.snapshot(*element) || *element == Ty::F32 =>
+                        {
+                            let item = self.temp();
+                            w.open(format!("for (const {item} of {src})"));
+                            w.line(format!(
+                                "const {binding} = {};",
+                                self.boundary(*element, &item, true)
+                            ));
+                        }
+                        Iteration::Intrinsic(_) => {
+                            w.open(format!("for (const {binding} of {src})"))
+                        }
+                        Iteration::Generic(_) => {
+                            let factory = if self
+                                .module
+                                .types
+                                .values()
+                                .any(|d| d.meta.intrinsic == Some(Intrinsic::Map))
+                            {
+                                "(k, v) => new MapEntry(k, v)"
+                            } else {
+                                "undefined"
+                            };
+                            w.open(format!(
+                                "for (const {binding} of __metaTraversal({src}, {factory}))"
+                            ));
+                        }
+                        Iteration::Iterator {
+                            iterator,
+                            has_next,
+                            next,
+                        } => {
+                            let cursor = self.temp();
+                            let method = |id| self.method(self.module.function(id));
+                            w.line(format!("const {cursor} = {src}.{}();", method(iterator)));
+                            w.open(format!("while ({cursor}.{}())", method(has_next)));
+                            w.line(format!("const {binding} = {cursor}.{}();", method(next)));
+                        }
+                    }
+                    self.block(pool, body, w);
+                    self.entries.truncate(depth);
                     w.close();
                 }
                 Stmt::Switch { value, arms, .. } => {
@@ -468,4 +582,24 @@ impl<'a> Generator<'a> {
             }
         }
     }
+}
+
+// A use through a field can read its native loop binding directly. Any other
+// use, including passing the record to a closure, needs a materialized entry.
+fn fields_only(pool: &ExprPool, name: LocalId, element: Ty) -> bool {
+    let reads =
+        |expr: &Expr| expr.ty == element && matches!(expr.node, Node::Local(id) if id == name);
+    let mut uses = 0;
+    let mut fields = 0;
+    for expr in pool.nodes.as_slice() {
+        if reads(expr) {
+            uses += 1;
+        }
+        match &expr.node {
+            Node::Field { receiver, .. } if reads(&pool.nodes[*receiver]) => fields += 1,
+            Node::Closure(_) => return false,
+            _ => {}
+        }
+    }
+    uses == fields
 }

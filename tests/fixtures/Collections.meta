@@ -1,50 +1,29 @@
 import Collections
 
-func changeFirst(values: inout List<Int32>) -> Int32 {
-    values[0] = 3
-    return 0
-}
-
-export func listProbe() -> Int32 {
-    var numbers = listOf(42)
-    if numbers[changeFirst(&numbers)] != 42 || numbers[0] != 3 { return -3 }
-    var values = listOf(1, 2)
-    let before: List<Int32> = values
-    var cursor = values.iterator()
-    let first = cursor.next()
-    var other = cursor
-    values.add(3)
-    if first != 1 || cursor.next() != 2 || other.next() != 2 { return -1 }
-    if cursor.hasNext() || other.hasNext() { return -2 }
-    return values.size * 10 + before.size
-}
-
-// Forward references propagate the key requirement through both wrappers.
 export func lookup<ID, V>(index: IndexStore<ID, V>, key: ID) -> V? {
     return index.cache.storage[key]
 }
 
-export struct IndexStore<ID, V> {
+export data class IndexStore<ID, V> {
     let cache: Cache<ID, V>
 }
 
-export struct Cache<K, V> {
+export data class Cache<K, V> {
     let storage: Map<K, V>
 }
 
-@requires(T, mapKey)
-export func distinctCount<T>(values: List<T>) -> Int32 {
-    var seen = mapOf<T, Bool>()
-    for value in values { seen[value] = true }
+export func distinctCount<T: MapKey>(values: List<T>) -> Int32 {
+    let seen = mutableSetOf<T>()
+    for value in values { seen.add(value) }
     return seen.size
 }
 
 export interface Keyed {
-    type Key
+    type Key: MapKey
     func find<V>(items: Map<Key, V>) -> V?
 }
 
-export struct Search<K>: Keyed {
+export data class Search<K>: Keyed {
     type Key = K
     let key: K
 
@@ -58,28 +37,45 @@ export func findValue<S: Keyed, V>(source: S, items: Map<S.Key, V>) -> V? {
 }
 
 export func mapProbe() -> Int32 {
-    var values = mapOf<String, Int32>()
+    let values = mutableMapOf<String, Int32>()
     values["a"] = 1
     values["b"] = 2
-    values.put("c", 3)
-    let index = IndexStore(Cache(values))
-    if (lookup(index, "b") ?? 0) != 2 { return -5 }
-    if (findValue(Search("c"), values) ?? 0) != 3 { return -6 }
-    let before = values
-    values.put("a", 4)
+    values.set("c", 3)
+    let before = values.toMap()
+    if (lookup(IndexStore(Cache(before)), "b") ?? 0) != 2 { return -1 }
+    if (findValue(Search("c"), before) ?? 0) != 3 { return -2 }
+    values["a"] = 4
     values.remove("b")
-    if values.containsKey("b") || (before["b"] ?? 0) != 2 { return -1 }
-    values.put("b", 2)
-    if values.size != 3 || (before["a"] ?? 0) != 1 || (values["a"] ?? 0) != 4 { return -2 }
-
+    if values.containsKey("b") || (before["b"] ?? 0) != 2 { return -3 }
+    values.set("b", 2)
+    if (before["a"] ?? 0) != 1 || (values["a"] ?? 0) != 4 { return -4 }
     var total = 0
-    for entry in values {
-        if (values[entry.key] ?? 0) != entry.value { return -3 }
+    for entry in values.toMap() {
         total += entry.value
         values.remove(entry.key)
     }
-    if !values.isEmpty { return -4 }
+    if !values.isEmpty { return -5 }
+    let maybe = mutableMapOf<String, Int32?>()
+    maybe["a"] = null
+    if !maybe.containsKey("a") || maybe["a"] != null { return -6 }
+    let set = mutableSetOf(1, 1, 2)
+    let prior = set.toSet()
+    set.remove(1)
+    if !prior.contains(1) || set.contains(1) { return -7 }
+    for item in prior { total += item - item }
     return total
+}
+
+export func listProbe() -> Int32 {
+    let values = mutableListOf(1, 2)
+    let before = values.toList()
+    let alias = values
+    alias.add(3)
+    if !sameIdentity(values, alias) || before.size != 2 { return -1 }
+    let edited = before.toMutableList()
+    edited[0] = 99
+    if before[0] != 1 || values[0] != 1 { return -2 }
+    return values.size * 10 + before.size
 }
 
 export func firstOr<T>(values: List<T>, fallback: T) -> T {
@@ -90,106 +86,70 @@ export func lookupOr(values: Map<String, Int32?>, key: String) -> Int32 {
     return values[key] ?? 33
 }
 
-func array<T, C: Collection<T>>(source: C) -> List<T> {
-    var items = listOf<T>()
-    for item in source { items.add(item) }
-    return items
+export func doubled(values: List<Int32>) -> List<Int32> {
+    let result = mutableListOf<Int32>()
+    for value in values { result.add(value * 2) }
+    return result.toList()
 }
 
-struct Tree {
-    let value: Int32
-    var children: List<Tree>
-}
-
-struct Point {
-    var x: Int32
-    mutating func move(dx: Int32) { this.x += dx }
-}
-
-class Index {
-    var count: Int32 = 0
-    func key() -> Int32 {
-        this.count += 1
-        return 0
-    }
-}
-
-func increment(value: inout Int32) { value += 1 }
-
-class Trace {
-    var order: Int32 = 0
-
-    func mark(step: Int32) -> Int32 {
-        this.order = this.order * 10 + step
-        return 0
-    }
-
-    func receiver() -> Trace {
-        this.mark(1)
-        return this
-    }
-
-    func change(before: Int32, a: inout Int32, between: Int32, b: inout Int32) -> Int32 {
-        a += 1
-        b += 2
-        return a + b
-    }
-}
-
-func advance(value: inout Int32) -> Int32 {
-    value += 1
-    return value
-}
-
-func checkWriteback() -> Bool {
-    let trace = Trace()
-    var a = listOf(10)
-    var b = listOf(20)
-    let result = trace.receiver().change(trace.mark(2), &a[trace.mark(3)], trace.mark(4), &b[trace.mark(5)])
-    if trace.order != 12345 || result != 33 || a[0] != 11 || b[0] != 22 { return false }
-    if a[0] == 0 && advance(&b[trace.mark(6)]) > 0 { return false }
-    if trace.order != 12345 || b[0] != 22 { return false }
-    var total = 0
-    while advance(&a[0]) < 14 { total += a[0] }
-    return total == 25 && advance(&b[0]) + b[0] == 46
-}
-
-export func nested() -> Bool {
-    if !checkWriteback() { return false }
-    var tree = Tree(1, listOf<Tree>())
-    tree.children.add(tree)
-    if tree.children[0].value != 1 || !tree.children[0].children.isEmpty { return false }
-    let row = listOf(Point(3))
-    let index = Index()
-    var grid = listOf(row, row)
-    let original = grid
-    grid[index.key()][index.key()].move(1)
-    increment(&grid[0][0].x)
-    grid[1][0] = Point(6)
-    grid[0].add(Point(7))
-    if index.count != 2 || grid[0][0].x != 5 || grid[0][1].x != 7 { return false }
-    if grid[1][0].x != 6 || original[0][0].x != 3 || row.size != 1 { return false }
-    grid[index.key()][index.key()].x += 3
-    if index.count != 4 || grid[0][0].x != 8 { return false }
-    var nums = listOf(10)
-    nums[index.key()] *= 3
-    nums[0] /= 2
-    nums[0] %= 8
-    if index.count != 5 || nums[0] != 7 { return false }
-    let refs = listOf(index)
-    let shared = array(refs)
-    shared[0].count = 9
-    if index.count != 9 { return false }
-
-    var values = mapOf<String, List<Point>>()
-    values["a"] = grid[0]
-    let entries = array(values)
-    grid[0][0].x = 11
-    return entries[0].value[0].x == 8 && grid[0][0].x == 11
-}
-
-export func doubled(input: List<Int32>) -> List<Int32> {
-    var values = input
-    for item in values { values.add(item * 2) }
+export func increment(values: MutableList<Int32>, index: Int32) -> MutableList<Int32> {
+    values[index] += 1
     return values
 }
+
+export class Archive {
+    let rows: List<List<Int32>>
+    init(rows: List<List<Int32>>) { this.rows = rows }
+    func visit(callback: (List<Int32>) -> Unit) { callback(this.rows[0]) }
+}
+
+export func echoSet(values: Set<String>) -> Set<String> { return values }
+export func editMap(values: MutableMap<String, Int32?>) -> MutableMap<String, Int32?> {
+    values["present"] = null
+    return values
+}
+
+// The outer container can be shared while an extracted row stays immutable.
+export data class Box<T> {
+    let item: T
+}
+
+export enum Choice {
+    case row(List<Int32>)
+    case none
+}
+
+export class Retained {
+    private let box: Box<List<Int32>>
+    private let choice: Choice
+    private var row: List<Int32>
+
+    init(box: Box<List<Int32>>, choice: Choice, rows: List<Int32>) {
+        this.box = box
+        this.choice = choice
+        this.row = rows
+    }
+
+    func readBox() -> Box<List<Int32>> { return this.box }
+    func readChoice() -> Choice { return this.choice }
+    func readRow() -> List<Int32> { return this.row }
+    func setRow(rows: MutableList<List<Int32>>) { this.row = rows[0] }
+    func writeRow(rows: MutableList<List<Int32>>) { rows.add(this.row) }
+}
+
+export class Holder {
+    private var rows: List<List<Int32>>
+
+    init(rows: List<List<Int32>>) { this.rows = rows }
+    func refresh(rows: MutableList<List<Int32>>) { this.rows = rows.toList() }
+    func read() -> List<List<Int32>> { return this.rows }
+}
+
+export func gain(rows: MutableList<Float32>) -> Float64 { return Float64(rows[0]) }
+
+export func collectionKind(values: List<Int32>) -> Int32 { return 1 }
+export func collectionKind(values: Map<String, Int32>) -> Int32 { return 2 }
+export func collectionKind(values: Set<Int32>) -> Int32 { return 3 }
+
+@jsName("mutableKind")
+export func collectionKind(values: MutableList<Int32>) -> Int32 { return 4 }

@@ -34,6 +34,7 @@ impl Checker<'_> {
             bindings: Vec::new(),
             pool: Default::default(),
             loop_depth: 0,
+            traversing: Vec::new(),
             switch_depth: 0,
         };
         let mut names = BTreeSet::new();
@@ -127,29 +128,7 @@ impl Checker<'_> {
         if result != Ty::UNIT && !returns(&body) {
             return Err(span.error("not all closure paths return a value"));
         }
-        let mut pool = child.pool.into_inner();
-        // Reading this in a value method captures the value at the time the
-        // closure was made. Nested closures put their captures in this pool too.
-        if let Some(owner) = self.owner
-            && owner.kind == Kind::Struct
-            && owner.fields.iter().any(|f| f.mutable)
-        {
-            let name = LocalId::Capture(span.start);
-            let mut receiver = None;
-            for expr in pool.nodes.as_mut_slice() {
-                if matches!(expr.node, Node::This) {
-                    receiver.get_or_insert_with(|| self.alloc(expr.clone()));
-                    expr.node = Node::Local(name);
-                }
-            }
-            if let Some(value) = receiver {
-                captures.push(Capture {
-                    name,
-                    weak: false,
-                    value,
-                });
-            }
-        }
+        let pool = child.pool.into_inner();
         self.pool.borrow_mut().needs_inline |= pool.needs_inline;
         Ok(Expr {
             span,

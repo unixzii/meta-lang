@@ -1,5 +1,5 @@
 use super::*;
-use writeback::Writeback;
+use operations::{convert, int_literal, normalize, wide};
 
 impl<'a> Generator<'a> {
     /// Most leaf references can point straight into the session's symbol table.
@@ -14,82 +14,15 @@ impl<'a> Generator<'a> {
         }
     }
 
-    fn needs_copy(&self, ty: Ty) -> bool {
-        match self.module.kind(self.module.tcx.required(ty)) {
-            TyKind::Param(_) | TyKind::Projection(..) => true,
-            TyKind::Named(n, _) => {
-                let data = &self.module.types[n];
-                data.kind == Kind::Struct
-                    && (data.meta.external || data.fields.iter().any(|f| f.mutable))
-            }
-            _ => false,
-        }
+    pub fn args(&mut self, pool: &ExprPool, args: &[Expr]) -> String {
+        args.iter()
+            .map(|a| self.expr(pool, a))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
-    pub(super) fn copy(&mut self, ty: Ty, value: String) -> String {
-        if self.needs_copy(ty) {
-            self.features.values = true;
-            format!("__metaCopy({value})")
-        } else {
-            value
-        }
-    }
-
-    // A nonmutating receiver is evaluated before its arguments. Keep an
-    // independent value if argument evaluation or a callback can change the
-    // original. Leaf reads such as iterator.hasNext() can borrow it directly.
-    fn copy_receiver(&self, f: &Function, pool: &ExprPool, args: &[Expr]) -> bool {
-        let calls = |node: &Node| {
-            matches!(
-                node,
-                Node::Call {
-                    target: Target::Function(_)
-                        | Target::Index(_)
-                        | Target::Indirect
-                        | Target::Construct(_),
-                    ..
-                }
-            )
-        };
-        f.is_async
-            || f.params.iter().any(|p| p.inout)
-            || f.id
-                .owner
-                .as_ref()
-                .is_some_and(|n| self.module.types[n].kind == Kind::Interface)
-            || args.iter().any(|arg| pool.any_evaluated(arg, &calls))
-            || if f.meta.external {
-                args.iter().any(|arg| {
-                    matches!(
-                        self.module.kind(self.module.tcx.required(arg.ty)),
-                        TyKind::Function(_)
-                    )
-                })
-            } else {
-                f.pool.nodes.as_slice().iter().any(|expr| calls(&expr.node))
-            }
-    }
-
-    /// A value crossing a binding, argument, capture or result boundary must
-    /// be independent. A receiver or member access borrows the existing object.
-    pub(super) fn value(&mut self, pool: &ExprPool, expr: &Expr) -> String {
-        let value = self.operand(pool, expr).into_owned();
-        self.copy_value(expr, value)
-    }
-
-    fn copy_value(&mut self, expr: &Expr, value: String) -> String {
-        if matches!(
-            expr.node,
-            Node::Call {
-                target: Target::Construct(_),
-                ..
-            }
-        ) {
-            return value;
-        }
-        self.copy(expr.ty, value)
-    }
-
+    /// Save the receiver and key before evaluating a compound update.
+    /// The selected getter precedes the right-hand side and the setter follows it.
     pub(super) fn assignment(
         &mut self,
         pool: &ExprPool,
@@ -98,117 +31,82 @@ impl<'a> Generator<'a> {
         value: &Expr,
         w: &mut Writer,
     ) {
-        let mut plan = Writeback::default();
-        let operation = self.scoped(w, |js| {
-            let place = match target.node {
-                Node::Field { receiver, .. }
-                    if op.is_some()
-                        && !matches!(pool.nodes[receiver].node, Node::This | Node::Local(_)) =>
-                {
-                    js.field_place(pool, target, &mut plan, true)
-                }
-                _ => js.mutable_place(pool, target, &mut plan),
-            };
-            let rhs = js.value(pool, value);
-            let rhs = if let Some(op) = op {
-                let old = if plan.is_empty() {
-                    js.operand(pool, target).into_owned()
+        let rhs = self.expr(pool, value);
+        let update = |old: String| match op {
+            Some(op) => self.binary(op, target.ty, &old, &rhs),
+            None => rhs.clone(),
+        };
+        match &target.node {
+            Node::Call {
+                target: Target::Index(pair),
+                receiver: Some(base),
+                args,
+                ..
+            } => {
+                let recv = self.temp();
+                let key = self.temp();
+                let ty = pool.nodes[*base].ty;
+                w.line(format!(
+                    "const {recv} = {};",
+                    self.expr(pool, &pool.nodes[*base])
+                ));
+                w.line(format!(
+                    "const {key} = {};",
+                    self.expr(pool, &pool.nodes[*args][0])
+                ));
+                let old = self.call(
+                    self.module.function(&pair.get),
+                    ty,
+                    Some(&recv),
+                    std::slice::from_ref(&key),
+                );
+                let new = if let Some(op) = op {
+                    self.binary(op, target.ty, &old, &rhs)
                 } else {
-                    js.host_number(target.ty, place.clone())
+                    rhs
                 };
-                js.binary(op, &target.ty, &old, &rhs)
-            } else {
-                rhs
-            };
-            format!("{place} = {rhs}")
-        });
-        let suspends = !plan.is_empty() && pool.suspends(value);
-        plan.emit(w, &operation, None, suspends);
-    }
-
-    pub fn args(&mut self, pool: &ExprPool, args: &[Expr]) -> String {
-        args.iter()
-            .map(|a| self.value(pool, a))
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
-    pub(super) fn place(&mut self, pool: &ExprPool, expr: &Expr) -> std::borrow::Cow<'a, str> {
-        if let Node::Field {
-            receiver,
-            owner,
-            name,
-        } = expr.node
-        {
-            let field = self.module.types[&self.module.symbols[owner]]
-                .field(&self.module.symbols[name])
-                .unwrap();
-            format!(
-                "{}.{}",
-                self.operand(pool, &pool.nodes[receiver]),
-                member(&field.meta, &self.module.symbols[name])
-            )
-            .into()
-        } else {
-            self.operand(pool, expr)
-        }
-    }
-
-    // JS can supply a double through a callback, native binding or writable
-    // property. Normalize at the read, before comparisons or widening.
-    fn host_number(&mut self, ty: Ty, value: String) -> String {
-        let required = self.module.tcx.required(ty);
-        if !matches!(required, Ty::U8 | Ty::F32) {
-            return value;
-        }
-        if required == ty {
-            self.checked(&ty, value, true)
-        } else {
-            // Optional checks reference their input twice. Evaluate it once.
-            let checked = self.checked(&ty, "v".into(), true);
-            format!("((v) => {checked})({value})")
+                let store = self.call(
+                    self.module.function(&pair.set),
+                    ty,
+                    Some(&recv),
+                    &[key, new],
+                );
+                w.line(format!("{store};"));
+            }
+            Node::Field {
+                receiver,
+                owner,
+                name,
+            } => {
+                let recv = self.temp();
+                let data = &self.module.types[&self.module.symbols[*owner]];
+                let field = data.field(&self.module.symbols[*name]).unwrap();
+                let place = format!("{recv}.{}", member(&field.meta, &field.name.text));
+                w.line(format!(
+                    "const {recv} = {};",
+                    self.expr(pool, &pool.nodes[*receiver])
+                ));
+                let read = if field.meta.host || data.meta.exported {
+                    self.boundary(target.ty, &place, true)
+                } else {
+                    place.clone()
+                };
+                let new = if let Some(op) = op {
+                    self.binary(op, target.ty, &read, &rhs)
+                } else {
+                    rhs
+                };
+                w.line(format!("{place} = {new};"));
+            }
+            Node::Local(id) => {
+                let place = local(&id.name(self.module));
+                w.line(format!("{place} = {};", update(place.clone())));
+            }
+            _ => unreachable!("validated writable location"),
         }
     }
 
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
-        let mut plan = Writeback::default();
-        let value = self.lower(pool, expr, &mut plan);
-        if plan.is_empty() {
-            value
-        } else {
-            plan.expression(self, value, pool.suspends(expr))
-        }
-    }
-
-    pub(super) fn expression_statement(&mut self, pool: &ExprPool, expr: &Expr, w: &mut Writer) {
-        let mut plan = Writeback::default();
-        let operation = self.scoped(w, |js| js.lower(pool, expr, &mut plan));
-        let suspends = !plan.is_empty() && pool.suspends(expr);
-        plan.emit(w, &operation, None, suspends);
-    }
-
-    /// Direct calls can finish their writebacks before the enclosing
-    /// statement consumes the result.
-    pub(super) fn statement_value(
-        &mut self,
-        pool: &ExprPool,
-        expr: &Expr,
-        w: &mut Writer,
-    ) -> String {
-        if !matches!(expr.node, Node::Call { .. }) {
-            return self.scoped(w, |js| js.value(pool, expr));
-        }
-        let mut plan = Writeback::default();
-        let mut value = self.scoped(w, |js| js.lower(pool, expr, &mut plan));
-        if !plan.is_empty() {
-            let result = self.temp();
-            plan.emit(w, &value, Some(&result), pool.suspends(expr));
-            value = result;
-        }
-        self.copy_value(expr, value)
-    }
-
-    fn lower(&mut self, pool: &ExprPool, expr: &Expr, plan: &mut Writeback) -> String {
         match &expr.node {
             Node::Switch(value, arms) => {
                 let mut w = Writer::new(2);
@@ -230,26 +128,81 @@ impl<'a> Generator<'a> {
             }
             Node::Closure(c) => self.closure(pool, c, expr.ty),
             Node::WeakRead(id) => format!("({}?.deref() ?? null)", id.name(self.module)),
-            Node::FunctionRef(id) => overloads::function(self.module, self.module.function(id)),
-            Node::Int(n) => n.to_string(),
+
+            Node::FunctionRef(id) => {
+                let f = self.module.function(id);
+                if let Some(op) = f.meta.intrinsic {
+                    let args = (0..f.params.len())
+                        .map(|i| format!("arg{i}"))
+                        .collect::<Vec<_>>();
+                    return format!(
+                        "(({}) => {})",
+                        args.join(", "),
+                        self.operation(op, f.result, "", &args)
+                    );
+                }
+                overloads::function(self.module, f)
+            }
+            Node::Int(n) => int_literal(expr.ty, *n),
             Node::Float(n) => format!("{n:?}"),
             Node::Bool(b) => b.to_string(),
             Node::Text(s) => quote(s),
-            Node::Local(LocalId::Inout(n)) => format!("{}.value", local(&self.module.symbols[*n])),
             Node::Local(n) => local(&n.name(self.module)),
             Node::Null => "null".into(),
             Node::This => "this".into(),
             Node::Super => "super".into(),
             Node::Coerce(value) => self.expr(pool, &pool.nodes[*value]),
-            Node::Field { owner, .. } => {
-                let value = self.place(pool, expr).into_owned();
+            Node::StaticField { owner, name } => {
                 let data = &self.module.types[&self.module.symbols[*owner]];
-                if data.meta.external
-                    || data.kind == Kind::Interface
-                    || (data.meta.exported
-                        && (data.kind == Kind::Class || data.fields.iter().any(|f| f.mutable)))
+                let field = data.field(&self.module.symbols[*name]).unwrap();
+                if let Some(op) = field.meta.intrinsic {
+                    return self.operation(op, data.ty, "", &[]);
+                }
+                format!(
+                    "{}.{}",
+                    self.type_name(&data.name.text),
+                    member(&field.meta, &field.name.text)
+                )
+            }
+            Node::Field {
+                owner,
+                receiver,
+                name,
+            } => {
+                let data = &self.module.types[&self.module.symbols[*owner]];
+                let field = data.field(&self.module.symbols[*name]).unwrap();
+                let input = &pool.nodes[*receiver];
+                if let Node::Local(id) = input.node
+                    && let Some((_, _, key, value)) = self
+                        .entries
+                        .iter()
+                        .rev()
+                        .find(|(name, ty, ..)| *name == id && *ty == input.ty)
                 {
-                    self.host_number(expr.ty, value)
+                    return if field.name.text == "key" { key } else { value }.clone();
+                }
+                let recv = self.expr(pool, input);
+                if let Some(op) = field.meta.intrinsic {
+                    return self.operation(op, pool.nodes[*receiver].ty, &recv, &[]);
+                }
+                if data.meta.intrinsic == Some(Intrinsic::Collection) {
+                    return match field.name.text.as_str() {
+                        "size" => format!("__metaReadSize({recv})"),
+                        "isEmpty" => format!("__metaReadEmpty({recv})"),
+                        _ => unreachable!(),
+                    };
+                }
+                let key = if matches!(input.node, Node::This) && !data.meta.host {
+                    self.storage(field)
+                } else {
+                    member(&field.meta, &field.name.text)
+                };
+                let value = format!("{recv}.{key}");
+                if field.meta.host
+                    || data.kind == Kind::Interface
+                    || (field.mutable && data.meta.exported && expr.ty.numeric())
+                {
+                    self.boundary(expr.ty, &value, true)
                 } else {
                     value
                 }
@@ -262,52 +215,22 @@ impl<'a> Generator<'a> {
                 ..
             } => {
                 let function = target.function().map(|id| self.module.function(id));
-                // Before lifting an indexed argument into a binding, evaluate
-                // the receiver and all preceding arguments in source order.
-                let last_place = function.and_then(|f| {
-                    f.params
-                        .iter()
-                        .zip(&pool.nodes[*args])
-                        .rposition(|(p, a)| p.inout && !matches!(a.node, Node::Local(_)))
-                });
-                let recv = receiver.as_ref().map(|r| {
-                    let value = if function.is_some_and(|f| f.mutating) {
-                        self.mutable_place(pool, &pool.nodes[*r], plan)
-                    } else if self.needs_copy(pool.nodes[*r].ty)
-                        && function.is_some_and(|f| self.copy_receiver(f, pool, &pool.nodes[*args]))
-                    {
-                        self.value(pool, &pool.nodes[*r])
-                    } else {
-                        self.expr(pool, &pool.nodes[*r])
-                    };
-                    if last_place.is_some() && !matches!(pool.nodes[*r].node, Node::Super) {
-                        plan.bind(self, value)
-                    } else {
-                        value
-                    }
-                });
-                let args = pool.nodes[*args]
+                let recv = receiver.map(|r| self.expr(pool, &pool.nodes[r]));
+                let recv_ty = receiver.map(|r| pool.nodes[r].ty).unwrap_or(expr.ty);
+                let inputs = &pool.nodes[*args];
+                let values = inputs
                     .iter()
-                    .enumerate()
-                    .map(|(i, a)| {
-                        let value = if function
-                            .and_then(|f| f.params.get(i))
-                            .is_some_and(|p| p.inout)
-                        {
-                            self.address(pool, a, plan)
+                    .map(|arg| {
+                        let v = self.expr(pool, arg);
+                        if function.is_some_and(|f| f.meta.host) {
+                            self.boundary(arg.ty, &v, false)
                         } else {
-                            self.value(pool, a)
-                        };
-                        if last_place.is_some_and(|last| i < last) {
-                            plan.bind(self, value)
-                        } else {
-                            value
+                            v
                         }
                     })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let mut from_host = matches!(target, Target::Indirect);
-                let call = match target {
+                    .collect::<Vec<_>>();
+                let args = values.join(", ");
+                let result = match target {
                     Target::Indirect => format!("(0, {})({args})", recv.unwrap()),
                     Target::Case(index) => {
                         let name = self.module.name(expr.ty);
@@ -322,34 +245,43 @@ impl<'a> Generator<'a> {
                     Target::Construct(index) => {
                         let name = self.module.name(expr.ty);
                         let data = &self.module.types[name];
-                        if !data.meta.external && data.methods.overloads(INIT).len() > 1 {
+                        if !data.meta.host && data.methods.overloads(INIT).len() > 1 {
                             format!("new {name}(__metaInit_{name}, {index}, [{args}])")
                         } else {
                             format!("new {}({args})", self.type_name(name))
                         }
                     }
-                    Target::Function(_) | Target::Index(_) => {
-                        let f = function.unwrap();
-                        from_host = f.meta.external
-                            || f.id
-                                .owner
-                                .as_ref()
-                                .is_some_and(|n| self.module.types[n].kind == Kind::Interface);
-                        if let Some(r) = recv {
-                            format!("{r}.{}({args})", self.method(f))
-                        } else {
-                            format!("{}({args})", overloads::function(self.module, f))
-                        }
+                    Target::Copy(indices) => {
+                        let name = self.module.name(expr.ty);
+                        let updates = indices
+                            .iter()
+                            .zip(values)
+                            .map(|(i, v)| format!("{i}: {v}"))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!(
+                            "new {name}(__metaReplace_{name}, {}, {{{updates}}})",
+                            recv.unwrap()
+                        )
                     }
-                    Target::Builtin(op) => self.builtin(*op, recv.unwrap_or_default(), args),
+                    Target::Function(_) | Target::Index(_) => {
+                        self.call(function.unwrap(), recv_ty, recv.as_deref(), &values)
+                    }
+                    Target::SameIdentity => format!("({} === {})", values[0], values[1]),
+                    Target::Convert(mode) => convert(
+                        inputs[0].ty,
+                        self.module.tcx.required(expr.ty),
+                        *mode,
+                        &values[0],
+                    ),
                 };
                 let result = if *awaited {
-                    format!("(await {call})")
+                    format!("(await {result})")
                 } else {
-                    call
+                    result
                 };
-                if from_host {
-                    self.host_number(expr.ty, result)
+                if function.is_some_and(|f| f.meta.host) {
+                    self.boundary(expr.ty, &result, true)
                 } else {
                     result
                 }
@@ -357,20 +289,19 @@ impl<'a> Generator<'a> {
             Node::Unary(op, arg) => {
                 let inner = self.expr(pool, &pool.nodes[*arg]);
                 match op {
-                    Unary::Negate if expr.ty == Ty::I32 => format!("(-({inner}) | 0)"),
-                    Unary::Negate => format!("(-({inner}))"),
+                    Unary::Negate => normalize(expr.ty, format!("-({inner})")),
                     Unary::Not => format!("(!{inner})"),
                 }
             }
             Node::Binary(op, lhs, rhs) => {
                 let l = self.operand(pool, &pool.nodes[*lhs]);
                 let r = self.operand(pool, &pool.nodes[*rhs]);
-                self.binary(*op, &pool.nodes[*lhs].ty, &l, &r)
+                self.binary(*op, pool.nodes[*lhs].ty, &l, &r)
             }
             Node::Scope(bindings, body) => {
                 let args = bindings
                     .iter()
-                    .map(|(_, v)| self.value(pool, v))
+                    .map(|(_, v)| self.expr(pool, &pool.nodes[*v]))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let params = bindings
@@ -401,13 +332,9 @@ impl<'a> Generator<'a> {
             async_prefix(sig.is_async),
             params.join(", ")
         ));
-        for (name, ty) in params.iter().zip(sig.params()) {
-            if matches!(self.module.tcx.required(*ty), Ty::F32 | Ty::U8) {
-                let checked = self.checked(ty, name.to_string(), true);
-                w.line_fmt(format_args!("{name} = {checked};"));
-            }
-        }
+        let saved = self.returning.take();
         self.block(&closure.pool, &closure.body, &mut w);
+        self.returning = saved;
         w.close();
         let body = w.finish();
         if closure.captures.is_empty() {
@@ -420,7 +347,7 @@ impl<'a> Generator<'a> {
         for capture in &closure.captures {
             names.push(capture.name.name(self.module));
             let expr = &pool.nodes[capture.value];
-            let value = self.value(pool, expr);
+            let value = self.expr(pool, expr);
             values.push(if !capture.weak {
                 value
             } else if matches!(self.module.kind(expr.ty), TyKind::Optional(_)) {
@@ -437,36 +364,44 @@ impl<'a> Generator<'a> {
         )
     }
 
-    fn binary(&mut self, op: Binary, ty: &Ty, l: &str, r: &str) -> String {
+    pub(super) fn binary(&self, op: Binary, ty: Ty, l: &str, r: &str) -> String {
         use Binary::*;
         let token = operator(op);
         match op {
-            Add | Sub | Mul | Div if *ty == Ty::F32 => format!("Math.fround({l} {token} {r})"),
-            Add | Sub | Mul if *ty == Ty::U8 => format!("(({l} {token} {r}) & 255)"),
-            Add | Sub if *ty == Ty::I32 => format!("(({l} {token} {r}) | 0)"),
-            Mul if *ty == Ty::I32 => format!("Math.imul({l}, {r})"),
-            Div | Rem if ty.integer() => {
-                self.features.arithmetic = true;
-                let name = if op == Div { "Div" } else { "Rem" };
-                format!("__meta{name}({l}, {r})")
+            Mul if matches!(ty, Ty::U32 | Ty::I32) => {
+                let product = format!("Math.imul({l}, {r})");
+                if ty == Ty::U32 {
+                    normalize(ty, product)
+                } else {
+                    product
+                }
             }
-            Eq | Ne if matches!(self.module.kind(*ty), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Struct || self.module.types[n].has_payload()) =>
+            Div | Rem if ty.integer() && !wide(ty) => {
+                let name = if op == Div { "Div" } else { "Rem" };
+                normalize(ty, format!("__meta{name}({l}, {r})"))
+            }
+            Add | Sub | Mul | Div | Rem => normalize(ty, format!("{l} {token} {r}")),
+            Eq | Ne if matches!(self.module.kind(self.module.tcx.required(ty)), TyKind::Named(n, _) if self.module.types[n].kind == Kind::Data || self.module.types[n].has_payload()) =>
             {
-                let eq = self.equality(ty, "a", "b");
+                let eq = self.equality(&ty, "a", "b");
                 let not = if op == Ne { "!" } else { "" };
                 format!("({not}((a, b) => {eq})({l}, {r}))")
             }
             Eq => format!("({l} === {r})"),
             Ne => format!("({l} !== {r})"),
-            Lt | Gt | Le | Ge if *ty == Ty::TEXT => {
-                self.features.text = true;
-                format!("(__metaCompare({l}, {r}) {token} 0)")
-            }
+            Lt | Gt | Le | Ge if ty == Ty::TEXT => format!("(__metaCompare({l}, {r}) {token} 0)"),
             _ => format!("({l} {token} {r})"),
         }
     }
 
     fn equality(&self, ty: &Ty, lhs: &str, rhs: &str) -> String {
+        if let TyKind::Optional(inner) = self.module.kind(*ty) {
+            let body = self.equality(&inner, lhs, rhs);
+            return format!("({lhs} === null ? {rhs} === null : {rhs} !== null && ({body}))");
+        }
+        if self.module.intrinsic(*ty).is_some() {
+            return format!("{lhs} === {rhs}");
+        }
         if let TyKind::Named(n, _) = self.module.kind(*ty)
             && self.module.types[n].has_payload()
         {
@@ -492,9 +427,22 @@ impl<'a> Generator<'a> {
             return format!("({lhs}.tag === {rhs}.tag && ({choices}))");
         }
         if let TyKind::Named(n, _) = self.module.kind(*ty)
-            && self.module.types[n].kind == Kind::Struct
+            && self.module.types[n].kind == Kind::Data
         {
-            let fields = &self.module.types[n].fields;
+            let data = &self.module.types[n];
+            let subst = self.module.member_subst(*ty, *ty);
+            if let Some(equals) = data.operators.get(&Operator::Equal).and_then(|ops| {
+                ops.iter().find(|op| {
+                    let f = self.module.function(&op.method);
+                    self.module.tcx.substitute(f.params[0].ty, &subst) == *ty
+                })
+            }) {
+                return format!(
+                    "{lhs}.{}({rhs})",
+                    self.method(self.module.function(&equals.method))
+                );
+            }
+            let fields = &data.fields;
             if fields.is_empty() {
                 return "true".into();
             }
@@ -502,33 +450,22 @@ impl<'a> Generator<'a> {
                 .iter()
                 .map(|f| {
                     let name = native_name(&f.meta, &f.name.text);
-                    self.equality(&f.ty, &format!("{lhs}.{name}"), &format!("{rhs}.{name}"))
+                    let read = |base: &str| {
+                        if f.meta.access == Access::Private && !f.meta.host {
+                            format!("__metaField${n}${name}({base})")
+                        } else {
+                            format!("{base}.{name}")
+                        }
+                    };
+                    self.equality(
+                        &self.module.tcx.substitute(f.ty, &subst),
+                        &read(lhs),
+                        &read(rhs),
+                    )
                 })
                 .collect::<Vec<_>>()
                 .join(" && ");
         }
         format!("{lhs} === {rhs}")
-    }
-
-    fn builtin(&mut self, op: Builtin, r: String, args: String) -> String {
-        use Builtin::*;
-        match op {
-            Min => format!("((a, b) => b < a ? b : a)({args})"),
-            Max => format!("((a, b) => a <= b ? b : a)({args})"),
-            ToFloat64 | ToInt32 => format!("({args})"),
-            ToFloat32 => format!("Math.fround({args})"),
-            ToUInt8 => format!("({args} & 255)"),
-            SameIdentity => format!("((a, b) => a === b)({args})"),
-            IsEmpty => format!("({r}.length === 0)"),
-            ScalarCount => format!("Array.from({r}).length"),
-            Utf8Count => format!("new TextEncoder().encode({r}).length"),
-            StartsWith => format!("{r}.startsWith({args})"),
-            EndsWith => format!("{r}.endsWith({args})"),
-            Contains => format!("{r}.includes({args})"),
-            SliceScalars => {
-                self.features.text = true;
-                format!("__metaSlice({r}, {args})")
-            }
-        }
     }
 }

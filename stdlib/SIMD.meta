@@ -2,7 +2,7 @@
 // arithmetic in the immutable JavaScript records.
 #if swift
 @native("Float64x2")
-external struct Float64x2 {
+data class Float64x2 {
     @native("init(_:_:)")
     init(x: Float64, y: Float64)
     let x: Float64
@@ -27,7 +27,7 @@ external struct Float64x2 {
 }
 
 @native("Float32x4")
-external struct Float32x4 {
+data class Float32x4 {
     @native("init(_:_:_:_:)")
     init(x: Float32, y: Float32, z: Float32, w: Float32)
     let x: Float32
@@ -54,7 +54,7 @@ external struct Float32x4 {
 }
 
 @native("Int32x4")
-external struct Int32x4 {
+data class Int32x4 {
     @native("init(_:_:_:_:)")
     init(x: Int32, y: Int32, z: Int32, w: Int32)
     let x: Int32
@@ -77,7 +77,7 @@ external struct Int32x4 {
 }
 
 @native("UInt8x16")
-external struct UInt8x16 {
+data class UInt8x16 {
     @native("init(_:_:_:_:_:_:_:_:_:_:_:_:_:_:_:_:)")
     init(
         s0: UInt8, s1: UInt8, s2: UInt8, s3: UInt8,
@@ -131,7 +131,7 @@ external struct UInt8x16 {
 }
 
 #else
-export struct Float64x2 {
+export data class Float64x2 {
     let x: Float64
     let y: Float64
 
@@ -176,7 +176,7 @@ export struct Float64x2 {
     }
 }
 
-export struct Float32x4 {
+export data class Float32x4 {
     let x: Float32
     let y: Float32
     let z: Float32
@@ -223,7 +223,7 @@ export struct Float32x4 {
     }
 }
 
-export struct Int32x4 {
+export data class Int32x4 {
     let x: Int32
     let y: Int32
     let z: Int32
@@ -260,7 +260,7 @@ export struct Int32x4 {
     }
 }
 
-export struct UInt8x16 {
+export data class UInt8x16 {
     let s0: UInt8
     let s1: UInt8
     let s2: UInt8
@@ -339,16 +339,16 @@ export struct UInt8x16 {
 #endif
 
 @native("__metaSIMDLane")
-external func simdLane(value: Float64x2, index: Int32) -> Float64
+func simdLane(value: Float64x2, index: Int32) -> Float64
 
 @native("__metaSIMDLane")
-external func simdLane(value: Float32x4, index: Int32) -> Float32
+func simdLane(value: Float32x4, index: Int32) -> Float32
 
 @native("__metaSIMDLane")
-external func simdLane(value: Int32x4, index: Int32) -> Int32
+func simdLane(value: Int32x4, index: Int32) -> Int32
 
 @native("__metaSIMDLane")
-external func simdLane(value: UInt8x16, index: Int32) -> UInt8
+func simdLane(value: UInt8x16, index: Int32) -> UInt8
 
 // Float64x2
 inline func splat(value: Float64) -> Float64x2 {
@@ -469,13 +469,13 @@ func splat(value: UInt8) -> UInt8x16 {
 // Widen before multiplying or accumulating. All sixteen products fit in Int32.
 #if swift
 @native("__metaByteSum")
-external func sum(value: UInt8x16) -> Int32
+func sum(value: UInt8x16) -> Int32
 @native("__metaByteDot")
-external func dot(a: UInt8x16, b: UInt8x16) -> Int32
+func dot(a: UInt8x16, b: UInt8x16) -> Int32
 @native("pointwiseMin")
-external func simdMin(a: UInt8x16, b: UInt8x16) -> UInt8x16
+func simdMin(a: UInt8x16, b: UInt8x16) -> UInt8x16
 @native("pointwiseMax")
-external func simdMax(a: UInt8x16, b: UInt8x16) -> UInt8x16
+func simdMax(a: UInt8x16, b: UInt8x16) -> UInt8x16
 #else
 func sum(value: UInt8x16) -> Int32 {
     var total = 0

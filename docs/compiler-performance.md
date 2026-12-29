@@ -51,3 +51,70 @@ Layout sizes exclude backing storage and are specific to this build.
   retained pages. The probe is external to keep unsafe allocator hooks out
   of the workspace. The normal benchmark reports timings, sizes and output
   fingerprints without allocation instrumentation.
+
+## Type system refactor
+
+The current benchmark uses the new data declarations and native bindings.
+The following run used arm64 macOS, Rust 1.98.0 and the same 100-file,
+10,000-function workload sizes. Each number is the median of nine timed
+compilations after warm-up in one invocation of `cargo xtask bench`.
+The historical column refers to the earlier storage refactor's final
+compiler above. The language, generated representations and benchmark
+sources have changed, so the comparison includes changes in compiler work.
+
+| Workload | Target | Historical (ms) | Current (ms) | Current output fingerprint |
+| --- | --- | ---: | ---: | --- |
+| Control flow | JS | 33.89 | 68.97 | `c8d1bd11ff39eee5` |
+| Control flow | Swift | 39.51 | 70.02 | `979b22518eb0d61c` |
+| Generics and inline | JS | 62.62 | 90.46 | `906bfbd2270d0e39` |
+| Generics and inline | Swift | 67.46 | 94.58 | `a6a27501c7a15f80` |
+| Direct calls | JS | — | 84.26 | `4993ebff71d5ddfc` |
+| Operator calls | JS | — | 92.64 | `4993ebff71d5ddfc` |
+| Direct calls | Swift | — | 86.19 | `0b56feb6aa3c09ae` |
+| Operator calls | Swift | — | 95.53 | `0b56feb6aa3c09ae` |
+
+Compilation was slower in all four comparable cases. The benchmark asserts
+equal output fingerprints for direct calls and operator syntax on each
+backend. IR expressions grew from 56 to 64 bytes and statements from 80
+to 88 bytes. Span, identifier, AST expression, AST statement and type IDs
+remain 12, 16, 40, 56 and 4 bytes. The old heap and RSS measurements apply
+only to the historical builds.
+
+### Small modules
+
+Compile each function separately with the default imports and again with
+`--no-prelude`. Sizes below are uncompressed UTF-8 source bytes. The two
+TypeScript declaration variants have equal sizes, shown per file.
+
+| Body | Imports | JS | TypeScript | Swift |
+| --- | --- | ---: | ---: | ---: |
+| `export func add(x: Int32) -> Int32 { return x + 1 }` | Default | 417 | 372 | 165 |
+| Same | Core | 229 | 75 | 104 |
+| `export func greet(name: String) -> String { return "Hi " + name }` | Default | 493 | 377 | 171 |
+| Same | Core | 305 | 80 | 110 |
+
+Default imports expose `Result`. The JS files keep input validation for
+the concrete argument. Neither example emits collection or scalar traversal
+support.
+
+### Traversal and snapshot probes
+
+A separate host probe summed the values 0 through 1,023 in a
+`MutableList<Int32>` and a `MutableMap<Int32, Int32>`. Both Node 26.3.0 and
+optimized Swift 6.4.2 returned 523,776 for each variant. Instrumenting the
+generated JS array snapshot call and `MapEntry` constructor gave these counts
+per complete pass.
+
+| Loop | Array snapshots | Meta map entry records |
+| --- | ---: | ---: |
+| Direct list traversal | 0 | 0 |
+| Traverse `items.toList()` | 1 | 0 |
+| Read `item.value` in a map loop | 0 | 0 |
+| Pass `item` to an ordinary function | 0 | 1,024 |
+
+In Swift, two live snapshots shared an array buffer before a write. With
+the first snapshot retained, the next snapshot after `set(0, 9)` had a
+different buffer address and the original element remained zero. The probe
+compared addresses within nested `withUnsafeBufferPointer` scopes. These
+counts and addresses cover container operations only. They exclude engine
+iterator internals, host validation temporaries and allocator overhead.

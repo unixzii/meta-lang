@@ -23,10 +23,10 @@ assert.equal(await optionalScore(async () => 5), 5);
 
 const handle = shared();
 const first = await handle.value();
-first.add(9);
+first.push(9);
 const second = await handle.value();
-assert.equal(first.get(1), 9);
-assert.equal(second.size, 1);
+assert.equal(first[1], 9);
+assert.equal(second.length, 1);
 assert.equal(await updateScore(), 42);
 
 const counter = new Counter();
