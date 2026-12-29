@@ -1,4 +1,5 @@
 use super::*;
+use writeback::Writeback;
 
 impl<'a> Generator<'a> {
     /// Most leaf references can point straight into the session's symbol table.
@@ -73,6 +74,10 @@ impl<'a> Generator<'a> {
     /// be independent. A receiver or member access borrows the existing object.
     pub(super) fn value(&mut self, pool: &ExprPool, expr: &Expr) -> String {
         let value = self.operand(pool, expr).into_owned();
+        self.copy_value(expr, value)
+    }
+
+    fn copy_value(&mut self, expr: &Expr, value: String) -> String {
         if matches!(
             expr.node,
             Node::Call {
@@ -91,138 +96,34 @@ impl<'a> Generator<'a> {
         target: &Expr,
         op: Option<Binary>,
         value: &Expr,
-    ) -> String {
-        let mut writeback = false;
-        let rhs = self.value(pool, value);
-        let stable = match target.node {
-            Node::Local(_) => true,
-            Node::Field { receiver, .. } => {
-                matches!(pool.nodes[receiver].node, Node::This | Node::Local(_))
-            }
-            _ => false,
-        };
-        let assignment = if let Some(op) = op
-            && !stable
-        {
-            // The receiver or an index may have effects. Evaluate the address
-            // once before reading the old value or running the right hand side.
-            let cell = self.address(pool, target, &mut writeback);
-            let old = self.host_number(target.ty, "__metaCell.value".into());
-            let update = self.binary(op, &target.ty, &old, &rhs);
-            let effect = if pool.suspends(value) {
-                "await (async "
-            } else {
-                "("
-            };
-            format!("{effect}(__metaCell) => __metaCell.value = {update})({cell})")
-        } else {
-            let place = self.mutable_place(pool, target, &mut writeback);
-            let rhs = match op {
-                Some(op) => {
-                    let old = self.operand(pool, target);
-                    self.binary(op, &target.ty, &old, &rhs)
+        w: &mut Writer,
+    ) {
+        let mut plan = Writeback::default();
+        let operation = self.scoped(w, |js| {
+            let place = match target.node {
+                Node::Field { receiver, .. }
+                    if op.is_some()
+                        && !matches!(pool.nodes[receiver].node, Node::This | Node::Local(_)) =>
+                {
+                    js.field_place(pool, target, &mut plan, true)
                 }
-                None => rhs,
+                _ => js.mutable_place(pool, target, &mut plan),
+            };
+            let rhs = js.value(pool, value);
+            let rhs = if let Some(op) = op {
+                let old = if plan.is_empty() {
+                    js.operand(pool, target).into_owned()
+                } else {
+                    js.host_number(target.ty, place.clone())
+                };
+                js.binary(op, &target.ty, &old, &rhs)
+            } else {
+                rhs
             };
             format!("{place} = {rhs}")
-        };
-        self.access(
-            assignment,
-            writeback,
-            pool.suspends(value) || pool.suspends(target),
-        )
-    }
-
-    fn access(&mut self, expression: String, writeback: bool, suspends: bool) -> String {
-        if !writeback {
-            return expression;
-        }
-        self.features.writeback = true;
-        if suspends {
-            format!("(await __metaAccess(async (__metaAt) => ({expression})))")
-        } else {
-            format!("__metaAccess((__metaAt) => ({expression}))")
-        }
-    }
-
-    pub(super) fn mutable_place(
-        &mut self,
-        pool: &ExprPool,
-        expr: &Expr,
-        writeback: &mut bool,
-    ) -> String {
-        match &expr.node {
-            Node::Field {
-                receiver,
-                owner,
-                name,
-            } => {
-                let data = &self.module.types[&self.module.symbols[*owner]];
-                let field = data.field(&self.module.symbols[*name]).unwrap();
-                let base = if data.kind == Kind::Class {
-                    self.expr(pool, &pool.nodes[*receiver])
-                } else {
-                    self.mutable_place(pool, &pool.nodes[*receiver], writeback)
-                };
-                format!("{base}.{}", member(&field.meta, &field.name.text))
-            }
-            Node::Call {
-                target: Target::Index(_),
-                ..
-            } => {
-                format!("{}.value", self.address(pool, expr, writeback))
-            }
-            _ => self.operand(pool, expr).into_owned(),
-        }
-    }
-
-    fn address(&mut self, pool: &ExprPool, expr: &Expr, writeback: &mut bool) -> String {
-        let cell = |location: &str| {
-            format!(
-                "{{ get value() {{ return {location}; }}, set value(__metaValue) {{ {location} = __metaValue; }} }}"
-            )
-        };
-        match &expr.node {
-            Node::Local(LocalId::Inout(n)) => local(&self.module.symbols[*n]),
-            Node::Local(id) => cell(&local(&id.name(self.module))),
-            Node::Field {
-                receiver,
-                owner,
-                name,
-            } => {
-                let data = &self.module.types[&self.module.symbols[*owner]];
-                let field = data.field(&self.module.symbols[*name]).unwrap();
-                let base = if data.kind == Kind::Class {
-                    self.expr(pool, &pool.nodes[*receiver])
-                } else {
-                    self.mutable_place(pool, &pool.nodes[*receiver], writeback)
-                };
-                let accessor = cell(&format!(
-                    "__metaBase.{}",
-                    member(&field.meta, &field.name.text)
-                ));
-                format!("((__metaBase) => ({accessor}))({base})")
-            }
-            Node::Call {
-                target: Target::Index(pair),
-                receiver: Some(base),
-                args,
-                ..
-            } => {
-                let WritableIndex { get, set, .. } = pair.as_ref();
-                *writeback = true;
-                let base = if self.module.function(set).mutating {
-                    self.mutable_place(pool, &pool.nodes[*base], writeback)
-                } else {
-                    self.expr(pool, &pool.nodes[*base])
-                };
-                let key = self.expr(pool, &pool.nodes[*args][0]);
-                let get = self.method(self.module.function(get));
-                let set = self.method(self.module.function(set));
-                format!("__metaAt({base}, {key}, (b, k) => b.{get}(k), (b, k, v) => b.{set}(k, v))")
-            }
-            _ => unreachable!("validated inout argument"),
-        }
+        });
+        let suspends = !plan.is_empty() && pool.suspends(value);
+        plan.emit(w, &operation, None, suspends);
     }
 
     pub fn args(&mut self, pool: &ExprPool, args: &[Expr]) -> String {
@@ -270,6 +171,44 @@ impl<'a> Generator<'a> {
     }
 
     pub fn expr(&mut self, pool: &ExprPool, expr: &Expr) -> String {
+        let mut plan = Writeback::default();
+        let value = self.lower(pool, expr, &mut plan);
+        if plan.is_empty() {
+            value
+        } else {
+            plan.expression(self, value, pool.suspends(expr))
+        }
+    }
+
+    pub(super) fn expression_statement(&mut self, pool: &ExprPool, expr: &Expr, w: &mut Writer) {
+        let mut plan = Writeback::default();
+        let operation = self.scoped(w, |js| js.lower(pool, expr, &mut plan));
+        let suspends = !plan.is_empty() && pool.suspends(expr);
+        plan.emit(w, &operation, None, suspends);
+    }
+
+    /// Direct calls can finish their writebacks before the enclosing
+    /// statement consumes the result.
+    pub(super) fn statement_value(
+        &mut self,
+        pool: &ExprPool,
+        expr: &Expr,
+        w: &mut Writer,
+    ) -> String {
+        if !matches!(expr.node, Node::Call { .. }) {
+            return self.scoped(w, |js| js.value(pool, expr));
+        }
+        let mut plan = Writeback::default();
+        let mut value = self.scoped(w, |js| js.lower(pool, expr, &mut plan));
+        if !plan.is_empty() {
+            let result = self.temp();
+            plan.emit(w, &value, Some(&result), pool.suspends(expr));
+            value = result;
+        }
+        self.copy_value(expr, value)
+    }
+
+    fn lower(&mut self, pool: &ExprPool, expr: &Expr, plan: &mut Writeback) -> String {
         match &expr.node {
             Node::Switch(value, arms) => {
                 let mut w = Writer::new(2);
@@ -323,29 +262,46 @@ impl<'a> Generator<'a> {
                 ..
             } => {
                 let function = target.function().map(|id| self.module.function(id));
-                let mut writeback = false;
+                // Before lifting an indexed argument into a binding, evaluate
+                // the receiver and all preceding arguments in source order.
+                let last_place = function.and_then(|f| {
+                    f.params
+                        .iter()
+                        .zip(&pool.nodes[*args])
+                        .rposition(|(p, a)| p.inout && !matches!(a.node, Node::Local(_)))
+                });
                 let recv = receiver.as_ref().map(|r| {
-                    if function.is_some_and(|f| f.mutating) {
-                        self.mutable_place(pool, &pool.nodes[*r], &mut writeback)
+                    let value = if function.is_some_and(|f| f.mutating) {
+                        self.mutable_place(pool, &pool.nodes[*r], plan)
                     } else if self.needs_copy(pool.nodes[*r].ty)
                         && function.is_some_and(|f| self.copy_receiver(f, pool, &pool.nodes[*args]))
                     {
                         self.value(pool, &pool.nodes[*r])
                     } else {
                         self.expr(pool, &pool.nodes[*r])
+                    };
+                    if last_place.is_some() && !matches!(pool.nodes[*r].node, Node::Super) {
+                        plan.bind(self, value)
+                    } else {
+                        value
                     }
                 });
                 let args = pool.nodes[*args]
                     .iter()
                     .enumerate()
                     .map(|(i, a)| {
-                        if function
+                        let value = if function
                             .and_then(|f| f.params.get(i))
                             .is_some_and(|p| p.inout)
                         {
-                            self.address(pool, a, &mut writeback)
+                            self.address(pool, a, plan)
                         } else {
                             self.value(pool, a)
+                        };
+                        if last_place.is_some_and(|last| i < last) {
+                            plan.bind(self, value)
+                        } else {
+                            value
                         }
                     })
                     .collect::<Vec<_>>()
@@ -392,7 +348,6 @@ impl<'a> Generator<'a> {
                 } else {
                     call
                 };
-                let result = self.access(result, writeback, writeback && pool.suspends(expr));
                 if from_host {
                     self.host_number(expr.ty, result)
                 } else {

@@ -168,10 +168,11 @@ impl<'a> Generator<'a> {
             self.check_params(f, w);
         }
         if let Some((_, args)) = &plan.super_call {
-            w.line(format!("super({});", self.args(&plan.pool, args)));
+            let args = self.scoped(w, |js| js.args(&plan.pool, args));
+            w.line(format!("super({args});"));
         }
         for (field, expr) in data.fields.iter().zip(&plan.fields) {
-            let value = self.value(&plan.pool, expr);
+            let value = self.statement_value(&plan.pool, expr, w);
             w.line(format!(
                 "this.{} = {value};",
                 member(&field.meta, &field.name.text)
@@ -362,10 +363,8 @@ impl<'a> Generator<'a> {
         let tmp = self.temp();
         let done = self.temp();
         w.open(format!("{done}:"));
-        w.line_fmt(format_args!(
-            "const {tmp} = {};",
-            self.value(pool, &pool.nodes[value])
-        ));
+        let subject = self.statement_value(pool, &pool.nodes[value], w);
+        w.line_fmt(format_args!("const {tmp} = {subject};"));
         for arm in arms {
             let mut tests = Vec::new();
             let mut bindings = Vec::new();
@@ -386,10 +385,8 @@ impl<'a> Generator<'a> {
                 w.line(binding);
             }
             if let Some(guard) = arm.guard {
-                w.open_fmt(format_args!(
-                    "if ({})",
-                    self.operand(pool, &pool.nodes[guard])
-                ));
+                let test = self.statement_value(pool, &pool.nodes[guard], w);
+                w.open_fmt(format_args!("if ({test})"));
             }
             if emit(self, &arm.body, w) {
                 w.line_fmt(format_args!("break {done};"));
@@ -412,32 +409,30 @@ impl<'a> Generator<'a> {
                     ..
                 } => {
                     let keyword = if *mutable { "let" } else { "const" };
+                    let value = self.statement_value(pool, &pool.nodes[*value], w);
                     w.line_fmt(format_args!(
-                        "{keyword} {} = {};",
-                        escaped(&name.name(self.module)),
-                        self.value(pool, &pool.nodes[*value])
+                        "{keyword} {} = {value};",
+                        escaped(&name.name(self.module))
                     ));
                 }
                 Stmt::Assign { target, op, value } => {
-                    let statement =
-                        self.assignment(pool, &pool.nodes[*target], *op, &pool.nodes[*value]);
-                    w.line_fmt(format_args!("{statement};"));
+                    self.assignment(pool, &pool.nodes[*target], *op, &pool.nodes[*value], w);
                 }
                 Stmt::Expr(expr) => {
-                    w.line_fmt(format_args!("{};", self.operand(pool, &pool.nodes[*expr])))
+                    self.expression_statement(pool, &pool.nodes[*expr], w);
                 }
                 Stmt::Return(None) => w.line("return;"),
-                Stmt::Return(Some(value)) => w.line_fmt(format_args!(
-                    "return {};",
-                    self.value(pool, &pool.nodes[*value])
-                )),
+                Stmt::Return(Some(value)) => {
+                    let value = self.statement_value(pool, &pool.nodes[*value], w);
+                    w.line_fmt(format_args!("return {value};"));
+                }
                 Stmt::If {
                     binding,
                     condition,
                     yes,
                     no,
                 } => {
-                    let expr = self.value(pool, &pool.nodes[*condition]);
+                    let expr = self.statement_value(pool, &pool.nodes[*condition], w);
                     if let Some(n) = binding {
                         let tmp = self.temp();
                         w.line_fmt(format_args!("const {tmp} = {expr};"));
@@ -454,10 +449,8 @@ impl<'a> Generator<'a> {
                     w.close();
                 }
                 Stmt::While(expr, body) => {
-                    w.open_fmt(format_args!(
-                        "while ({})",
-                        self.operand(pool, &pool.nodes[*expr])
-                    ));
+                    let test = self.scoped(w, |js| js.operand(pool, &pool.nodes[*expr]));
+                    w.open_fmt(format_args!("while ({test})"));
                     self.block(pool, body, w);
                     w.close();
                 }

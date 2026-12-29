@@ -118,6 +118,33 @@ fn imports_are_relative_and_deduplicated() {
 }
 
 #[test]
+fn javascript_expands_indexed_mutations_into_local_reads_and_writes() {
+    let p = Project::new(
+        r#"
+        @native("nextKey") external func key() -> Int32
+        struct Slot<T> {
+            var item: T
+            @operator("[]") func read(i: Int32) -> T { return this.item }
+            @operator("[]=") mutating func write(i: Int32, value: T) { this.item = value }
+        }
+        export func update() -> Int32 {
+            var pair = Slot(Slot(41))
+            pair[key()][key()] += 1
+            return pair.item.item
+        }
+    "#,
+    );
+    let js = p.compile("js").unwrap();
+    let body = js.split_once("export function update() {").unwrap().1;
+    assert_eq!(body.matches("nextKey()").count(), 2, "{body}");
+    assert_eq!(body.matches(".read(").count(), 2, "{body}");
+    assert_eq!(body.matches(".write(").count(), 2, "{body}");
+    for allocation in ["=>", "get value()", ".push(", "new Promise"] {
+        assert!(!body.contains(allocation), "{body}");
+    }
+}
+
+#[test]
 fn value_parameters_do_not_grant_mutable_access() {
     for body in [
         "func change(x: List<Int32>) { x.add(5) }",

@@ -3,6 +3,7 @@ mod declarations;
 mod emit;
 mod expressions;
 mod overloads;
+mod writeback;
 
 use std::collections::BTreeSet;
 
@@ -27,11 +28,11 @@ impl Backend for JavaScript {
             dispatch: overloads::Dispatch::new(module)?,
             features: Features::default(),
             next: 0,
+            temps: Vec::new(),
         };
         let code = generator.emit();
         let mut js = header(module, false);
         if generator.features.values
-            || generator.features.writeback
             || module.functions().any(|f| {
                 f.meta.external
                     && matches!(
@@ -41,9 +42,6 @@ impl Backend for JavaScript {
             })
         {
             js.push_str(include_str!("runtime/values.mjs"));
-        }
-        if generator.features.writeback {
-            js.push_str(include_str!("runtime/writeback.mjs"));
         }
         if generator.features.arithmetic {
             js.push_str(include_str!("runtime/arithmetic.mjs"));
@@ -250,7 +248,6 @@ fn export(meta: &Metadata) -> &'static str {
 #[derive(Default)]
 struct Features {
     values: bool,
-    writeback: bool,
     callbacks: bool,
     arithmetic: bool,
     float32: bool,
@@ -263,6 +260,8 @@ struct Generator<'a> {
     dispatch: overloads::Dispatch,
     features: Features,
     next: usize,
+    // Declarations for expressions that must stay inside a lazy operand.
+    temps: Vec<String>,
 }
 
 impl Generator<'_> {

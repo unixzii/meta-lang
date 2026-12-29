@@ -95,7 +95,14 @@ export async func updateScore() -> Int32 {
     await increase(&scores[0].points) { 1 }
     await scores[0].add { 2 }
     if initial[0].points != 39 { return 0 }
-    return scores[0].points
+    let first = scores[0].points
+    if first != 42 || await changeThenWait(&scores[0].points, { 3 }) != 3 { return 0 }
+    return scores[0].points - 1
+}
+
+async func changeThenWait(value: inout Int32, load: async () -> Int32) -> Int32 {
+    value += 1
+    return await load()
 }
 
 export func schedule(action: () -> Unit) {

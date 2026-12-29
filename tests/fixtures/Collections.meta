@@ -75,7 +75,46 @@ class Index {
 
 func increment(value: inout Int32) { value += 1 }
 
+class Trace {
+    var order: Int32 = 0
+
+    func mark(step: Int32) -> Int32 {
+        this.order = this.order * 10 + step
+        return 0
+    }
+
+    func receiver() -> Trace {
+        this.mark(1)
+        return this
+    }
+
+    func change(before: Int32, a: inout Int32, between: Int32, b: inout Int32) -> Int32 {
+        a += 1
+        b += 2
+        return a + b
+    }
+}
+
+func advance(value: inout Int32) -> Int32 {
+    value += 1
+    return value
+}
+
+func checkWriteback() -> Bool {
+    let trace = Trace()
+    var a = listOf(10)
+    var b = listOf(20)
+    let result = trace.receiver().change(trace.mark(2), &a[trace.mark(3)], trace.mark(4), &b[trace.mark(5)])
+    if trace.order != 12345 || result != 33 || a[0] != 11 || b[0] != 22 { return false }
+    if a[0] == 0 && advance(&b[trace.mark(6)]) > 0 { return false }
+    if trace.order != 12345 || b[0] != 22 { return false }
+    var total = 0
+    while advance(&a[0]) < 14 { total += a[0] }
+    return total == 25 && advance(&b[0]) + b[0] == 46
+}
+
 export func nested() -> Bool {
+    if !checkWriteback() { return false }
     var tree = Tree(1, listOf<Tree>())
     tree.children.add(tree)
     if tree.children[0].value != 1 || !tree.children[0].children.isEmpty { return false }

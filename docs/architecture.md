@@ -130,10 +130,15 @@ different keys.
 A subscript read can occur on such a path when its getter and setter
 agree on the index and value types. The operator table records the
 pair, and the checker verifies access at the call site. Swift emits a
-labeled subscript in an extension of the receiving type. JavaScript
-uses temporary cells and writes their values back from the innermost
-subscript outward. A compound assignment keeps the operation and the
-location together in the IR so each index is evaluated once.
+labeled subscript in an extension of the receiving type. The JavaScript
+backend plans each access at compile time. It saves the base, index and
+getter result in locals, emits the mutation, then calls the setters from
+the innermost subscript outward. Only an `inout` argument needs a writable
+cell. In short-circuit operands and loop tests, the assignments and calls
+stay inside the expression so they run only when the operand is evaluated.
+Suspending writes use `try` and `finally` to complete writeback on rejection.
+A compound assignment keeps the operation and the location together in the
+IR so each index is evaluated once.
 
 Swift uses native value types, `mutating` methods and `inout` arguments.
 JavaScript copies mutable records at value boundaries, including explicit
